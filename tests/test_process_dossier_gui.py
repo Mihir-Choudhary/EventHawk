@@ -186,7 +186,7 @@ def close_during_build(tmp):
             evs = D.sysmon_set(20000)
             m = T.Mode(mw, True); m.load(w, evs); w._table.setModel(w._hw_model)
             w._case_dock.ask_analyst = lambda: ""
-            w._jm_load_ok = "Process Dossier"
+            w._jm_load_ok = "Process index"
             w._open_process_dossier_for(evs[2])
             T.pump(30)
             w.close()

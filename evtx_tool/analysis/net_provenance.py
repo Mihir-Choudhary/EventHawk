@@ -277,3 +277,33 @@ def first_seen(rows) -> set:
             seen.add((r.host, r.domain.lower()))
             out.add(id(r))
     return out
+
+
+# ── case notes: resolving and rendering network rows ─────────────────────────
+
+def _resolve(ref, ctx):
+    from evtx_tool.core.evidence_ref import Resolved
+    res = ctx.extra.get("netprov") if ctx is not None else None
+    if res is None:
+        return Resolved("unresolved")
+    hit = [r for r in res.rows if r.ref == ref]
+    return Resolved("loaded", hit[0], hit) if hit else Resolved("not-loaded")
+
+
+def _render(note, resolved, ctx):
+    r = getattr(resolved, "obj", None) if resolved is not None and resolved.state == "loaded" else None
+    if r is None:
+        return [("State", "the Network Provenance view was not open for this pack; snapshot shown above")]
+    return [("Link", r.match_text), ("Domain", r.domain or "Unavailable"), ("Answers", "; ".join(r.answers) or "none"),
+            ("Connections", r.connections_text or "none"), ("Count", str(r.count)), ("First", r.first or r.ts),
+            ("Last", r.last or ""), ("Process", r.proc_image or "Unavailable"), ("Window", "the join's window")]
+
+
+def _register():
+    from evtx_tool.core.evidence_ref import register_resolver
+    from evtx_tool.output.case_sections import register
+    register_resolver("netrow", _resolve)
+    register("netrow", _render)
+
+
+_register()

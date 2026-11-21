@@ -174,6 +174,13 @@ def main() -> int:
         T.pump(50)
         check(f"process dossier {theme}: every control named", not unnamed(dw), unnamed(dw))
         dw.close()
+        from evtx_tool.analysis import net_provenance as _NP
+        from evtx_tool.gui.net_provenance_window import NetProvenanceWindow
+        nw = NetProvenanceWindow(_NP.build(_idx, []), None, parent=w)
+        nw.show()
+        T.pump(50)
+        check(f"network provenance {theme}: every control named", not unnamed(nw), unnamed(nw))
+        nw.close()
     apply_theme(app, "light")
     w.close()
 

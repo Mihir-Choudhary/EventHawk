@@ -1,0 +1,305 @@
+"""Network Provenance window: which process looked up which name, then connected where.
+
+Non-modal.  Banner with the network coverage; the time window of the join
+(seconds, adjustable: TTL is not logged); a mode switch (chains / by process /
+by domain) that only regroups; filters whose tooltips say why each can be a
+false alarm; search and a column filter; the table; actions on the selected
+row (Process Dossier, Around this event, Threat Intel, Add to Case) and CSV /
+JSON / HTML exports.  All text is plain; times follow the display time zone.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+
+from evtx_tool.analysis.coverage import State
+from evtx_tool.analysis.coverage_text import note
+from evtx_tool.analysis.net_provenance import first_seen
+from evtx_tool.gui.coverage_banner import CoverageBanner
+from evtx_tool.output.net_provenance_export import COLUMNS, row_values
+
+FILTERS = {
+    "All": ("", lambda r, fs: True),
+    "Resolved and connected": ("The full chain: a lookup, then a connection by the same process to an address it "
+                               "returned. Still only a lead.", lambda r, fs: r.match.startswith("same-process")),
+    "Resolved, no observed connection": (
+        "A lookup with no matching connection event. It can be a false alarm: the connection was blocked, not "
+        "logged by the Sysmon config, not TCP, after the log ended, or the process only looked up the name.",
+        lambda r, fs: r.match == "dns-only" and not r.failed),
+    "Connected, no prior lookup observed": (
+        "A connection with no matching lookup before it. It can be a false alarm: a hardcoded IP, an answer cached "
+        "from before the log began, the hosts file, DNS over HTTPS, another process resolved it, or DNS events are "
+        "not logged.", lambda r, fs: r.match == "connection-only"),
+    "Failed lookups": ("Lookups whose QueryStatus is not 0 (the name did not resolve).", lambda r, fs: r.failed),
+    "First seen per host": ("The first lookup of each domain on each host in the loaded logs.",
+                            lambda r, fs: id(r) in fs),
+    "Matched another process's lookup": ("A connection to an address only another process's lookup returned: a "
+                                         "weaker association.", lambda r, fs: r.match == "other-process"),
+    "Inbound": ("Inbound connections: listed, never linked to lookups.", lambda r, fs: r.match == "inbound"),
+}
+
+
+class NetProvenanceWindow(QWidget):
+    def __init__(self, result, coverage=None, parent=None, fmt_ts=None, rebuild=None):
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("Network Provenance")
+        self.setAccessibleName("Network Provenance")
+        self.resize(1300, 760)
+        self.result, self.coverage = result, coverage
+        self.fmt_ts = fmt_ts or (lambda t: t or "")
+        self.rebuild = rebuild or (lambda window_s: None)
+        self.open_dossier = lambda ref: None
+        self.around = lambda ev: None
+        self.threat_intel = lambda value, kind: None
+        self.add_to_case = lambda ref, snap: None
+        self.out_of_date = False
+        self.ready = False
+        self._mode = "chains"
+        self._rows = []
+        lay = QVBoxLayout(self)
+        self._stale = QLabel("The loaded data changed after this view was built: reopen it to see the current data.",
+                             self)
+        self._stale.setVisible(False)
+        lay.addWidget(self._stale)
+        self.banner = CoverageBanner(self)
+        lay.addWidget(self.banner)
+        self._spans = QLabel(self)
+        self._spans.setTextFormat(Qt.TextFormat.PlainText)
+        self._spans.setWordWrap(True)
+        lay.addWidget(self._spans)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Window (s):", self))
+        self._win = QSpinBox(self)
+        self._win.setRange(1, 86400)
+        self._win.setValue(int(result.window_s))
+        self._win.setAccessibleName("Time window after each lookup, in seconds")
+        self._win.setToolTip("How long after a lookup a connection to one of its answers still counts as linked. "
+                             "DNS TTL is not logged, so this is a choice, not a measured rule.")
+        self._win.editingFinished.connect(lambda: self.set_window_s(self._win.value()))
+        row.addWidget(self._win)
+        self._modebox = QComboBox(self)
+        self._modebox.setAccessibleName("Group rows")
+        for label, key in (("Chains", "chains"), ("By process", "process"), ("By domain", "domain")):
+            self._modebox.addItem(label, key)
+        self._modebox.currentIndexChanged.connect(lambda i: self.set_mode(self._modebox.itemData(i)))
+        row.addWidget(self._modebox)
+        self._filter = QComboBox(self)
+        self._filter.setAccessibleName("Filter")
+        for i, (name, (tip, _f)) in enumerate(FILTERS.items()):
+            self._filter.addItem(name)
+            self._filter.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
+        self._filter.currentIndexChanged.connect(self._fill)
+        row.addWidget(self._filter)
+        self._search = QLineEdit(self)
+        self._search.setPlaceholderText("Search domain, address, process, user, host")
+        self._search.setAccessibleName("Search rows")
+        self._search.textChanged.connect(self._fill)
+        row.addWidget(self._search, 1)
+        self._colbox = QComboBox(self)
+        self._colbox.setAccessibleName("Column to filter")
+        self._colbox.addItem("(any column)", "")
+        for c in COLUMNS:
+            self._colbox.addItem(c, c)
+        self._colval = QLineEdit(self)
+        self._colval.setPlaceholderText("column contains…")
+        self._colval.setAccessibleName("Column filter text")
+        self._colbox.currentIndexChanged.connect(self._fill)
+        self._colval.textChanged.connect(self._fill)
+        row.addWidget(self._colbox)
+        row.addWidget(self._colval)
+        lay.addLayout(row)
+        self._tree = QTreeWidget(self)
+        self._tree.setHeaderLabels(COLUMNS)
+        self._tree.setAccessibleName("Network provenance rows")
+        self._tree.setRootIsDecorated(False)
+        lay.addWidget(self._tree, 1)
+        self._empty = QLabel(self)
+        self._empty.setTextFormat(Qt.TextFormat.PlainText)
+        self._empty.setWordWrap(True)
+        lay.addWidget(self._empty)
+        brow = QHBoxLayout()
+        for text, slot, name in (("Process Dossier", self.open_process_dossier, "Open the row's process dossier"),
+                                 ("Around this event", self.around_selected, "Open an Around tab at the row"),
+                                 ("Threat Intel", self.send_to_threat_intel, "Send the domain or address to Threat "
+                                                                             "Intel"),
+                                 ("Add to Case", self.add_selected_to_case, "Add the row to the case")):
+            b = QPushButton(text, self)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            brow.addWidget(b)
+        brow.addStretch()
+        for fmt in ("csv", "json", "html"):
+            b = QPushButton(f"Export {fmt.upper()}…", self)
+            b.setAccessibleName(f"Export as {fmt.upper()}")
+            b.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
+            brow.addWidget(b)
+        lay.addLayout(brow)
+        self.set_result(result)
+        self.ready = True
+
+    # ── content ──────────────────────────────────────────────────────────────
+
+    def set_result(self, result) -> None:
+        self.result = result
+        self._first = first_seen(result.rows)
+        st = result.coverage.state if result.coverage is not None else None
+        if result.coverage is not None:
+            self.banner.set_note(note("network", "overall", result.coverage), st)
+        spans = []
+        for h, sp in sorted(result.spans.items()):
+            f = lambda p: f"{self.fmt_ts(p[0])} to {self.fmt_ts(p[1])}" if p else "none"  # noqa: E731
+            spans.append(f"{h}: connections {f(sp['3'])}; lookups {f(sp['22'])}; both {f(sp['overlap'])}")
+        self._spans.setText("Observed on each host (activity outside these times is not visible):\n" + "\n".join(spans)
+                            if spans else "")
+        self._fill()
+
+    def table_visible(self) -> bool:
+        return self._tree.isVisibleTo(self)
+
+    def visible_rows(self) -> list:
+        return list(self._rows)
+
+    def _passes(self, r) -> bool:
+        _tip, f = FILTERS[self._filter.currentText()]
+        if not f(r, self._first):
+            return False
+        vals = row_values(r, self.fmt_ts)
+        q = self._search.text().strip().lower()
+        if q and q not in " ".join(vals).lower():
+            return False
+        col, cv = self._colbox.currentData(), self._colval.text().strip().lower()
+        if col and cv and cv not in vals[COLUMNS.index(col)].lower():
+            return False
+        return True
+
+    def _fill(self) -> None:
+        self._rows = [r for r in self.result.rows if self._passes(r)]
+        t = self._tree
+        t.clear()
+        no_data = self.result.coverage is not None and self.result.coverage.state is State.UNAVAILABLE
+        t.setVisible(not no_data)
+        self._empty.setText("" if self._rows or no_data else "No rows in the loaded logs match the filters.")
+        if no_data:
+            return
+        if self._mode == "chains":
+            t.setRootIsDecorated(False)
+            for r in self._rows:
+                it = QTreeWidgetItem(t, row_values(r, self.fmt_ts))
+                it.setData(0, Qt.ItemDataRole.UserRole, id(r))
+            return
+        t.setRootIsDecorated(True)
+        groups: dict = {}
+        for r in self._rows:
+            k = (r.proc_image or "Unavailable") if self._mode == "process" else (r.domain or "(no lookup)")
+            groups.setdefault(k, []).append(r)
+        for k, rs in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            top = QTreeWidgetItem(t, [k] + [""] * (len(COLUMNS) - 2) + [f"{len(rs)} row(s)"])
+            for r in rs:
+                it = QTreeWidgetItem(top, row_values(r, self.fmt_ts))
+                it.setData(0, Qt.ItemDataRole.UserRole, id(r))
+
+    def row_count(self) -> int:
+        return len(self._rows)
+
+    def group_count(self) -> int:
+        return self._tree.topLevelItemCount() if self._mode != "chains" else 0
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = mode or "chains"
+        i = self._modebox.findData(self._mode)
+        if i >= 0 and i != self._modebox.currentIndex():
+            self._modebox.setCurrentIndex(i)
+        self._fill()
+
+    def set_search(self, text: str) -> None:
+        self._search.setText(text)
+
+    def set_filter(self, name: str) -> None:
+        self._filter.setCurrentText(name)
+        self._fill()
+
+    def set_column_filter(self, column: str, text: str) -> None:
+        i = self._colbox.findData(column or "")
+        self._colbox.setCurrentIndex(max(0, i))
+        self._colval.setText(text)
+
+    def filter_tooltips(self) -> dict:
+        return {self._filter.itemText(i): self._filter.itemData(i, Qt.ItemDataRole.ToolTipRole) or ""
+                for i in range(self._filter.count())}
+
+    def set_window_s(self, seconds: int) -> None:
+        if int(seconds) == int(self.result.window_s):
+            return
+        self._win.setValue(int(seconds))
+        res = self.rebuild(int(seconds))
+        if res is not None:
+            self.set_result(res)
+
+    def refresh_times(self) -> None:
+        self.set_result(self.result)
+
+    def mark_out_of_date(self) -> None:
+        self.out_of_date = True
+        self._stale.setVisible(True)
+
+    # ── actions ──────────────────────────────────────────────────────────────
+
+    def _selected(self):
+        it = self._tree.currentItem()
+        rid = it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
+        return next((r for r in self._rows if id(r) == rid), None)
+
+    def select_domain(self, domain: str) -> None:
+        for i in range(self._tree.topLevelItemCount()):
+            it = self._tree.topLevelItem(i)
+            r = next((x for x in self._rows if id(x) == it.data(0, Qt.ItemDataRole.UserRole)), None)
+            if r is not None and r.domain == domain and r.match.startswith("same-process"):
+                self._tree.setCurrentItem(it)
+                return
+
+    def open_process_dossier(self) -> None:
+        r = self._selected()
+        if r is not None and r.proc_ref is not None:
+            self.open_dossier(r.proc_ref)
+
+    def around_selected(self) -> None:
+        r = self._selected()
+        if r is not None:
+            ev = r.query_ev or (r.conn_evs[0] if r.conn_evs else None)
+            if ev is not None:
+                self.around(ev)
+
+    def send_to_threat_intel(self) -> None:
+        r = self._selected()
+        if r is None:
+            return
+        if r.domain and r.domain != "Unavailable":
+            self.threat_intel(r.domain, "domains")
+        elif r.ip_hit:
+            self.threat_intel(r.ip_hit, "ipv6" if ":" in r.ip_hit else "ipv4")
+
+    def add_selected_to_case(self) -> None:
+        r = self._selected()
+        if r is not None:
+            self.add_to_case(r.ref, {"domain": r.domain, "ip": r.ip_hit, "process": r.proc_image,
+                                     "first": r.first or r.ts, "last": r.last, "host": r.host})
+
+    def coverage_lines(self) -> list:
+        if self.result.coverage is None:
+            return []
+        return [note("network", "overall", self.result.coverage)]
+
+    def export(self, path: str, fmt: str) -> str:
+        from evtx_tool.output.net_provenance_export import export
+        return export(self.result, self.coverage_lines(), path, fmt, self.fmt_ts, rows=self._rows)
+
+    def _on_export(self, fmt) -> None:
+        p, _ = QFileDialog.getSaveFileName(self, "Export network provenance", f"network-provenance.{fmt}",
+                                           f"{fmt.upper()} (*.{fmt})")
+        if p:
+            try:
+                self.export(p, fmt)
+            except Exception as exc:                               # noqa: BLE001
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.warning(self, "Network Provenance", f"The export failed: {exc}")

@@ -9010,6 +9010,10 @@ class MainWindow(QMainWindow):
         a.setToolTip("Find a process and see its tree, its full details and everything it did")
         a.triggered.connect(self._on_show_process_dossier)
 
+        a = tm.addAction("Network Provenance…")
+        a.setToolTip("Which process looked up which name (Sysmon 22), then connected to which address (Sysmon 3)")
+        a.triggered.connect(self._on_show_net_provenance)
+
         a = tm.addAction("Persistence…")
         a.setToolTip("Everything installed or changed to run again after a reboot or logon: services, scheduled "
                      "tasks, accounts, autostart registry, WMI, drivers, Startup folder, BITS")
@@ -15574,7 +15578,11 @@ class MainWindow(QMainWindow):
             if not parquet_dir:
                 QMessageBox.information(self, "Process Dossier", "No Juggernaut dataset loaded.")
                 return
-            if not self._jm_confirm_load(ProcessIndexWorker, "Process Dossier", parquet_dir, reopen):
+            # Resume at this step, not at the caller: a caller that itself asked
+            # first (Network Provenance's event fetch) would otherwise ask again
+            # and the two confirmations would keep re-starting each other.
+            if not self._jm_confirm_load(ProcessIndexWorker, "Process index", parquet_dir,
+                                         lambda: self._with_process_index(callback, reopen)):
                 return
             w = ProcessIndexWorker(parquet_dir, parent=self)
             w.finished.connect(_done)
@@ -15690,6 +15698,63 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Process Dossier", "No events loaded.")
             return
         self._open_process_dossier_for()
+
+    def _on_show_net_provenance(self) -> None:
+        from evtx_tool.gui.jm_event_fetch import NetProvenanceJMFetchWorker
+        from evtx_tool.analysis.net_provenance import relevant
+        if not self._events and self._hw_model is None:
+            QMessageBox.information(self, "Network Provenance", "No events loaded.")
+            return
+
+        def _with_events(events):
+            def _with_cov(cov):
+                def _with_idx(idx):
+                    self._open_net_provenance(idx, events, cov)
+                self._with_process_index(_with_idx, self._on_show_net_provenance)
+            self.current_coverage(_with_cov)
+        if self._hw_model is not None:
+            self._v2_fetch(NetProvenanceJMFetchWorker, "Network Provenance", self._on_show_net_provenance,
+                           _with_events)
+        else:
+            _with_events([e for e in self._events if relevant(e)])
+
+    def _open_net_provenance(self, idx, events, cov) -> None:
+        from evtx_tool.analysis.net_provenance import build, DEFAULT_WINDOW_S
+        from evtx_tool.gui.net_provenance_window import NetProvenanceWindow
+        try:
+            res = build(idx, events, DEFAULT_WINDOW_S, coverage=cov)
+        except Exception as exc:                                   # noqa: BLE001
+            logger.exception("Network Provenance failed")
+            self._warn_blocking("Network Provenance", f"The analysis failed:\n{exc}")
+            return
+        old = getattr(self, "_net_win", None)
+        if old is not None and _qt_alive(old):
+            old.close()
+        win = NetProvenanceWindow(res, cov, parent=self, fmt_ts=apply_tz,
+                                  rebuild=lambda s: build(idx, events, s, coverage=cov))
+        win.open_dossier = lambda ref: (self._dossier_window(idx, cov).show(),
+                                        self._dossier_window(idx, cov).open_ref(ref))
+        win.around = lambda ev: self._open_around_tab(ev, timedelta(minutes=5), timedelta(minutes=5), "host")
+        win.threat_intel = self._threat_intel_for
+        win.add_to_case = lambda ref, snap: self.add_to_case(ref, snap)
+        self._net_win = win
+        self._v2_register(win)
+        win.show()
+        win.raise_()
+
+    def _threat_intel_for(self, value: str, kind: str) -> None:
+        """Open Threat Intel on one value (a domain or an address from a 2.0 view)."""
+        try:
+            from evtx_tool.gui.threat_intel_dialog import ThreatIntelDialog
+            holder = QWidget(self)
+            holder.setVisible(False)
+            holder._iocs = {kind: [{"value": value, "count": 1, "users": [], "computers": []}]}
+            dlg = ThreatIntelDialog(parent=holder)
+            dlg.exec()
+            holder.deleteLater()
+        except Exception as exc:                                   # noqa: BLE001
+            logger.exception("Failed to open Threat Intel")
+            QMessageBox.critical(self, "Threat Intel Error", str(exc))
 
     def _on_show_persistence(self) -> None:
         from evtx_tool.gui.jm_event_fetch import PersistenceJMFetchWorker
@@ -16114,6 +16179,9 @@ class MainWindow(QMainWindow):
         pw = getattr(self, "_persistence_win", None)
         if pw is not None and _qt_alive(pw) and not pw.out_of_date:
             extra["persistence"] = pw.result
+        nw = getattr(self, "_net_win", None)
+        if nw is not None and _qt_alive(nw) and not nw.out_of_date:
+            extra["netprov"] = nw.result
         return ResolveContext(events=[] if self._hw_model is not None else list(self._events or []), extra=extra)
 
     def _case_reattach(self) -> None:
