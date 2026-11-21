@@ -201,8 +201,18 @@ class ProcessIndex:
     # ── queries ──────────────────────────────────────────────────────────────
 
     def children(self, ref) -> list:
-        return sorted((n for n in self.nodes.values() if n.parent_ref == ref),
-                      key=lambda n: (n.start or "", n.pid or 0))
+        """Children of *ref* in time order.  A parent -> children map built once
+        (it scanned every node per call: a whole tree cost N squared)."""
+        cm = getattr(self, "_child_map", None)
+        if cm is None or getattr(self, "_child_map_n", -1) != len(self.nodes):
+            cm = {}
+            for n in self.nodes.values():
+                if n.parent_ref is not None:
+                    cm.setdefault(n.parent_ref, []).append(n)
+            for lst in cm.values():
+                lst.sort(key=lambda n: (n.start or "", n.pid or 0))
+            self._child_map, self._child_map_n = cm, len(self.nodes)
+        return list(cm.get(ref, []))
 
     def ancestors(self, ref) -> list:
         out, seen = [], {ref}

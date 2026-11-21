@@ -219,6 +219,18 @@ def main() -> int:
     check("the last page holds the rest", len(idx.section_page(nb.ref, "images", 29800, 200)) == 200
           and idx.section_page(nb.ref, "images", 30000, 200) == [])
 
+    import time as _t
+    wide = [s1(T(0), 900000, 1, "C:\\root.exe")] + [s1(T(1, i // 1000, i % 1000), 900001 + i, 10 + i, "c.exe", 900000, 1)
+                                                    for i in range(20000)]
+    idx = P.build(wide)
+    root = node(idx, "HOST-A.example", 900000)
+    t0 = _t.perf_counter()
+    kids = idx.children(root.ref)
+    sum(len(idx.children(k_.ref)) for k_ in kids)
+    dt = _t.perf_counter() - t0
+    check("a 20,000-child tree is walked in under 2 s (it scanned every node per call: minutes)",
+          len(kids) == 20000 and dt < 2.0, round(dt, 2))
+
     print("PowerShell through the adapter")
     from evtx_tool.analysis import ps_adapter as A
     PS = "Microsoft-Windows-PowerShell"
