@@ -1,0 +1,287 @@
+"""One stable reference to a piece of evidence, for the 2.0 views and case notes.
+
+A note, a link between views or an exported row points at evidence through an
+``EvidenceRef(kind, key)``.  The key never holds a file path, so it survives
+copies of a log, an excerpt saved elsewhere and a re-parse:
+
+  event             record_identity (host, channel, event ID, exact time,
+                    EventRecordID) + a digest of the record's content -- a
+                    true copy matches, a different record that happens to share
+                    the identity (collapse_copies keeps those apart) does not
+  event-file        a record with no record ID: (digest of the file's first MiB
+                    and size, header record number); "unresolved" until the
+                    digest is known, never guessed
+  process           (host, ProcessGuid)
+  process-inferred  (host, PID, start time, start event ref): Security 4688 or a
+                    null GUID; always labelled inferred
+  ioc               (type, value)
+  chain             (rule name, sorted member event refs): chain IDs are not
+                    stable between runs
+  session           (host, LogonId, logon event ref)
+  persistence       (host, mechanism, mechanism key)
+  netrow            (host, process ref, query ref, connection ref, window s)
+
+``host`` is the Computer normalised with ``name_key`` (case, one trailing dot),
+not a host-identity group: a stored key must not change when the analyst later
+confirms or rejects a host link.  ``resolve`` finds what a ref points at in the
+loaded data; kinds other than events are resolved by the view that owns them
+(``register_resolver``).  Snapshots are the small readable copy stored next to
+a reference so a note stays readable when nothing is loaded.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+
+from evtx_tool.core.host_identity import name_key
+from evtx_tool.core.record_identity import _SYSTEM_CONTENT, record_identity
+
+logger = logging.getLogger(__name__)
+
+NULL_GUID = "00000000-0000-0000-0000-000000000000"
+
+# kind -> number of key parts, and which parts are nested refs / ref lists
+_ARITY = {"event": 6, "event-file": 3, "process": 2, "process-inferred": 4, "ioc": 2, "chain": 2,
+          "session": 3, "persistence": 3, "netrow": 5}
+_REF_PARTS = {"process-inferred": (3,), "session": (2,), "netrow": (1, 2, 3)}
+_REF_LIST_PARTS = {"chain": (1,)}
+_TUPLE_PARTS = {"persistence": (2,)}
+
+
+@dataclass(frozen=True)
+class EvidenceRef:
+    kind: str
+    key: tuple
+
+    def to_json(self) -> list:
+        out = [self.kind]
+        for i, part in enumerate(self.key):
+            if i in _REF_LIST_PARTS.get(self.kind, ()):
+                out.append([r.to_json() for r in part])
+            elif i in _REF_PARTS.get(self.kind, ()):
+                out.append(part.to_json() if part is not None else None)
+            elif i in _TUPLE_PARTS.get(self.kind, ()):
+                out.append(list(part))
+            else:
+                out.append(part)
+        return out
+
+    @classmethod
+    def from_json(cls, data) -> "EvidenceRef":
+        if not isinstance(data, list) or not data or not isinstance(data[0], str):
+            raise ValueError(f"not an evidence reference: {data!r}")
+        kind, parts = data[0], data[1:]
+        if kind not in _ARITY or len(parts) != _ARITY[kind]:
+            raise ValueError(f"not an evidence reference: {data!r}")
+        key = []
+        for i, part in enumerate(parts):
+            if i in _REF_LIST_PARTS.get(kind, ()):
+                if not isinstance(part, list):
+                    raise ValueError(f"bad member list in {data!r}")
+                key.append(tuple(sorted((cls.from_json(p) for p in part), key=_sort_key)))
+            elif i in _REF_PARTS.get(kind, ()):
+                key.append(cls.from_json(part) if part is not None else None)
+            elif i in _TUPLE_PARTS.get(kind, ()):
+                if not isinstance(part, list):
+                    raise ValueError(f"bad item key in {data!r}")
+                key.append(tuple(part))
+            elif isinstance(part, (list, dict)):
+                raise ValueError(f"bad key part in {data!r}")
+            else:
+                key.append(part)
+        return cls(kind, tuple(key))
+
+
+def _sort_key(r: EvidenceRef) -> str:
+    return json.dumps(r.to_json(), sort_keys=True, default=str)
+
+
+def _host(raw) -> str:
+    return name_key(raw)[0]
+
+
+def content_digest(ev: dict) -> str:
+    """SHA-1 of what a true copy shares with its original: the System content
+    fields collapse_copies compares and the event data, in a canonical form
+    that Normal mode and Juggernaut produce alike."""
+    sys_part = ["" if ev.get(f) is None else str(ev.get(f)).strip() for f in _SYSTEM_CONTENT]
+    ed = ev.get("event_data") or {}
+    blob = json.dumps([sys_part, ed], sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(blob.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def file_digest(path: str) -> str | None:
+    """Digest of a file's first MiB plus its size, or None when unreadable."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            head = fh.read(1 << 20)
+    except OSError:
+        return None
+    return hashlib.sha1(head + str(size).encode()).hexdigest()
+
+
+def ref_for_event(ev: dict, file_digest: str | None = None) -> EvidenceRef:
+    ident = record_identity(ev)
+    if ident is not None:
+        return EvidenceRef("event", tuple(ident) + (content_digest(ev),))
+    rid = ev.get("record_id")
+    return EvidenceRef("event-file", (file_digest, None if rid in (None, "") else int(rid), content_digest(ev)))
+
+
+def _guid(g) -> str:
+    return str(g or "").strip().strip("{}").lower()
+
+
+def ref_for_process(host, guid=None, pid=None, start=None, start_ref: EvidenceRef | None = None):
+    g = _guid(guid)
+    if g and g != NULL_GUID:
+        return EvidenceRef("process", (_host(host), g))
+    try:
+        p = int(str(pid), 0) if isinstance(pid, str) else int(pid)
+    except (TypeError, ValueError):
+        return None
+    if not start:
+        return None
+    return EvidenceRef("process-inferred", (_host(host), p, str(start), start_ref))
+
+
+def ref_for_ioc(ioc_type: str, value: str) -> EvidenceRef:
+    return EvidenceRef("ioc", (str(ioc_type), str(value)))
+
+
+def ref_for_chain(rule: str, member_refs) -> EvidenceRef:
+    return EvidenceRef("chain", (str(rule), tuple(sorted(member_refs, key=_sort_key))))
+
+
+def _logon_id(v) -> str:
+    s = str(v or "").strip().lower()
+    try:
+        return hex(int(s, 16 if s.startswith("0x") else 10))
+    except ValueError:
+        return s
+
+
+def ref_for_session(host, logon_id, logon_ref: EvidenceRef | None) -> EvidenceRef:
+    return EvidenceRef("session", (_host(host), _logon_id(logon_id), logon_ref))
+
+
+def ref_for_persistence(host, mechanism: str, mech_key: tuple) -> EvidenceRef:
+    return EvidenceRef("persistence", (_host(host), str(mechanism), tuple(mech_key)))
+
+
+def ref_for_netrow(host, proc_ref, query_ref, conn_ref, window_s) -> EvidenceRef:
+    return EvidenceRef("netrow", (_host(host), proc_ref, query_ref, conn_ref, int(window_s)))
+
+
+# ── resolution ────────────────────────────────────────────────────────────────
+
+@dataclass
+class Resolved:
+    state: str                  # loaded | not-loaded | ambiguous | unresolved
+    obj: object = None
+    matches: list = field(default_factory=list)
+
+
+class ResolveContext:
+    """What refs are resolved against: Normal mode's events (Juggernaut batches
+    its event refs through evtx_tool.case.attach), plus whatever the views put
+    in ``extra`` (process index, sessions, persistence and network results)."""
+
+    def __init__(self, events=None, extra: dict | None = None):
+        self.events = list(events or [])
+        self.extra = dict(extra or {})
+        self._by_ident = None
+        self._file_digests: dict = {}
+
+    def by_identity(self) -> dict:
+        if self._by_ident is None:
+            m: dict = {}
+            for e in self.events:
+                ident = record_identity(e)
+                if ident is not None:
+                    m.setdefault(tuple(ident), []).append(e)
+            self._by_ident = m
+        return self._by_ident
+
+    def file_digest(self, path: str):
+        if path not in self._file_digests:
+            self._file_digests[path] = file_digest(path)
+        return self._file_digests[path]
+
+
+_RESOLVERS: dict = {}
+
+
+def register_resolver(kind: str, fn) -> None:
+    """*fn(ref, ctx) -> Resolved* for refs of *kind*; set by the view that owns them."""
+    _RESOLVERS[kind] = fn
+
+
+def _resolve_event(ref: EvidenceRef, ctx: ResolveContext) -> Resolved:
+    ident, digest = ref.key[:5], ref.key[5]
+    matches = [e for e in ctx.by_identity().get(tuple(ident), []) if content_digest(e) == digest]
+    return Resolved("loaded", matches[0], matches) if matches else Resolved("not-loaded")
+
+
+def _resolve_event_file(ref: EvidenceRef, ctx: ResolveContext) -> Resolved:
+    fdig, rid, digest = ref.key
+    if fdig is None or rid is None:
+        return Resolved("unresolved")
+    matches = [e for e in ctx.events
+               if record_identity(e) is None and e.get("record_id") not in (None, "")
+               and int(e.get("record_id")) == rid and content_digest(e) == digest
+               and ctx.file_digest(str(e.get("source_file") or "")) == fdig]
+    return Resolved("loaded", matches[0], matches) if matches else Resolved("not-loaded")
+
+
+def resolve(ref: EvidenceRef, ctx: ResolveContext) -> Resolved:
+    """What *ref* points at in *ctx*; never raises."""
+    try:
+        if ref.kind == "event":
+            return _resolve_event(ref, ctx)
+        if ref.kind == "event-file":
+            return _resolve_event_file(ref, ctx)
+        fn = _RESOLVERS.get(ref.kind)
+        if fn is None:
+            return Resolved("unresolved")
+        out = fn(ref, ctx)
+        return out if isinstance(out, Resolved) else Resolved("unresolved")
+    except Exception:                                   # noqa: BLE001 -- a note must stay usable
+        logger.exception("resolving %s failed", ref.kind)
+        return Resolved("unresolved")
+
+
+# ── snapshots ────────────────────────────────────────────────────────────────
+
+_SNAP_FIELDS = {
+    "process": ("image", "pid", "start", "host"),
+    "process-inferred": ("image", "pid", "start", "host"),
+    "session": ("account", "logon_id", "logon_time", "host"),
+    "persistence": ("mechanism", "name", "status", "host"),
+    "netrow": ("domain", "ip", "process", "first", "last", "host"),
+    "ioc": ("type", "value"),
+    "chain": ("rule", "events", "first", "last"),
+}
+
+
+def snapshot(kind: str, obj) -> dict:
+    """The small readable copy stored with a reference (never whole events)."""
+    if obj is None:
+        return {}
+    try:
+        if kind in ("event", "event-file"):
+            return {"time": obj.get("timestamp"), "host": obj.get("computer"), "event_id": obj.get("event_id"),
+                    "provider": obj.get("provider"),
+                    "file": os.path.basename(str(obj.get("source_file") or "")),
+                    "description": obj.get("description") or ""}
+        fields = _SNAP_FIELDS.get(kind)
+        if not fields:
+            return {}
+        get = obj.get if isinstance(obj, dict) else (lambda k: getattr(obj, k, None))
+        return {f: get(f) for f in fields if get(f) is not None}
+    except Exception:                                   # noqa: BLE001
+        return {}
