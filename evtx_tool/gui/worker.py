@@ -120,6 +120,10 @@ class ParseWorker(QThread):
             self.parse_errors = list(engine.state.errors)
         except Exception:
             self.parse_errors = []
+        try:
+            self.parse_file_outcomes = list(getattr(engine.state, "file_outcomes", []) or [])
+        except Exception:
+            self.parse_file_outcomes = []
 
         if self._stop_event.is_set():
             # A stopped parse is PART of the evidence.  Say so, loudly (not a

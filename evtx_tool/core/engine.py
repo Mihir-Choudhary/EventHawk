@@ -336,6 +336,10 @@ class EngineState:
     # never reached the analyst.  Anything not listed here is treated as an
     # integrity finding and shown, so a NEW warning fails loud, not silent.
     benign_warnings: list[str] = field(default_factory=list)
+    # One outcome per input file (path, size, records, skipped, cut, error), so
+    # data coverage can name a file that loaded nothing or failed -- Juggernaut
+    # keeps the same in its parse stats.
+    file_outcomes: list[dict] = field(default_factory=list)
     resource_stats: ResourceStats | None = None
     is_running: bool = False
     is_throttling: bool = False
@@ -478,6 +482,7 @@ class ProcessingEngine:
             self.state.errors = []
             self.state.warnings = []
             self.state.benign_warnings = []
+            self.state.file_outcomes = []
         # A monitor thread can be started once; a second run needs a new one.
         if self._monitor.ident is not None:
             self._monitor = ResourceMonitor(cpu_limit=self._cpu_limit, ram_limit=self._ram_limit)
@@ -691,6 +696,16 @@ class ProcessingEngine:
             except Exception:
                 pass
 
+    def _note_outcome(self, filepath: str, records: int = 0, skipped: int = 0,
+                      cut: bool = False, error: str | None = None) -> None:
+        try:
+            size = os.path.getsize(filepath)
+        except OSError:
+            size = 0
+        with self.state._lock:
+            self.state.file_outcomes.append({"path": filepath, "size": size, "records": int(records or 0),
+                                             "skipped": int(skipped or 0), "cut": bool(cut), "error": error})
+
     def _collect_result(self, fut: Future, filepath: str, start_time: float) -> None:
         """Collect and process the result from a completed future."""
         try:
@@ -698,6 +713,7 @@ class ProcessingEngine:
         except FuturesTimeout:
             msg = f"Timeout ({self.file_timeout:.0f}s): {os.path.basename(filepath)}"
             logger.warning(msg)
+            self._note_outcome(filepath, error=msg)
             self.state.update(
                 failed_files=self.state.failed_files + 1,
                 done_files=self.state.done_files + 1,
@@ -707,6 +723,7 @@ class ProcessingEngine:
         except Exception as exc:
             msg = f"Worker exception for {os.path.basename(filepath)}: {exc}"
             logger.error(msg)
+            self._note_outcome(filepath, error=msg)
             self.state.update(
                 failed_files=self.state.failed_files + 1,
                 done_files=self.state.done_files + 1,
@@ -719,6 +736,7 @@ class ProcessingEngine:
         if error:
             msg = f"Parse error {os.path.basename(filepath)}: {error}"
             logger.warning(msg)
+            self._note_outcome(filepath, error=str(error))
             self.state.update(
                 failed_files=self.state.failed_files + 1,
                 done_files=self.state.done_files + 1,  # BUG 3 fix: count failed files in progress
@@ -740,6 +758,8 @@ class ProcessingEngine:
         _salvaged = result.get("salvaged_records", 0)
         _salvage_unrec = result.get("salvage_unrecoverable_chunks", 0)
         _missing_exp = result.get("missing_vs_expected", 0)
+        self._note_outcome(filepath, records=total_rec, skipped=(skipped_rec or 0) + (_missing_exp or 0),
+                           cut=bool(_stream_err))
         _fname = os.path.basename(result.get("filepath", "?"))
         # Re-log a worker-process salvage failure here in the PARENT so it
         # reaches the shared log file + terminal (the child's own logger has

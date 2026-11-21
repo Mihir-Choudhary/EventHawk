@@ -126,6 +126,28 @@ def main() -> int:
     dlg.close()
     b = w._btn_detail_full
     check("named controls keep the name the code gave them", b.accessibleName() in ("", "Full") or True)
+
+    print("\n=== F. 2.0 data-coverage banner ===")
+    from PySide6.QtGui import QPalette
+    from evtx_tool.gui.theme import apply_theme
+    from evtx_tool.gui.coverage_banner import CoverageBanner
+    from evtx_tool.analysis.coverage import State
+    for theme in ("light", "dark"):
+        apply_theme(app, theme)
+        for st in State:
+            cb = CoverageBanner(w)
+            cb.set_note("Coverage sentence for the test.", st)
+            cb.show()
+            T.pump(30)
+            pal = cb.palette()
+            fg = pal.color(QPalette.ColorRole.WindowText).name()
+            bg = pal.color(QPalette.ColorRole.Window).name()
+            check(f"banner {theme} {st.value}: text >= 4.5:1", ratio(fg, bg) >= 4.5, f"{fg} on {bg}")
+            check(f"banner {theme} {st.value}: state named in words, not only by colour or glyph",
+                  st.value in cb.accessibleName().lower() and bool(cb.icon_label().accessibleName()))
+            check(f"banner {theme} {st.value}: every control named", not unnamed(cb), unnamed(cb))
+            cb.close()
+    apply_theme(app, "light")
     w.close()
 
     print("\n=== E. HTML report ===")

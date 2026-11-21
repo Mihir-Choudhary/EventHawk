@@ -16136,6 +16136,54 @@ class MainWindow(QMainWindow):
         """Forget the cached HostIdentity (a new dataset, or none)."""
         self._host_identity_cache = None
 
+    # ── 2.0 data coverage ─────────────────────────────────────────────────────
+
+    def _coverage_inventory(self):
+        """The input files and their parse outcomes, for data coverage."""
+        from evtx_tool.analysis.coverage import inventory_from_jm_stats, inventory_from_outcomes
+        if self._hw_model is not None:
+            return inventory_from_jm_stats(getattr(getattr(self, "_hw_worker", None), "parse_stats", {}) or {})
+        return inventory_from_outcomes(getattr(getattr(self, "_worker", None), "parse_file_outcomes", []) or [])
+
+    def current_coverage(self, callback) -> None:
+        """Call *callback(Coverage)* with the loaded dataset's coverage.
+
+        Computed once per dataset generation in a background worker (Normal: the
+        event dicts; Juggernaut: one aggregate query) and cached; a result that
+        arrives after the dataset changed is dropped, never delivered.
+        """
+        from .coverage_worker import CoverageWorker
+        gen = getattr(self, "_dataset_gen", 0)
+        cache = getattr(self, "_coverage_cache", None)
+        if cache is not None and cache[0] == gen:
+            callback(cache[1])
+            return
+        waiting = getattr(self, "_coverage_waiting", None)
+        if waiting is None or waiting[0] != gen:
+            waiting = self._coverage_waiting = (gen, [])
+            jm_dir = getattr(self, "_hw_db_path", None) if self._hw_model is not None else None
+            w = CoverageWorker(gen, events=None if jm_dir else list(self._events or []), parquet_dir=jm_dir,
+                               inventory=self._coverage_inventory(),
+                               hosts=getattr(self, "_host_identity_cache", None), parent=self)
+            w.done.connect(self._on_coverage_done)
+            w.failed.connect(lambda msg: self._set_status(f"Data coverage could not be worked out: {msg}"))
+            self._coverage_workers = self._reap_finished_workers(getattr(self, "_coverage_workers", []))
+            self._coverage_workers.append(w)
+            w.start()
+        waiting[1].append(callback)
+
+    def _on_coverage_done(self, cov, gen) -> None:
+        if gen != getattr(self, "_dataset_gen", 0):
+            return                                   # an older dataset's answer
+        self._coverage_cache = (gen, cov)
+        waiting = getattr(self, "_coverage_waiting", None)
+        self._coverage_waiting = None
+        for cb in (waiting[1] if waiting and waiting[0] == gen else []):
+            try:
+                cb(cov)
+            except Exception:                        # a closed view must not break the others
+                logger.exception("coverage callback failed")
+
     def _close_computer_norm_dlg(self) -> None:
         """Close the Computer Normalisation dialog and invalidate in-flight workers.
 

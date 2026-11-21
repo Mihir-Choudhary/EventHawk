@@ -63,6 +63,31 @@ class Inventory:
     files: list = field(default_factory=list)
 
 
+def inventory_from_outcomes(outcomes) -> Inventory:
+    """Normal mode: the engine's per-file outcomes (ProcessingEngine.state.file_outcomes)."""
+    return Inventory([FileOutcome(str(o.get("path") or ""), int(o.get("size") or 0), int(o.get("records") or 0),
+                                  int(o.get("skipped") or 0), bool(o.get("cut")), o.get("error") or None)
+                      for o in outcomes or []])
+
+
+def inventory_from_jm_stats(stats: dict) -> Inventory:
+    """Juggernaut: the engine's per-source parse stats (HeavyweightEngine.last_parse_stats)."""
+    files = []
+    for path, v in (stats or {}).items():
+        if path == "__shard_write_loss__" or not isinstance(v, dict):
+            continue
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        files.append(FileOutcome(path, size, int(v.get("iterated") or 0),
+                                 int(v.get("json_errors") or 0) + int(v.get("extract_errors") or 0)
+                                 + int(v.get("missing_vs_expected") or 0),
+                                 bool(v.get("stream_error") or v.get("truncation")),
+                                 v.get("open_error") or None))
+    return Inventory(files)
+
+
 @dataclass(frozen=True)
 class Source:
     """One input: a provider and the event IDs that count for it."""
@@ -161,12 +186,31 @@ COVERAGE_SQL = (
     "count(DISTINCT (lower(trim(coalesce(computer, ''))), lower(trim(coalesce(channel, ''))), event_id, "
     "timestamp_utc, coalesce(CAST(event_record_id AS VARCHAR), CAST(record_id AS VARCHAR)))) AS uniq, "
     "min(timestamp_utc), max(timestamp_utc) "
-    "FROM read_parquet(?) GROUP BY 1, 2, 3, 4")
+    "FROM parquet_scan({src}) GROUP BY 1, 2, 3, 4")
 CMDLINE_SQL = (
     "SELECT computer, CASE WHEN trim(coalesce(computer, '')) = '' THEN source_file ELSE '' END AS file_key, "
     "count(*), count(*) FILTER (WHERE trim(coalesce(json_extract_string(event_data_json, '$.CommandLine'), "
-    "'')) = '') FROM read_parquet(?) WHERE event_id = 4688 AND lower(provider) = '" + SECURITY + "' "
+    "'')) = '') FROM parquet_scan({src}) WHERE event_id = 4688 AND lower(provider) = '" + SECURITY + "' "
     "GROUP BY 1, 2")
+
+
+def jm_rows(parquet_dir: str):
+    """(rows, cmdline_rows) for Coverage.from_rows, from a Juggernaut dataset.
+    Raises OSError / ValueError when the manifest cannot be read."""
+    import json
+    import duckdb
+    from evtx_tool.core.heavyweight.sql_paths import sql_path_list
+    with open(os.path.join(parquet_dir, "parquet_manifest.json"), encoding="utf-8") as fh:
+        shards = json.load(fh)
+    if not shards:
+        return [], []
+    src = sql_path_list(shards)
+    con = duckdb.connect()
+    try:
+        return (con.execute(COVERAGE_SQL.format(src=src)).fetchall(),
+                con.execute(CMDLINE_SQL.format(src=src)).fetchall())
+    finally:
+        con.close()
 
 
 @dataclass
