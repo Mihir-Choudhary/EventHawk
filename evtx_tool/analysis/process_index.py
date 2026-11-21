@@ -596,6 +596,8 @@ def _jm_query(parquet_dir, sql, params=None, con=None):
         return []
     own = con is None
     con = con or duckdb.connect()
+    if own:
+        configure(con)
     try:
         # replace, not format: the SQL holds literal braces ('{}' trims, '{36}' in a regex)
         return con.execute(sql.replace("{src}", f"parquet_scan({sql_path_list(shards)})"), params or []).fetchall()
@@ -604,19 +606,46 @@ def _jm_query(parquet_dir, sql, params=None, con=None):
             con.close()
 
 
+def configure(con) -> None:
+    """Bound DuckDB's memory for the index scans (every Sysmon row's JSON is
+    read): without it one 2 GB log took 2.3 GB; above the cap it spills."""
+    for stmt in ("SET threads = 2", "SET memory_limit = '1GB'", "SET preserve_insertion_order = false"):
+        try:
+            con.execute(stmt)
+        except Exception:                                   # noqa: BLE001
+            pass
+
+
 def _valid_guid_sql(expr: str) -> str:
     return (f"(length({expr}) = 36 AND {expr} <> '{NULL_GUID}' "
             f"AND regexp_full_match({expr}, '[0-9a-f-]{{36}}'))")
 
 
-def _activity_specs():
-    """(event_id, guid field, pid field, direction, section) for each side."""
-    out = []
-    for e, (sec, ag, ap, tg, tp) in FIELD_MAP.items():
-        out.append((e, ag, ap, "as_actor", sec))
-        if tg:
-            out.append((e, tg, tp, "as_target", sec))
-    return out
+def _case_sql(side: str, what: str) -> str:
+    """The JSON field of *what* (guid | pid | image) for *side*, chosen per event ID
+    from FIELD_MAP, as one CASE expression: one scan serves every event ID."""
+    idx = {("as_actor", "guid"): 1, ("as_actor", "pid"): 2, ("as_target", "guid"): 3, ("as_target", "pid"): 4}
+    whens = []
+    for e, spec in sorted(FIELD_MAP.items()):
+        if what == "image":
+            f = spec[1] if side == "as_actor" else spec[3]
+            if f is None:
+                continue
+            f = "SourceImage" if f.startswith("Source") else ("TargetImage" if f.startswith("Target") else "Image")
+        else:
+            f = spec[idx[(side, what)]]
+            if f is None:
+                continue
+        whens.append(f"WHEN {int(e)} THEN json_extract_string(event_data_json, '$.{f}')")
+    return f"(CASE event_id {' '.join(whens)} END)"
+
+
+def _gnorm(expr: str) -> str:
+    return f"lower(trim(BOTH '{{}}' FROM coalesce({expr}, '')))"
+
+
+_ACT_IDS = ", ".join(str(e) for e in sorted(FIELD_MAP))
+_TGT_IDS = ", ".join(str(e) for e, s in sorted(FIELD_MAP.items()) if s[3])
 
 
 def jm_core_count(parquet_dir, con=None) -> int:
@@ -628,16 +657,13 @@ def jm_core_count(parquet_dir, con=None) -> int:
 def _fallback_rows(parquet_dir, con=None, count_only=False):
     """Activity rows with a side whose GUID is unusable (SQL cannot attribute
     that side), with ``_sides`` naming those sides."""
-    actor_bad, target_bad = [], []
-    for e, (_sec, ag, _ap, tg, _tp) in FIELD_MAP.items():
-        actor_bad.append(f"(event_id = {int(e)} AND NOT {_valid_guid_sql(_guid_sql(ag))})")
-        if tg:
-            target_bad.append(f"(event_id = {int(e)} AND NOT {_valid_guid_sql(_guid_sql(tg))})")
-    a_sql, t_sql = " OR ".join(actor_bad), " OR ".join(target_bad) or "FALSE"
+    ga, gt = _gnorm(_case_sql("as_actor", "guid")), _gnorm(_case_sql("as_target", "guid"))
+    a_bad = f"NOT {_valid_guid_sql(ga)}"
+    t_bad = f"(event_id IN ({_TGT_IDS}) AND NOT {_valid_guid_sql(gt)})"
     cols = "record_id" if count_only else _JM_COLS
     rows = _jm_query(parquet_dir, (
-        f"SELECT {cols}, ({a_sql}) AS a_bad, ({t_sql}) AS t_bad FROM {{src}} "
-        f"WHERE lower(provider) = '{SYSMON}' AND (({a_sql}) OR ({t_sql}))"), con=con)
+        f"SELECT {cols}, a_bad, t_bad FROM (SELECT *, {a_bad} AS a_bad, {t_bad} AS t_bad FROM {{src}} "
+        f"WHERE lower(provider) = '{SYSMON}' AND event_id IN ({_ACT_IDS})) WHERE a_bad OR t_bad"), con=con)
     if count_only:
         return rows
     out = []
@@ -660,28 +686,27 @@ def build_jm(parquet_dir, should_stop=lambda: False, con=None) -> ProcessIndex |
     idx = build(core, fb)
     idx._jm_dir = parquet_dir
     idx._jm_counts = {}
-    for e, gfield, pfield, dirn, sec in _activity_specs():
+    for side, ids in (("as_actor", _ACT_IDS), ("as_target", _TGT_IDS)):
         if should_stop():
             return None
-        g = _guid_sql(gfield)
-        img = "SourceImage" if gfield.startswith("Source") else ("TargetImage" if gfield.startswith("Target")
-                                                                 else "Image")
+        g = _gnorm(_case_sql(side, "guid"))
+        # Copies count once: distinct 64-bit hashes of identity + event data.
         rows = _jm_query(parquet_dir, (
-            f"SELECT computer, source_file, g, count(*), any_value(img), any_value(pid) FROM ("
-            f"SELECT DISTINCT {_IDENT_SQL}, computer, "
-            f"CASE WHEN trim(coalesce(computer, '')) = '' THEN source_file ELSE '' END AS source_file, "
-            f"{g} AS g, json_extract_string(event_data_json, '$.{img}') AS img, "
-            f"json_extract_string(event_data_json, '$.{pfield}') AS pid FROM {{src}} "
-            f"WHERE lower(provider) = '{SYSMON}' AND event_id = {int(e)} AND {_valid_guid_sql(g)}) "
-            f"GROUP BY computer, source_file, g"), con=con)
-        for comp, sf, guid, n, image, pid in rows:
+            f"SELECT computer, sf, event_id, g, count(DISTINCT h), any_value(img), any_value(pid) FROM ("
+            f"SELECT computer, CASE WHEN trim(coalesce(computer, '')) = '' THEN source_file ELSE '' END AS sf, "
+            f"event_id, {g} AS g, hash({_IDENT_SQL}) AS h, {_case_sql(side, 'image')} AS img, "
+            f"{_case_sql(side, 'pid')} AS pid FROM {{src}} "
+            f"WHERE lower(provider) = '{SYSMON}' AND event_id IN ({ids})) WHERE {_valid_guid_sql('g')} "
+            f"GROUP BY computer, sf, event_id, g"), con=con)
+        for comp, sf, eid, guid, n, image, pid in rows:
             h = host_of({"computer": comp, "source_file": sf})
             ref = ref_for_process(h, guid=guid)
             node = idx.nodes.get(ref)
             if node is None:
                 node = _new_node(idx, ref, h, image=str(image or ""), pid=_pid(pid), guid=guid, orphan=True,
                                  source="sysmon")
-            idx._jm_counts[(ref, sec, dirn)] = idx._jm_counts.get((ref, sec, dirn), 0) + int(n)
+            sec = FIELD_MAP[int(eid)][0]
+            idx._jm_counts[(ref, sec, side)] = idx._jm_counts.get((ref, sec, side), 0) + int(n)
     return idx
 
 

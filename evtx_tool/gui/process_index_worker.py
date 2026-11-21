@@ -43,6 +43,7 @@ class ProcessIndexWorker(QThread):
             return
         try:
             self._con = duckdb.connect()
+            P.configure(self._con)
             try:
                 if self._count_only:
                     self.counted.emit(P.jm_core_count(self._dir, con=self._con))
