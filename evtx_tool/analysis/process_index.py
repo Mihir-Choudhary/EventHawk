@@ -749,3 +749,94 @@ def _register_resolvers():
 
 
 _register_resolvers()
+
+
+# ── search and the per-program summary (Process Dossier) ─────────────────────
+
+@dataclass
+class Group:
+    image: str
+    cmdline: str | None
+    instances: list                      # ProcessNode, by start
+    first: str = ""
+    last: str = ""
+    parents: list = field(default_factory=list)
+    users: list = field(default_factory=list)
+    hosts: list = field(default_factory=list)
+
+
+@dataclass
+class Aggregate:
+    image: str
+    instances: int
+    cmdlines: list
+    parents: list
+    users: list
+    hosts: list
+    first: str
+    last: str
+    section_totals: dict
+
+
+def _hashes(n: ProcessNode) -> str:
+    ed = (n.start_ev or {}).get("event_data") or {}
+    return str(_get(ed, "Hashes") or "").lower()
+
+
+def _matches(n: ProcessNode, q: str) -> bool:
+    ql = q.lower()
+    img = (n.image or "").lower()
+    if ql in img or ql == os.path.basename(img.replace("\\", "/")):
+        return True
+    if n.cmdline and ql in n.cmdline.lower():
+        return True
+    if len(ql) in (32, 40, 64) and all(c in "0123456789abcdef" for c in ql) and ql in _hashes(n):
+        return True
+    p = _pid(q)
+    if p is not None and n.pid == p and (q.lower().startswith("0x") or q.isdigit()):
+        return True
+    g = _guid(q)
+    return g is not None and n.guid == g
+
+
+def _uniq(xs):
+    return sorted({x for x in xs if x})
+
+
+def search(index: ProcessIndex, query: str) -> list:
+    """Processes matching an image name or path, command-line text, a hash, a
+    PID (decimal or hex) or a GUID, grouped by image and identical command line."""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    groups: dict = {}
+    for n in index.nodes.values():
+        if n.placeholder or not _matches(n, q):
+            continue
+        groups.setdefault(((n.image or "").lower(), n.cmdline), []).append(n)
+    out = []
+    for (_img, cmd), nodes in groups.items():
+        nodes.sort(key=lambda n: n.start or "")
+        starts = [n.start for n in nodes if n.start]
+        parents = [index.nodes[n.parent_ref].image if n.parent_ref in index.nodes else "" for n in nodes]
+        out.append(Group(nodes[0].image, cmd, nodes, min(starts) if starts else "", max(starts) if starts else "",
+                         _uniq(parents), _uniq(n.user for n in nodes), _uniq(n.host for n in nodes)))
+    out.sort(key=lambda g: (-len(g.instances), g.image.lower(), g.cmdline or ""))
+    return out
+
+
+def aggregate(index: ProcessIndex, image: str) -> Aggregate:
+    """Everything one program did: every instance whose image (or file name) is *image*."""
+    il = str(image or "").strip().lower()
+    nodes = [n for n in index.nodes.values() if not n.placeholder and n.image
+             and (n.image.lower() == il or os.path.basename(n.image.lower().replace("\\", "/")) == il)]
+    starts = [n.start for n in nodes if n.start]
+    totals = {}
+    for sec in SECTIONS:
+        t = sum(index.section_count(n.ref, sec) for n in nodes)
+        if t:
+            totals[sec] = t
+    return Aggregate(image, len(nodes), _uniq(n.cmdline for n in nodes),
+                     _uniq(index.nodes[n.parent_ref].image if n.parent_ref in index.nodes else "" for n in nodes),
+                     _uniq(n.user for n in nodes), _uniq(n.host for n in nodes),
+                     min(starts) if starts else "", max(starts) if starts else "", totals)
