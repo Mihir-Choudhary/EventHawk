@@ -718,3 +718,34 @@ def duration_text(n: ProcessNode) -> str:
     if a is None or b is None:
         return "Unavailable"
     return str(timedelta(seconds=round((b - a).total_seconds(), 3)))
+
+
+# ── resolving process references (case notes, links between views) ───────────
+
+def _resolve_process(ref, ctx):
+    """A process ref against ctx.extra["process_index"]: the node, or -- for a
+    Security 4688 process now folded into its Sysmon process -- that Sysmon
+    node (the case records the alias)."""
+    from evtx_tool.core.evidence_ref import Resolved
+    idx = ctx.extra.get("process_index") if ctx is not None else None
+    if idx is None:
+        return Resolved("unresolved")
+    n = idx.nodes.get(ref)
+    if n is not None:
+        return Resolved("loaded", n, [n])
+    if ref.kind == "process-inferred" and ref.key[3] is not None:
+        hits = [m for m in idx.nodes.values() if any(ref_for_event(c) == ref.key[3] for c in m.corroboration)]
+        if len(hits) == 1:
+            return Resolved("loaded", hits[0], hits)
+        if len(hits) > 1:
+            return Resolved("ambiguous", None, hits)
+    return Resolved("not-loaded")
+
+
+def _register_resolvers():
+    from evtx_tool.core.evidence_ref import register_resolver
+    register_resolver("process", _resolve_process)
+    register_resolver("process-inferred", _resolve_process)
+
+
+_register_resolvers()
