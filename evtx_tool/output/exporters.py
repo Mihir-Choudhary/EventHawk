@@ -1204,9 +1204,16 @@ def export_html(
     attack_summary: dict | None = None,
     iocs:           dict | None = None,
     chains:         list[dict] | None = None,
+    case=None,
     **_,
 ) -> int:
+    """The HTML report; with *case* (a case_sections.CaseReport, or a Case) also
+    the case pack: header, the analyst's notes, timeline, notes by kind and
+    limits, before the events, and the pack footer."""
     os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
+    if case is not None and not hasattr(case, "sections"):
+        from .case_sections import build as _build_case
+        case = _build_case(case)
 
     # ── Quick stats ────────────────────────────────────────────────────────
     by_eid:   dict[int, int] = {}
@@ -1268,7 +1275,7 @@ def export_html(
         f.write("<!DOCTYPE html><html lang='en'><head>")
         f.write("<meta charset='utf-8'>")
         f.write("<meta name='viewport' content='width=device-width,initial-scale=1'>")
-        title_str = "EventHawk — Report"
+        title_str = "EventHawk — Case Pack" if case is not None else "EventHawk — Report"
         f.write(f"<title>{_esc(title_str)}</title>")
         f.write(_HTML_STYLE)
         # The functions go in <head>: written last, they did not exist until a
@@ -1282,6 +1289,8 @@ def export_html(
         generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         f.write(f"<div class='meta'>Generated: {generated} | "
                 f"Total Events: {len(events):,}</div>\n")
+        if case is not None:
+            f.write(_case_html(case))
 
         # ── Stat Cards ────────────────────────────────────────────────────
         f.write("<div class='section'><div class='stats'>\n")
@@ -1733,10 +1742,34 @@ def export_html(
         if wasm_b64 and glue_js:
             f.write(_wasm_init_block(wasm_b64, glue_js))
 
+        if case is not None:
+            f.write(f"<div class='section case-footer'><p>{_esc(case.footer)}</p></div>\n")
         f.write("</body></html>\n")
 
     logger.info("HTML export: %d events -> %s", len(events), filepath)
     return len(events)
+
+
+def _case_html(rep) -> str:
+    """The case pack's sections as HTML; every value escaped (hostile text from
+    logs and notes is shown, never interpreted)."""
+    out = []
+    for sec in rep.sections:
+        out.append(f"<div class='section case-section'><h2>{_esc(sec.title)}</h2>")
+        if sec.label:
+            out.append(f"<p class='case-note'><em>{_esc(sec.label)}</em></p>")
+        for p in sec.paragraphs:
+            out.append(f"<p class='case-note'>{_esc(p)}</p>")
+        if sec.header:
+            out.append("<table><thead><tr>" + "".join(f"<th>{_esc(h)}</th>" for h in sec.header)
+                       + "</tr></thead><tbody>")
+            for row in sec.rows:
+                out.append("<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in row) + "</tr>")
+            out.append("</tbody></table>")
+            if not sec.rows:
+                out.append("<p class='case-note'>None.</p>")
+        out.append("</div>\n")
+    return "".join(out)
 
 
 # ── PDF dispatch ───────────────────────────────────────────────────────────────
@@ -1752,7 +1785,7 @@ def export_pdf(
     from .pdf_exporter import export_pdf as _pdf
     return _pdf(events, filepath,
                 attack_summary=attack_summary, iocs=iocs,
-                chains=chains)
+                chains=chains, case=_.get("case"))
 
 
 # ── Dispatch ───────────────────────────────────────────────────────────────────

@@ -169,6 +169,7 @@ def export_pdf(
     iocs:        dict | None     = None,
     chains:      list[dict] | None = None,
     title:       str             = "EventHawk — Analysis Report",
+    case=None,
 ) -> int:
     """
     Generate a PDF report.
@@ -290,6 +291,38 @@ def export_pdf(
     ]))
     story.append(meta_table)
     story.append(PageBreak())
+
+    # ── Case pack (with a case): every note, whatever the event limit below ───
+    if case is not None:
+        if not hasattr(case, "sections"):
+            from .case_sections import build as _build_case
+            case = _build_case(case)
+        s_case = ParagraphStyle("CaseCell", parent=s_body, fontSize=7, leading=9)
+        for sec in case.sections:
+            story.append(Paragraph(_x(sec.title), s_h1))
+            story.append(HRFlowable(width="100%", thickness=0.5, color=rl_colors.Color(*_C_HEADER)))
+            story.append(Spacer(1, 0.2*cm))
+            if sec.label:
+                story.append(Paragraph(f"<i>{_x(sec.label)}</i>", s_body))
+            for p in sec.paragraphs:
+                story.append(Paragraph(_x(p), s_body))
+                story.append(Spacer(1, 0.1*cm))
+            if sec.header:
+                if sec.rows:
+                    data = [[Paragraph(f"<b>{_x(h)}</b>", s_case) for h in sec.header]]
+                    data += [[Paragraph(_x(c), s_case) for c in row] for row in sec.rows]
+                    t = Table(data, repeatRows=1, colWidths=[17 * cm / len(sec.header)] * len(sec.header))
+                    t.setStyle(TableStyle([
+                        ("GRID", (0, 0), (-1, -1), 0.3, rl_colors.Color(0.8, 0.8, 0.85)),
+                        ("BACKGROUND", (0, 0), (-1, 0), rl_colors.Color(0.93, 0.93, 0.97)),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ]))
+                    story.append(t)
+                else:
+                    story.append(Paragraph("None.", s_body))
+            story.append(Spacer(1, 0.4*cm))
+        story.append(Paragraph(_x(case.footer), s_body))
+        story.append(PageBreak())
 
     # ── Executive Summary ──────────────────────────────────────────────────────
     story.append(Paragraph("Executive Summary", s_h1))

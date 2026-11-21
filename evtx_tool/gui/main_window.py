@@ -16202,6 +16202,7 @@ class MainWindow(QMainWindow):
         self._case_dock.hide()
         self._case_dock.changed.connect(self._refresh_bookmarks_tab)
         self._case_dock.save_failed.connect(lambda msg: self._set_status(f"Case not saved: {msg}"))
+        self._case_dock.btn_export.clicked.connect(self._on_export_case_pack)
         self._bookmark_refs: dict = {}
 
     def _show_case_dock(self) -> None:
@@ -16248,6 +16249,57 @@ class MainWindow(QMainWindow):
                               ref_for_event(lev) if isinstance(lev, dict) else None)
         return self.add_to_case(ref, {"account": sess.get("user") or "", "logon_id": sess.get("lid") or "",
                                       "logon_time": sess.get("start_ts") or "", "host": sess.get("computer") or ""})
+
+    @staticmethod
+    def _coverage_lines(cov) -> tuple:
+        """(coverage lines for a pack, the Sysmon-presence statement) from *cov*."""
+        from evtx_tool.analysis import coverage as C
+        from evtx_tool.analysis.coverage_text import note, ALWAYS_PERSISTENCE
+        lines = []
+        for feat, label in (("process", "Process Dossier"), ("network", "Network Provenance")):
+            lines.append(f"{label}: {note(feat, 'overall', C.need(cov, feat, 'overall'))}")
+        for mech in C.SECTIONS["persistence"]:
+            n = C.need(cov, "persistence", mech)
+            if n.state is not C.State.FULL:
+                lines.append(f"Persistence: {note('persistence', mech, n)}")
+        lines.append(f"Persistence: {ALWAYS_PERSISTENCE}")
+        hosts = cov.hosts()
+        with_sysmon = [h for h in hosts if any(cov.has(C.SYSMON, i, h) for _p, i in cov.keys())]
+        if not with_sysmon:
+            sysmon = "no"
+        elif len(with_sysmon) == len(hosts):
+            sysmon = "yes"
+        else:
+            sysmon = "partly: Sysmon events for " + ", ".join(with_sysmon) + "; none for " + ", ".join(
+                h for h in hosts if h not in with_sysmon)
+        return lines, sysmon
+
+    def _export_case_pack_to(self, folder: str, done=None) -> None:
+        """Write the case pack (HTML, PDF, JSON) into *folder*; *done(paths or error)*."""
+        from evtx_tool.output.case_sections import export_case_pack
+        dock = self._case_dock
+
+        def _go(cov):
+            try:
+                lines, sysmon = self._coverage_lines(cov)
+                dock.case.coverage = " ".join(lines)
+                paths = export_case_pack(dock.case, self._case_context(), folder, ("html", "pdf", "json"),
+                                         coverage_lines=lines, sysmon=sysmon)
+                self._set_status(f"Case pack written: {len(paths)} file(s) in {folder}")
+                if done:
+                    done(paths)
+            except Exception as exc:                               # noqa: BLE001
+                logger.exception("case pack export failed")
+                dock.show_message("Case pack", f"The case pack could not be written: {exc}")
+                if done:
+                    done(exc)
+        self.current_coverage(_go)
+
+    def _on_export_case_pack(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        folder = QFileDialog.getExistingDirectory(self, "Folder for the case pack")
+        if folder:
+            self._export_case_pack_to(folder)
 
     def _case_context(self):
         from evtx_tool.core.evidence_ref import ResolveContext

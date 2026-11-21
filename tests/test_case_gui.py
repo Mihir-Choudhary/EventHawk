@@ -136,6 +136,14 @@ def run(jm: bool, tmp: str) -> None:
         dock.new_case()
         check(f"{tag}: New saves the old case first", S.load(target).notes[0] is not None
               and dock.case is not before and not dock.case.notes)
+        out = []
+        dock.add(__import__("evtx_tool.core.evidence_ref", fromlist=["x"]).ref_for_event(evs[0]), {}, "for the pack")
+        w._export_case_pack_to(os.path.join(tmp, f"pack-{tag}"), out.append)
+        T.wait_for(lambda: bool(out), 60)
+        ok = out and isinstance(out[0], list) and len(out[0]) == 3
+        html = open(next(p for p in out[0] if p.endswith(".html")), encoding="utf-8").read() if ok else ""
+        check(f"{tag}: Export pack writes HTML, PDF and JSON with the coverage lines and the Sysmon statement",
+              ok and "Process Dossier:" in html and "Sysmon events in the loaded logs" in html, out)
         dock.setFloating(True)
         T.pump(50)
         f1 = dock.isFloating()
