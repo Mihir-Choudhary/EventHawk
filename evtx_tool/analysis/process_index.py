@@ -182,6 +182,7 @@ class ProcessNode:
     logon_id: str = ""
     parent_image: str = ""
     corroboration: list = field(default_factory=list)            # 4688 events, inferred match
+    end_corroboration: list = field(default_factory=list)        # a second record of the end (5 / 4689)
     corroboration_ambiguous: list = field(default_factory=list)  # candidates that did not pair 1:1
     ambiguous_parent: list = field(default_factory=list)         # parent candidates (refs)
     sections: dict = field(default_factory=dict)                 # name -> [Entry]
@@ -444,6 +445,17 @@ def build(core_events, activity_events=None) -> ProcessIndex:
             img = str(_get(ed, "ProcessName") or "").lower()
             if img:
                 cands = [c for c in cands if not c.image or c.image.lower() == img] or cands
+            if not cands and pid is not None:
+                # The same end logged twice: a Sysmon 5 just before closed the
+                # process, so this 4689 (milliseconds later) found nothing alive
+                # and was counted unattributed (1,128 of 1,265 on a public log).
+                t = _dt(ts)
+                near = [c for c in idx._by_hostpid.get((h, pid), []) if c.end and t is not None
+                        and _dt(c.end) is not None and abs((_dt(c.end) - t).total_seconds()) <= CORROBORATE_S
+                        and (not img or not c.image or c.image.lower() == img)]
+                if len(near) == 1:
+                    near[0].end_corroboration.append(e)
+                    continue
             if len(cands) != 1:
                 idx.unattributed["process end matching no single process" if cands == [] else
                                  "process end matching several processes"] += 1
@@ -451,6 +463,8 @@ def build(core_events, activity_events=None) -> ProcessIndex:
             n = cands[0]
         if n.end is None:
             n.end, n.end_ev, n.end_bound, n.alive_until = ts, e, "end", ts
+        else:
+            n.end_corroboration.append(e)        # a second record of the same end
 
     # ── parents ──────────────────────────────────────────────────────────────
     for n in list(idx.nodes.values()):

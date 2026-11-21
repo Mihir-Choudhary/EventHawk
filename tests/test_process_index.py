@@ -172,6 +172,19 @@ def main() -> int:
     check("one 4688 for two Sysmon 1: ambiguous, no match",
           not node(idx, "HOST-A.example", 60).corroboration and not node(idx, "HOST-A.example", 61).corroboration)
 
+    print("two records of one end (Sysmon 5 and Security 4689)")
+    s_ = s1(T(55, 0), 62, 0xB00, "C:\\a\\end.exe")
+    st_ = p4688(T(55, 0), 0xB00, 0x4, "C:\\a\\end.exe")
+    e5 = s5(T(56, 0), 62, 0xB00, "C:\\a\\end.exe")
+    e4689 = ev(SEC, 4689, T(56, 0, 15000), ProcessId=hex(0xB00), ProcessName="C:\\a\\end.exe")
+    for first, second in ((e5, e4689), (e4689, e5)):
+        f2 = dict(first, record_id=1) if first is e4689 else first       # 4689 sorted first on a time tie
+        idx = P.build([s_, st_, f2, second])
+        n = node(idx, "HOST-A.example", 62)
+        check(f"end logged twice ({first['event_id']} first): one end, the other corroborates, nothing unattributed",
+              n.end is not None and n.end.startswith("2026-01-05T10:56") and len(n.end_corroboration) == 1
+              and sum(idx.unattributed.values()) == 0, (n.end, len(n.end_corroboration), dict(idx.unattributed)))
+
     print("hosts, copies, bad input, size")
     idx = P.build([s1(T(0), 70, 1, "a.exe", host="HOST-A.example"), s1(T(0), 70, 1, "a.exe", host="HOST-B.example")])
     check("the same GUID on two hosts: two nodes", len(idx.nodes) == 2)

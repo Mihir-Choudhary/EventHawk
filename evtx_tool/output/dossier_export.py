@@ -64,6 +64,9 @@ def identity_pairs(node, index, fmt_ts=lambda t: t or "") -> list:
     if node.corroboration:
         rows.append(("Also logged as", f"Security 4688 ({len(node.corroboration)}; inferred match, same PID and image "
                                        f"within 2 s)"))
+    if node.end_corroboration:
+        rows.append(("End also logged", f"{len(node.end_corroboration)} more end record(s) (Sysmon 5 / Security "
+                                        f"4689) within 2 s"))
     if node.corroboration_ambiguous:
         rows.append(("Ambiguous match", f"{len(node.corroboration_ambiguous)} Security 4688 candidates; none chosen"))
     if node.ambiguous_parent:
