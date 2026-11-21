@@ -157,6 +157,13 @@ def main() -> int:
         fg, bg = pal.color(QPalette.ColorRole.WindowText).name(), pal.color(QPalette.ColorRole.Window).name()
         check(f"case dock {theme}: text >= 4.5:1", ratio(fg, bg) >= 4.5, f"{fg} on {bg}")
         cd.dirty = False
+        from evtx_tool.analysis import persistence as _P
+        from evtx_tool.gui.persistence_window import PersistenceWindow
+        pw = PersistenceWindow(_P.build([]), ["line"], parent=w)
+        pw.show()
+        T.pump(50)
+        check(f"persistence window {theme}: every control named", not unnamed(pw), unnamed(pw))
+        pw.close()
     apply_theme(app, "light")
     w.close()
 

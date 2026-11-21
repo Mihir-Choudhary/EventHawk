@@ -716,3 +716,10 @@ def parse_800(record: dict) -> dict:
         "event_record_id": record.get("_record_id", 0),
         "channel":         get_system_field(record, "Channel"),
     }
+
+
+def decode_encoded_command(command_line: str) -> str | None:
+    """Public: the decoded -EncodedCommand of *command_line*, or None when it has
+    none (the 2.0 views show it next to the original; never a guess)."""
+    out = _extract_encoded_command(command_line or "")
+    return out or None

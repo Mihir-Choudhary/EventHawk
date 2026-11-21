@@ -8796,6 +8796,14 @@ class _DropOverlay(QWidget):
         p.end()
 
 
+def _qt_alive(w) -> bool:
+    """True while the Qt object behind *w* still exists (a closed window is deleted)."""
+    try:
+        w.objectName()
+        return True
+    except RuntimeError:
+        return False
+
 class MainWindow(QMainWindow):
     """
     Main application window.
@@ -8994,6 +9002,11 @@ class MainWindow(QMainWindow):
             "or locked, with the events that prove each period"
         )
         a.triggered.connect(self._on_show_system_activity)
+
+        a = tm.addAction("Persistence…")
+        a.setToolTip("Everything installed or changed to run again after a reboot or logon: services, scheduled "
+                     "tasks, accounts, autostart registry, WMI, drivers, Startup folder, BITS")
+        a.triggered.connect(self._on_show_persistence)
 
         a = tm.addAction("Computer Normalisation\u2026")
         a.setToolTip(
@@ -15452,6 +15465,121 @@ class MainWindow(QMainWindow):
         from evtx_tool.analysis.system_activity import relevant
         self._open_system_activity([e for e in events if relevant(e)])
 
+    # ── 2.0 views: shared plumbing ─────────────────────────────────────────
+
+    def show_events_in_grid(self, events: list, label: str = "") -> None:
+        """Filter the main table to exactly *events* (by source file and record)."""
+        keys = frozenset((e.get("source_file", ""), int(e["record_id"])) for e in events
+                         if e.get("record_id") is not None)
+        if not keys:
+            return
+        self._show_main_table()
+        if self._hw_model is not None:
+            self._hw_model.apply_bookmark_filter(keys)
+        else:
+            self._proxy_model.set_bookmark_filter(keys)
+        self._update_count_label()
+        self._set_status(f"{label or 'Showing'}: {len(keys):,} event(s) in the grid")
+
+    def _v2_register(self, win) -> None:
+        self._v2_windows = [w for w in getattr(self, "_v2_windows", []) if _qt_alive(w)] + [win]
+
+    def _v2_fetch(self, worker_cls, tool: str, reopen, ready) -> None:
+        """Juggernaut: ask first when large, fetch with *worker_cls*, call ready(events)."""
+        parquet_dir = getattr(self, "_hw_db_path", None)
+        if not parquet_dir:
+            QMessageBox.information(self, tool, "No Juggernaut dataset loaded.")
+            return
+        if not self._jm_confirm_load(worker_cls, tool, parquet_dir, reopen):
+            return
+        self._set_status(f"{tool}: loading events…")
+        attr = f"_v2_req_{tool}"
+        setattr(self, attr, getattr(self, attr, 0) + 1)
+        req, gen = getattr(self, attr), getattr(self, "_dataset_gen", 0)
+        worker = worker_cls(parquet_dir, parent=self)
+
+        def _ok(events, _t):
+            if getattr(self, attr, None) == req and getattr(self, "_dataset_gen", 0) == gen:
+                self._set_status("")
+                ready(events)
+
+        def _err(kind, msg):
+            if getattr(self, attr, None) == req:
+                self._set_status("")
+                self._warn_blocking(tool, msg)
+        worker.finished.connect(_ok)
+        worker.fetch_error.connect(_err)
+        self._v2_workers = self._reap_finished_workers(getattr(self, "_v2_workers", []))
+        self._v2_workers.append(worker)
+        worker.start()
+
+    def _logon_events_for(self, events: list) -> list:
+        """The 4624 / 4634 / 4647 events of the LogonIds named by *events* (SubjectLogonId),
+        for the network-logon hint; Juggernaut reads them with one query."""
+        lids = {str((e.get("event_data") or {}).get("SubjectLogonId") or "").strip().lower() for e in events}
+        lids.discard("")
+        lids -= {"0x0", "0x3e7", "0x3e4", "0x3e5"}
+        if not lids:
+            return []
+        if self._hw_model is None:
+            return [e for e in (self._events or []) if e.get("event_id") in (4624, 4634, 4647)
+                    and str((e.get("event_data") or {}).get("TargetLogonId") or "").strip().lower() in lids]
+        from evtx_tool.analysis.process_index import _JM_COLS, _jm_query, _row_event
+        ph = ", ".join("?" for _ in lids)
+        try:
+            rows = _jm_query(self._hw_db_path, (
+                f"SELECT {_JM_COLS} FROM {{src}} WHERE event_id IN (4624, 4634, 4647) AND lower(provider) = "
+                f"'microsoft-windows-security-auditing' AND lower(json_extract_string(event_data_json, "
+                f"'$.TargetLogonId')) IN ({ph})"), sorted(lids))
+        except Exception:                                          # noqa: BLE001
+            logger.exception("logon lookup for persistence failed")
+            return []
+        out = []
+        for r in rows:
+            e = _row_event(r)
+            ts = str(e.get("timestamp") or "")
+            e["timestamp"] = ts.replace(" ", "T", 1) + "Z" if ts and "T" not in ts else ts
+            out.append(e)
+        return out
+
+    def _on_show_persistence(self) -> None:
+        from evtx_tool.gui.jm_event_fetch import PersistenceJMFetchWorker
+        from evtx_tool.analysis.persistence import relevant
+        if self._hw_model is not None:
+            self._v2_fetch(PersistenceJMFetchWorker, "Persistence", self._on_show_persistence,
+                           self._open_persistence)
+            return
+        if not self._events:
+            QMessageBox.information(self, "Persistence", "No events loaded.")
+            return
+        self._open_persistence([e for e in self._events if relevant(e)])
+
+    def _open_persistence(self, events: list) -> None:
+        from evtx_tool.analysis.persistence import build
+        from evtx_tool.analysis.logon_sessions import build_sessions
+        from evtx_tool.gui.persistence_window import PersistenceWindow
+
+        def _go(cov):
+            try:
+                sessions = build_sessions(self._logon_events_for(events))
+                res = build(events, sessions=sessions, coverage=cov)
+            except Exception as exc:                               # noqa: BLE001
+                logger.exception("Persistence analysis failed")
+                self._warn_blocking("Persistence", f"The analysis failed:\n{exc}")
+                return
+            old = getattr(self, "_persistence_win", None)
+            if old is not None and _qt_alive(old):
+                old.close()
+            win = PersistenceWindow(res, self._coverage_lines(cov)[0], parent=self, fmt_ts=apply_tz)
+            win.show_events = lambda evs: self.show_events_in_grid(evs, "Persistence evidence")
+            win.around = lambda ev: self._open_around_tab(ev, timedelta(minutes=5), timedelta(minutes=5), "host")
+            win.add_to_case = lambda ref, snap: self.add_to_case(ref, snap)
+            self._persistence_win = win
+            self._v2_register(win)
+            win.show()
+            win.raise_()
+        self.current_coverage(_go)
+
     def _open_system_activity(self, events: list) -> None:
         from evtx_tool.analysis.system_activity import build
         from evtx_tool.gui.system_activity_dialog import SystemActivityDialog
@@ -15834,6 +15962,9 @@ class MainWindow(QMainWindow):
         idx = getattr(self, "_process_index_cache", None)
         if idx is not None and idx[0] == getattr(self, "_dataset_gen", 0):
             extra["process_index"] = idx[1]
+        pw = getattr(self, "_persistence_win", None)
+        if pw is not None and _qt_alive(pw) and not pw.out_of_date:
+            extra["persistence"] = pw.result
         return ResolveContext(events=[] if self._hw_model is not None else list(self._events or []), extra=extra)
 
     def _case_reattach(self) -> None:
@@ -19427,6 +19558,12 @@ class MainWindow(QMainWindow):
         # Every computation started before this belongs to the old dataset
         # (custom columns: Codex PR19-6).
         self._dataset_gen = getattr(self, "_dataset_gen", 0) + 1
+        # 2.0 views built on the old dataset say so instead of passing as current.
+        for _v in getattr(self, "_v2_windows", []):
+            try:
+                _v.mark_out_of_date()
+            except RuntimeError:
+                pass
         # Fix E: cleanup Juggernaut (DuckDB) state and reset table model.
         # Checked on the table itself, not on _hw_model: the normal parse path
         # runs _cleanup_juggernaut() first, which drops _hw_model but left the

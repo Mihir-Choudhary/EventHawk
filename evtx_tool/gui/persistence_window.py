@@ -1,0 +1,263 @@
+"""Persistence window: one browsable list of what was set up to survive a reboot or logon.
+
+Non-modal.  Top: the coverage banner and a per-mechanism coverage table, where
+"No items found in the loaded logs" (covered, nothing found) reads differently
+from "Not covered" (the needed events are not in the loaded logs).  Middle: the
+item list with filters.  Bottom: the selected item's evidence, with Open in
+grid, Around this event and Add to Case.  All text is plain (event data is
+hostile input); times follow the display time zone; a change of the loaded
+data marks the window out of date instead of showing stale results as current.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView)
+
+from evtx_tool.analysis.coverage import State
+from evtx_tool.analysis.persistence import LABELS, MECHANISMS
+from evtx_tool.gui.coverage_banner import CoverageBanner
+
+_ITEM_COLS = ["Type", "Name", "What runs", "Account", "First created", "Last changed", "Deleted", "Host", "Status",
+              "Hints"]
+
+
+class PersistenceWindow(QWidget):
+    def __init__(self, result, coverage_lines, parent=None, fmt_ts=None):
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("Persistence")
+        self.setAccessibleName("Persistence")
+        self.resize(1200, 760)
+        self.result = result
+        self.coverage_lines = list(coverage_lines or [])
+        self.fmt_ts = fmt_ts or (lambda t: t or "")
+        self.show_events = lambda evs: None
+        self.around = lambda ev: None
+        self.add_to_case = lambda ref, snap: None
+        self.out_of_date = False
+        self.ready = False
+        self._rows = []
+        lay = QVBoxLayout(self)
+        self._stale = QLabel("The loaded data changed after this view was built: reopen it to see the current data.",
+                             self)
+        self._stale.setTextFormat(Qt.TextFormat.PlainText)
+        self._stale.setVisible(False)
+        lay.addWidget(self._stale)
+        self.banner = CoverageBanner(self)
+        lay.addWidget(self.banner)
+        hint = QLabel("Review priorities, not verdicts.", self)
+        lay.addWidget(hint)
+        self._cov = QTableWidget(0, 3, self)
+        self._cov.setHorizontalHeaderLabels(["Mechanism", "Items", "Coverage"])
+        self._cov.setAccessibleName("Coverage per mechanism")
+        self._cov.verticalHeader().setVisible(False)
+        self._cov.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._cov.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._cov.setMaximumHeight(230)
+        lay.addWidget(self._cov)
+        frow = QHBoxLayout()
+        self._mech = QComboBox(self)
+        self._mech.setAccessibleName("Mechanism filter")
+        self._mech.addItem("All mechanisms", "")
+        for m in MECHANISMS:
+            self._mech.addItem(LABELS[m], m)
+        self._mech.currentIndexChanged.connect(self._fill_items)
+        self._search = QLineEdit(self)
+        self._search.setPlaceholderText("Search name, what runs, account, host")
+        self._search.setAccessibleName("Search persistence items")
+        self._search.textChanged.connect(self._fill_items)
+        self._hints_only = QCheckBox("With review hints only", self)
+        self._hints_only.toggled.connect(self._fill_items)
+        frow.addWidget(self._mech)
+        frow.addWidget(self._search, 1)
+        frow.addWidget(self._hints_only)
+        for fmt in ("csv", "json", "html"):
+            b = QPushButton(f"Export {fmt.upper()}…", self)
+            b.setAccessibleName(f"Export as {fmt.upper()}")
+            b.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
+            frow.addWidget(b)
+        lay.addLayout(frow)
+        split = QSplitter(Qt.Orientation.Vertical, self)
+        self._items = QTableWidget(0, len(_ITEM_COLS), split)
+        self._items.setHorizontalHeaderLabels(_ITEM_COLS)
+        self._items.setAccessibleName("Persistence items")
+        self._items.verticalHeader().setVisible(False)     # no unnamed select-all corner button
+        self._items.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._items.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self._items.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._items.itemSelectionChanged.connect(self._fill_evidence)
+        ev_box = QWidget(split)
+        el = QVBoxLayout(ev_box)
+        el.setContentsMargins(0, 0, 0, 0)
+        el.addWidget(QLabel("Evidence for the selected item:", ev_box))
+        self._ev = QTableWidget(0, 5, ev_box)
+        self._ev.setHorizontalHeaderLabels(["Time", "Event", "Action", "Log", "Record"])
+        self._ev.setAccessibleName("Evidence events")
+        self._ev.verticalHeader().setVisible(False)
+        self._ev.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._ev.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        el.addWidget(self._ev)
+        brow = QHBoxLayout()
+        for text, slot, name in (("Open in grid", self.open_evidence_in_grid, "Open the evidence in the event grid"),
+                                 ("Around this event", self.around_selected, "Open an Around tab at the evidence"),
+                                 ("Add to Case", self.add_selected_to_case, "Add the selected item to the case")):
+            b = QPushButton(text, ev_box)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            brow.addWidget(b)
+        brow.addStretch()
+        el.addLayout(brow)
+        lay.addWidget(split, 1)
+        self._fill_coverage()
+        self._fill_items()
+        self.ready = True
+
+    # ── content ──────────────────────────────────────────────────────────────
+
+    def _count(self, mech) -> int:
+        return sum(1 for i in self.result.items if i.mechanism == mech)
+
+    def coverage_rows(self) -> dict:
+        from evtx_tool.analysis.coverage_text import note
+        out = {}
+        for m in MECHANISMS:
+            n = self.result.coverage.get(m)
+            c = self._count(m)
+            if n is None:
+                st, txt = None, "Coverage not worked out"
+            else:
+                st, txt = n.state, note("persistence", m, n)
+            if c:
+                items = f"{c} item{'s' if c != 1 else ''}"
+            elif st is State.UNAVAILABLE:
+                items = "Not covered (Unavailable)"
+            elif st is None:
+                items = "Unavailable"
+            else:
+                items = "No items found in the loaded logs"
+            out[m] = {"state": st.value if st else None, "note": txt, "items": items}
+        return out
+
+    def _fill_coverage(self) -> None:
+        from evtx_tool.analysis.coverage_text import ALWAYS_PERSISTENCE
+        rows = self.coverage_rows()
+        self._cov.setRowCount(len(rows))
+        for r, (m, d) in enumerate(rows.items()):
+            for c, text in enumerate((LABELS[m], d["items"], d["note"])):
+                self._cov.setItem(r, c, QTableWidgetItem(text))
+        states = {d["state"] for d in rows.values()}
+        st = (State.FULL if states == {"full"} else State.UNAVAILABLE if states <= {"unavailable", None}
+              else State.PARTIAL)
+        self.banner.set_note(ALWAYS_PERSISTENCE + ("" if st is State.FULL else
+                                                   " Some mechanisms are not covered by the loaded logs: see the "
+                                                   "table below."), st)
+
+    def _visible(self):
+        mech, q, ho = self._mech.currentData(), self._search.text().strip().lower(), self._hints_only.isChecked()
+        for it in self.result.items:
+            if mech and it.mechanism != mech:
+                continue
+            if ho and not it.hints:
+                continue
+            if q and q not in " ".join((it.name, it.runs, it.account, it.host)).lower():
+                continue
+            yield it
+
+    def _fill_items(self) -> None:
+        self._rows = list(self._visible())
+        t = self._items
+        t.setRowCount(len(self._rows))
+        for r, it in enumerate(self._rows):
+            vals = [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs, it.account,
+                    self.fmt_ts(it.first_created) if it.first_created else "Unavailable",
+                    self.fmt_ts(it.last_changed) if it.last_changed else "",
+                    self.fmt_ts(it.deleted) if it.deleted else "", it.host, it.status, " | ".join(it.hints)]
+            for c, v in enumerate(vals):
+                t.setItem(r, c, QTableWidgetItem(str(v)))
+        self._fill_evidence()
+
+    def _selected(self):
+        r = self._items.currentRow()
+        return self._rows[r] if 0 <= r < len(self._rows) else None
+
+    def _fill_evidence(self) -> None:
+        import os
+        it = self._selected()
+        evs = it.evidence if it else []
+        self._ev.setRowCount(len(evs))
+        for r, e in enumerate(evs):
+            vals = [self.fmt_ts(e.ts), f"{e.ev.get('provider', '')} {e.ev.get('event_id', '')}", e.action,
+                    os.path.basename(str(e.ev.get("source_file") or "")), str(e.ev.get("record_id", ""))]
+            for c, v in enumerate(vals):
+                self._ev.setItem(r, c, QTableWidgetItem(v))
+        if evs:
+            self._ev.selectRow(0)
+
+    def refresh_times(self) -> None:
+        cur = self._items.currentRow()
+        self._fill_items()
+        if cur >= 0:
+            self._items.selectRow(cur)
+
+    def mark_out_of_date(self) -> None:
+        self.out_of_date = True
+        self._stale.setVisible(True)
+
+    # ── test / automation helpers and actions ────────────────────────────────
+
+    def item_names(self) -> list:
+        return [it.name for it in self._rows]
+
+    def item_hints(self, name) -> list:
+        return next((it.hints for it in self.result.items if it.name == name), [])
+
+    def select_item(self, name) -> None:
+        for r, it in enumerate(self._rows):
+            if it.name == name:
+                self._items.selectRow(r)
+                return
+
+    def time_text(self, name) -> str:
+        for r, it in enumerate(self._rows):
+            if it.name == name:
+                return self._items.item(r, 4).text()
+        return ""
+
+    def _selected_evidence(self):
+        it = self._selected()
+        if it is None or not it.evidence:
+            return None
+        r = self._ev.currentRow()
+        return it.evidence[r if 0 <= r < len(it.evidence) else 0]
+
+    def open_evidence_in_grid(self) -> None:
+        it = self._selected()
+        if it is not None:
+            self.show_events([e.ev for e in it.evidence])
+
+    def around_selected(self) -> None:
+        e = self._selected_evidence()
+        if e is not None:
+            self.around(e.ev)
+
+    def add_selected_to_case(self) -> None:
+        it = self._selected()
+        if it is not None:
+            self.add_to_case(it.ref, {"mechanism": LABELS.get(it.mechanism, it.mechanism), "name": it.name,
+                                      "status": it.status, "host": it.host})
+
+    def export(self, path: str, fmt: str) -> str:
+        from evtx_tool.output.persistence_export import export
+        from evtx_tool.analysis.coverage_text import note
+        lines = [f"{LABELS[m]}: {d['note']}" for m, d in self.coverage_rows().items()]
+        return export(self.result, lines, path, fmt, self.fmt_ts)
+
+    def _on_export(self, fmt) -> None:
+        p, _ = QFileDialog.getSaveFileName(self, "Export persistence", f"persistence.{fmt}",
+                                           f"{fmt.upper()} (*.{fmt})")
+        if p:
+            try:
+                self.export(p, fmt)
+            except Exception as exc:                               # noqa: BLE001
+                from PySide6.QtWidgets import QMessageBox
+                QMessageBox.warning(self, "Persistence", f"The export failed: {exc}")
