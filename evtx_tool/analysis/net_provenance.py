@@ -1,0 +1,279 @@
+"""Network Provenance: which process looked up which name, then connected to which address.
+
+Sysmon 22 (DNS query) and Sysmon 3 (network connection), joined per host:
+
+* A link is a time association, not proof: an outbound connection (Initiated
+  true) whose destination is one of the addresses a lookup returned, from the
+  same process (by ProcessGuid; by host + PID + time when the GUID is missing:
+  "inferred"), at or after the lookup and at most *window_s* seconds later
+  (default 300 s, adjustable; TTL is not logged).  A connection opened before
+  the lookup never matches, whatever the window.
+* Every link is kept (many-to-many).  A connection to an address that only
+  another process's lookup returned is its own weaker "other-process" row.
+* Lookups with no same-process connection ("Resolved, no observed connection")
+  and outbound connections with no prior lookup ("Connected, no prior lookup
+  observed") are leads, not findings; outside the time both sources were
+  observed on the host their "no observed" status is Unavailable.
+* Inbound connections are listed, never linked.  Addresses are normalised
+  (IPv4-mapped IPv6 to IPv4) on both sides.  Copies of a log count once.
+"""
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass, field
+
+from evtx_tool.core.evidence_ref import ref_for_event, ref_for_netrow
+from evtx_tool.core.host_identity import iso_z
+
+SYSMON = "microsoft-windows-sysmon"
+DEFAULT_WINDOW_S = 300
+RELEVANT_SQL = f"(lower(provider) = '{SYSMON}' AND event_id IN (3, 22))"
+MATCH_TEXT = {
+    "same-process": "connected to an address this lookup returned (same process)",
+    "same-process-inferred": "connected to an address this lookup returned (same process, matched by PID: inferred)",
+    "other-process": "connected to an address another process's lookup returned (weaker)",
+    "dns-only": "Resolved, no observed connection",
+    "connection-only": "Connected, no prior lookup observed",
+    "inbound": "inbound connection (not linked to lookups)",
+}
+
+
+def relevant(ev) -> bool:
+    try:
+        return str(ev.get("provider") or "").strip().lower() == SYSMON and int(ev.get("event_id")) in (3, 22)
+    except (TypeError, ValueError):
+        return False
+
+
+@dataclass
+class QR:
+    cnames: list
+    ips: list
+    unknown: list
+
+
+def norm_ip(s) -> str | None:
+    t = str(s or "").strip().strip("[]")
+    if t.lower().startswith("::ffff:") and "." in t:
+        t = t[7:]
+    try:
+        return str(ipaddress.ip_address(t))
+    except ValueError:
+        return None
+
+
+def parse_query_results(s) -> QR:
+    """Sysmon's QueryResults: ';'-separated; 'type:  5 name' is a CNAME, an
+    address may be IPv4-mapped IPv6.  Unknown tokens are kept, never dropped."""
+    out = QR([], [], [])
+    for tok in str(s or "").split(";"):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if tok.lower().startswith("type:"):
+            parts = tok.split()
+            if len(parts) >= 3:
+                out.cnames.append(parts[-1])
+                continue
+        ip = norm_ip(tok)
+        if ip:
+            out.ips.append(ip)
+        else:
+            out.unknown.append(tok)
+    return out
+
+
+@dataclass
+class Row:
+    host: str
+    ts: str                      # lookup time, or first connection time
+    match: str
+    domain: str = ""
+    status: str = ""
+    failed: bool = False
+    answers: list = field(default_factory=list)
+    cnames: list = field(default_factory=list)
+    unknown: list = field(default_factory=list)
+    ip_hit: str = ""
+    connections: list = field(default_factory=list)     # (ip, port, protocol)
+    first: str = ""
+    last: str = ""
+    count: int = 0
+    delay_s: float | None = None
+    proc_ref: object = None
+    proc_image: str = ""
+    user: str = ""
+    no_observed: str = ""        # "" (applies) | "Unavailable" (outside the time both sources were observed)
+    priority: int = 0
+    reasons: list = field(default_factory=list)
+    query_ev: dict | None = None
+    conn_evs: list = field(default_factory=list)
+    connections_text: str = ""
+    ref: object = None
+
+    @property
+    def match_text(self) -> str:
+        return MATCH_TEXT.get(self.match, self.match)
+
+
+@dataclass
+class NetResult:
+    rows: list
+    by_process: dict
+    by_domain: dict
+    coverage: object
+    spans: dict
+    window_s: int
+
+
+def _ed(ev):
+    return ev.get("event_data") if isinstance(ev.get("event_data"), dict) else {}
+
+
+def _secs(a, b) -> float | None:
+    from evtx_tool.analysis.process_index import _dt
+    x, y = _dt(a), _dt(b)
+    return None if x is None or y is None else round((y - x).total_seconds(), 6)
+
+
+def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> NetResult:
+    from evtx_tool.analysis.ioc_scorer import score_domain
+    from evtx_tool.analysis.process_index import _get, host_of
+    from evtx_tool.core.record_identity import collapse_copies
+    evs, _c = collapse_copies([e for e in events if relevant(e)])
+    evs.sort(key=lambda e: (iso_z(e.get("timestamp")), int(e.get("record_id") or 0)))
+    queries, conns = [], []
+    spans: dict = {}
+
+    def proc_of(e):
+        n = index.node_for_event(e) if index is not None else None
+        g = _get(_ed(e), "ProcessGuid")
+        inferred = n is not None and not (str(g or "").strip().strip("{}") and n.guid)
+        return n, inferred
+
+    for e in evs:
+        h, ts, ed = host_of(e), iso_z(e.get("timestamp")), _ed(e)
+        eid = int(e.get("event_id"))
+        sp = spans.setdefault(h, {"3": None, "22": None, "overlap": None})
+        k = "3" if eid == 3 else "22"
+        sp[k] = (min(sp[k][0], ts), max(sp[k][1], ts)) if sp[k] else (ts, ts)
+        n, inf = proc_of(e)
+        if eid == 22:
+            qr = parse_query_results(_get(ed, "QueryResults"))
+            queries.append({"ev": e, "host": h, "ts": ts, "node": n, "inferred": inf, "qr": qr,
+                            "name": str(_get(ed, "QueryName") or ""), "status": str(_get(ed, "QueryStatus") or "")})
+        else:
+            conns.append({"ev": e, "host": h, "ts": ts, "node": n, "inferred": inf,
+                          "ip": norm_ip(_get(ed, "DestinationIp")) or str(_get(ed, "DestinationIp") or ""),
+                          "port": str(_get(ed, "DestinationPort") or ""), "proto": str(_get(ed, "Protocol") or ""),
+                          "out": str(_get(ed, "Initiated") or "").strip().lower() in ("true", "1"),
+                          "user": str(_get(ed, "User") or "")})
+    for sp in spans.values():
+        if sp["3"] and sp["22"]:
+            lo, hi = max(sp["3"][0], sp["22"][0]), min(sp["3"][1], sp["22"][1])
+            sp["overlap"] = (lo, hi) if lo <= hi else None
+
+    def within(c, q):
+        d = _secs(q["ts"], c["ts"])
+        return d is not None and 0 <= d <= window_s
+
+    rows = []
+    matched_conns: set = set()
+    by_q: dict = {}
+    for qi, q in enumerate(queries):
+        if not q["qr"].ips:
+            continue
+        ips = set(q["qr"].ips)
+        for ci, c in enumerate(conns):
+            if not c["out"] or c["host"] != q["host"] or c["ip"] not in ips or not within(c, q):
+                continue
+            same = q["node"] is not None and c["node"] is not None and q["node"].ref == c["node"].ref
+            kind = ("same-process-inferred" if (q["inferred"] or c["inferred"]) else "same-process") if same \
+                else "other-process"
+            by_q.setdefault((qi, kind, c["node"].ref if c["node"] else None), []).append(ci)
+            if same:
+                matched_conns.add(ci)
+
+    has3 = {h for h, sp in spans.items() if sp["3"]}
+    has22 = {h for h, sp in spans.items() if sp["22"]}
+
+    def no_obs(h, ts):
+        ov = spans[h]["overlap"]
+        return "" if ov and ov[0] <= ts <= ov[1] else "Unavailable"
+
+    def score(name):
+        try:
+            return score_domain(name) if name else (0, [])
+        except Exception:                                          # noqa: BLE001
+            return 0, []
+
+    linked_q = {qi for (qi, kind, _r) in by_q if kind.startswith("same")}
+    for (qi, kind, cref), cis in by_q.items():
+        q = queries[qi]
+        cs = [conns[i] for i in cis]
+        node = cs[0]["node"]
+        pr, rs = score(q["name"])
+        r = Row(q["host"], q["ts"], kind, q["name"], q["status"], q["status"] not in ("", "0"), q["qr"].ips,
+                q["qr"].cnames, q["qr"].unknown, cs[0]["ip"],
+                sorted({(c["ip"], c["port"], c["proto"]) for c in cs}), cs[0]["ts"], cs[-1]["ts"], len(cs),
+                _secs(q["ts"], cs[0]["ts"]), node.ref if node else None, node.image if node else "",
+                cs[0]["user"] or (node.user if node else ""), "", pr, rs, q["ev"], [c["ev"] for c in cs])
+        rows.append(r)
+    for qi, q in enumerate(queries):
+        if qi in linked_q:
+            continue
+        pr, rs = score(q["name"])
+        n = q["node"]
+        rows.append(Row(q["host"], q["ts"], "dns-only", q["name"], q["status"], q["status"] not in ("", "0"),
+                        q["qr"].ips, q["qr"].cnames, q["qr"].unknown, proc_ref=n.ref if n else None,
+                        proc_image=n.image if n else str(_get(_ed(q["ev"]), "Image") or ""),
+                        user=str(_get(_ed(q["ev"]), "User") or ""), no_observed=no_obs(q["host"], q["ts"]),
+                        priority=pr, reasons=rs, query_ev=q["ev"]))
+    groups: dict = {}
+    for ci, c in enumerate(conns):
+        if ci in matched_conns:
+            continue
+        kind = "connection-only" if c["out"] else "inbound"
+        key = (c["host"], kind, c["node"].ref if c["node"] else None, c["ip"], c["port"], c["proto"])
+        groups.setdefault(key, []).append(c)
+    for (h, kind, pref, ip, port, proto), cs in groups.items():
+        node = cs[0]["node"]
+        rows.append(Row(h, cs[0]["ts"], kind, ip_hit=ip, connections=[(ip, port, proto)], first=cs[0]["ts"],
+                        last=cs[-1]["ts"], count=len(cs), proc_ref=pref,
+                        proc_image=node.image if node else str(_get(_ed(cs[0]["ev"]), "Image") or ""),
+                        user=cs[0]["user"], no_observed=no_obs(h, cs[0]["ts"]) if kind == "connection-only" else "",
+                        conn_evs=[c["ev"] for c in cs]))
+    by_process: dict = {}
+    by_domain: dict = {}
+    for r in rows:
+        if r.host not in has22:
+            r.domain = "Unavailable"
+        if r.host not in has3:
+            r.connections_text = "Unavailable"
+        elif not r.connections_text:
+            r.connections_text = ", ".join(f"{ip}:{p}/{pr}" for ip, p, pr in r.connections)
+        r.ref = ref_for_netrow(r.host, r.proc_ref, ref_for_event(r.query_ev) if r.query_ev else None,
+                               ref_for_event(r.conn_evs[0]) if r.conn_evs else None, window_s)
+        bp = by_process.setdefault(r.proc_ref, {"image": r.proc_image, "domains": set(), "ips": set()})
+        if r.domain and r.domain != "Unavailable":
+            bp["domains"].add(r.domain)
+            bd = by_domain.setdefault(r.domain, {"processes": set(), "ips": set()})
+            bd["processes"].add(r.proc_image)
+            bd["ips"].update(r.answers)
+        bp["ips"].update(ip for ip, _p, _pr in r.connections)
+    rows.sort(key=lambda r: (r.ts, r.host, r.domain))
+    cov = None
+    if coverage is not None:
+        from evtx_tool.analysis.coverage import need
+        cov = need(coverage, "network", "overall")
+    return NetResult(rows, by_process, by_domain, cov, spans, int(window_s))
+
+
+def first_seen(rows) -> set:
+    """Ids of rows that are the first lookup of their domain on their host."""
+    seen, out = set(), set()
+    for r in sorted(rows, key=lambda r: r.ts):
+        if r.domain and r.domain != "Unavailable" and (r.host, r.domain.lower()) not in seen:
+            seen.add((r.host, r.domain.lower()))
+            out.add(id(r))
+    return out

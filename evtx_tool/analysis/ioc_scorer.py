@@ -626,3 +626,8 @@ def score_ioc(ioc_type: str, value: str) -> tuple[int, list[str]]:
         return fn(value)
     except Exception:
         return 0, []
+
+
+def score_domain(value: str) -> tuple[int, list[str]]:
+    """Public: the review-priority heuristics for a domain (score 0-100, reasons in words)."""
+    return _score_domain(value)

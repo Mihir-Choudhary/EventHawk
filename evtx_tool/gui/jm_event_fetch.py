@@ -78,3 +78,8 @@ class JMEventFetchWorker(QThread):
 class PersistenceJMFetchWorker(JMEventFetchWorker):
     from evtx_tool.analysis.persistence import RELEVANT_SQL as WHERE      # noqa: N811
     TOOL = "Persistence"
+
+
+class NetProvenanceJMFetchWorker(JMEventFetchWorker):
+    from evtx_tool.analysis.net_provenance import RELEVANT_SQL as WHERE    # noqa: N811
+    TOOL = "Network Provenance"
