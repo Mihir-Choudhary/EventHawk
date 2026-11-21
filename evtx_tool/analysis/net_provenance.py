@@ -180,12 +180,20 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
     rows = []
     matched_conns: set = set()
     by_q: dict = {}
+    # Outbound connections by (host, address): each lookup looks only at its own
+    # answers (comparing every lookup with every connection took 103 s for
+    # 20,000 x 20,000).
+    by_hip: dict = {}
+    for ci, c in enumerate(conns):
+        if c["out"]:
+            by_hip.setdefault((c["host"], c["ip"]), []).append(ci)
     for qi, q in enumerate(queries):
         if not q["qr"].ips:
             continue
-        ips = set(q["qr"].ips)
-        for ci, c in enumerate(conns):
-            if not c["out"] or c["host"] != q["host"] or c["ip"] not in ips or not within(c, q):
+        cands = sorted({ci for ip in set(q["qr"].ips) for ci in by_hip.get((q["host"], ip), ())})
+        for ci in cands:
+            c = conns[ci]
+            if not within(c, q):
                 continue
             same = q["node"] is not None and c["node"] is not None and q["node"].ref == c["node"].ref
             kind = ("same-process-inferred" if (q["inferred"] or c["inferred"]) else "same-process") if same \

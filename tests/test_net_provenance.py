@@ -126,6 +126,15 @@ def main() -> int:
     rd = N.build(P.build(dga), dga)
     check("review priority with reasons from the IOC scorer", rd.rows and rd.rows[0].priority > 0
           and rd.rows[0].reasons, rd.rows and (rd.rows[0].priority, rd.rows[0].reasons))
+    import time as _t
+    big = [start] + [q(T(i % 3000, i), 1, 100, f"n{i}.example", f"192.0.{i // 250 % 250}.{i % 250};") for i in range(20000)] \
+        + [c(T(i % 3000, i + 1), 1, 100, f"198.51.{i // 250 % 250}.{i % 250}") for i in range(20000)]
+    bidx = P.build(big)
+    t0 = _t.perf_counter()
+    rb = N.build(bidx, big)
+    dt = _t.perf_counter() - t0
+    check("20,000 lookups x 20,000 connections joined in under 15 s (every lookup was compared with every "
+          "connection)", dt < 15 and len(rb.rows) == 40000, (round(dt, 1), len(rb.rows)))
     ok = sum(1 for _, c_ in CHECKS if c_)
     print(f"\n{ok}/{len(CHECKS)} checks passed")
     return 0 if ok == len(CHECKS) else 1
