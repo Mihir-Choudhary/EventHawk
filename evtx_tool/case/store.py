@@ -67,8 +67,10 @@ def load(path: str) -> Case:
                             f"version reads up to {SCHEMA_VERSION}). Open it with a newer EventHawk.")
     try:
         return Case.from_dict(data)
-    except ValueError as exc:
-        raise CaseFileError(f"The case file '{path}' is damaged: {exc}") from None
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        # A field of the wrong type (inputs: 1, aliases as a list) is a damaged
+        # file too, not an exception for the GUI slot (FH-17).
+        raise CaseFileError(f"The case file '{path}' is damaged: {type(exc).__name__}: {exc}") from None
 
 
 class CaseSaver:

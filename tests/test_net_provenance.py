@@ -126,6 +126,18 @@ def main() -> int:
     rd = N.build(P.build(dga), dga)
     check("review priority with reasons from the IOC scorer", rd.rows and rd.rows[0].priority > 0
           and rd.rows[0].reasons, rd.rows and (rd.rows[0].priority, rd.rows[0].reasons))
+    unk = [q(T(10), None, 4444, "u.example", "192.0.2.44;"), c(T(11), None, 4444, "192.0.2.44")]
+    ru = N.build(P.build(unk), unk)
+    check("no process can be identified: 'process not identified', never 'another process' (FH-13)",
+          not any(x.match == "other-process" for x in ru.rows) and any(x.match == "process-unknown" for x in ru.rows),
+          [x.match for x in ru.rows])
+    from evtx_tool.gui.net_provenance_window import FILTERS
+    onlyq = [start, q(T(10), 1, 100, "a.example", "192.0.2.1;")]
+    r22b = N.build(P.build(onlyq), onlyq)
+    sel = [x for x in r22b.rows if FILTERS["Resolved, no observed connection"][1](x, set())]
+    check("a row whose 'no observed' status is Unavailable is not selected by that filter (FH-14)", sel == [],
+          [(x.match, x.no_observed) for x in sel])
+
     import time as _t
     big = [start] + [q(T(i % 3000, i), 1, 100, f"n{i}.example", f"192.0.{i // 250 % 250}.{i % 250};") for i in range(20000)] \
         + [c(T(i % 3000, i + 1), 1, 100, f"198.51.{i // 250 % 250}.{i % 250}") for i in range(20000)]

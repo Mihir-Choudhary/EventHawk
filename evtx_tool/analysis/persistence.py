@@ -151,6 +151,7 @@ class Item:
     evidence: list = field(default_factory=list)
     actor: EvidenceRef | None = None
     recreated_from: EvidenceRef | None = None
+    runs_history: list = field(default_factory=list)  # [(time, command)] each time the logged command changed
 
 
 @dataclass
@@ -166,9 +167,9 @@ def _task_runs(xml: str) -> str:
     return " ".join(x.strip() for x in (cmd[:1] + args[:1]))
 
 
-def _host(ev) -> str:
+def _host(ev, index=None) -> str:
     from evtx_tool.analysis.process_index import host_of
-    return host_of(ev)
+    return host_of(ev, index)
 
 
 def _classify(ev):
@@ -310,7 +311,7 @@ def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult
             unread += 1
             continue
         mech, key, name, act, runs, acct, guid = c
-        h = _host(e)
+        h = _host(e, index)
         groups.setdefault((h, mech, key), []).append((e, iso_z(e.get("timestamp")), name, act, runs, acct, guid))
     items = []
     for (h, mech, key), lst in groups.items():
@@ -327,7 +328,12 @@ def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult
             it = Item(ref_for_persistence(h, mech, k), h, mech, seg[0][2], recreated_from=prev_ref)
             for e, ts, name, act, runs, acct, guid in seg:
                 it.evidence.append(Evidence(e, ts, act))
-                if runs and (not it.runs or act == "created"):
+                # What runs is the latest command a record states; every change is
+                # kept, so a benign creation then a changed command shows the
+                # change (FH-05).  A record without a command changes nothing.
+                if runs:
+                    if not it.runs_history or it.runs_history[-1][1] != runs:
+                        it.runs_history.append((ts, runs))
                     it.runs = runs
                 if acct and not it.account:
                     it.account = acct
@@ -351,6 +357,13 @@ def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult
             else:
                 it.status = "modified (creation not in the logs)"
             it.hints = _hints(it, sessions)
+            latest = it.runs
+            for _t, older in it.runs_history[:-1]:
+                it.runs = older
+                for h_ in _hints(it, sessions):
+                    if h_ not in it.hints:
+                        it.hints.append(f"earlier command: {h_}")
+            it.runs = latest
             items.append(it)
             prev_ref = it.ref
     items.sort(key=lambda i: (i.first_created or i.last_changed or i.deleted or "", i.mechanism, i.name))
@@ -376,7 +389,9 @@ def _render(note, resolved, ctx):
     it = getattr(resolved, "obj", None) if resolved is not None and resolved.state == "loaded" else None
     if it is None:
         return [("State", "not in the loaded logs or the Persistence view was not open; snapshot shown above")]
-    return [("Status", it.status), ("What runs", it.runs or "Unavailable"), ("Account", it.account or "Unavailable"),
+    return [("Status", it.status), ("What runs", it.runs or "Unavailable"),
+            ("Earlier commands", " | ".join(r for _t, r in it.runs_history[:-1]) or "none logged"),
+            ("Account", it.account or "Unavailable"),
             ("First created (UTC)", it.first_created or "Unavailable (creation not in the logs)"),
             ("Last changed (UTC)", it.last_changed or ""), ("Deleted (UTC)", it.deleted or ""),
             ("Hints", " | ".join(it.hints) or "none"), ("Evidence events", str(len(it.evidence)))]

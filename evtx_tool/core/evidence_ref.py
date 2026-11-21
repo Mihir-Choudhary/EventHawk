@@ -103,16 +103,29 @@ def _host(raw) -> str:
     return name_key(raw)[0]
 
 
-def content_digest(ev: dict) -> str:
-    """SHA-1 of the provider and the event data, which a true copy shares with
-    its original and which separate two records that share an identity.
+def _norm_sys(v) -> str:
+    """One form for a System field's value (see content_digest)."""
+    if v is None:
+        return ""
+    t = str(v).strip().lower()
+    return "" if t in ("", "0") else t
 
-    Not the other System fields: the Juggernaut grid's event (get_event) fills
-    a missing task / opcode / version with 0 and keywords with "", while the
-    stored row keeps NULL, so hashing them would give one record two refs."""
-    prov = str(ev.get("provider") or "").strip().lower()
+
+def content_digest(ev: dict) -> str:
+    """SHA-1 of the content a true copy shares with its original: the event
+    data and the System content fields record_identity compares (Level,
+    UserID, Execution PID / TID, CorrelationID, ...).  Two records that share
+    an identity but differ in any of them are two pieces of evidence (FH-02).
+
+    Each System value is normalised so that one record's two representations
+    give one digest: the Juggernaut grid's event fills a missing task / opcode
+    / version with 0 and keywords with "", the stored row keeps NULL -- so
+    None, "", 0 and "0" are one value, and text is compared trimmed and
+    case-folded."""
+    from evtx_tool.core.record_identity import _SYSTEM_CONTENT
     ed = ev.get("event_data") or {}
-    blob = json.dumps([prov, ed], sort_keys=True, ensure_ascii=False, default=str)
+    sysv = [_norm_sys(ev.get(f)) for f in _SYSTEM_CONTENT]
+    blob = json.dumps([sysv, ed], sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha1(blob.encode("utf-8", "surrogatepass")).hexdigest()
 
 

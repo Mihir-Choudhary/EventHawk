@@ -91,6 +91,38 @@ def main() -> int:
         check("fallback counted in both modes", nrm.section_count(n3, "network") == jm.section_count(n3, "network") == 6,
               (nrm.section_count(n3, "network"), jm.section_count(n3, "network")))
 
+        print("review findings FH-04 / FH-02 in Juggernaut")
+        T, s1, act = TP.T, TP.s1, TP.act
+        two = [s1(T(0), 500, 50, "a.exe", host="HOST-A.example"), s1(T(0), 500, 50, "b.exe", host="HOST-B.example"),
+               act(11, T(1), 500, 50, host="HOST-A.example", TargetFilename="old-on-A"),
+               act(11, T(2), 500, 50, host="HOST-B.example", TargetFilename="new-on-B")]
+        var = [s1(T(0), 501, 51, "v.exe"), act(11, T(3), 501, 51, TargetFilename="same")]
+        var.append(dict(var[1], level=2))                        # same identity and data, another Level
+        for e in two + var:
+            e.setdefault("level", 4)
+        tmp2 = tempfile.mkdtemp(prefix="pidx_jm2_")
+        try:
+            G.write_jm(two + var, tmp2)
+            # write_jm stores level 4 for every row: put the variant's level in its own shard row
+            import pyarrow.parquet as pq_, json as _j
+            shard = _j.load(open(os.path.join(tmp2, "parquet_manifest.json")))[0]
+            tbl = pq_.read_table(shard).to_pylist()
+            tbl[-1]["level"] = 2
+            import pyarrow as pa_
+            pq_.write_table(pa_.Table.from_pylist(tbl, schema=pq_.read_schema(shard)), shard)
+            j2 = P.build_jm(tmp2)
+            n2 = P.build(two + var)
+            ra = next(r for r, n in j2.nodes.items() if n.host == "host-a.example" and n.pid == 50)
+            pg = j2.section_page(ra, "files", 0, 1)
+            check("JM: the selected host's page is not starved by another host's newer rows (FH-04)",
+                  len(pg) == 1 and pg[0].ev["event_data"]["TargetFilename"] == "old-on-A", [e.ev["event_data"] for e in pg])
+            rv = next(r for r, n in n2.nodes.items() if n.pid == 51)
+            check("a Level variant of one record counts twice in both modes (FH-02)",
+                  n2.section_count(rv, "files") == 2 and j2.section_count(rv, "files") == 2,
+                  (n2.section_count(rv, "files"), j2.section_count(rv, "files")))
+        finally:
+            shutil.rmtree(tmp2, ignore_errors=True)
+
         print("worker")
         got = {}
         w = ProcessIndexWorker(tmp, count_only=True)

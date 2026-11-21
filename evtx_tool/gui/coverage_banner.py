@@ -44,7 +44,9 @@ class CoverageBanner(QFrame):
         self._label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._details = QPushButton("Details", self)
         self._details.setAccessibleName("Data coverage details")
-        self._details.clicked.connect(self.details_requested.emit)
+        self._details.clicked.connect(self._on_details)
+        self._details_lines: list = []
+        self._dlg = None
         self._toggle = QPushButton("Collapse", self)
         self._toggle.setAccessibleName("Collapse or expand the data coverage note")
         self._toggle.clicked.connect(lambda: self.set_collapsed(not self.collapsed))
@@ -70,6 +72,39 @@ class CoverageBanner(QFrame):
 
     def text(self) -> str:
         return self._text
+
+    # ── Details (per host, lost inputs) ──────────────────────────────────────
+
+    def set_details(self, lines) -> None:
+        self._details_lines = list(lines or [])
+
+    def details_text(self) -> str:
+        return "\n".join(self._details_lines) or "No details were worked out for this view."
+
+    def _on_details(self) -> None:
+        """Show the details in a plain-text, non-modal window (FH-06: the
+        button had no receiver anywhere)."""
+        from PySide6.QtWidgets import QDialog, QPlainTextEdit, QVBoxLayout
+        if self._dlg is None:
+            self._dlg = QDialog(self)
+            self._dlg.setWindowTitle("Data coverage details")
+            lay = QVBoxLayout(self._dlg)
+            self._dlg_text = QPlainTextEdit(self._dlg)
+            self._dlg_text.setReadOnly(True)
+            self._dlg_text.setAccessibleName("Data coverage details")
+            lay.addWidget(self._dlg_text)
+            self._dlg.resize(720, 420)
+        self._dlg_text.setPlainText(self.details_text())
+        self._dlg.show()
+        self._dlg.raise_()
+        self.details_requested.emit()
+
+    def details_shown(self) -> bool:
+        return self._dlg is not None and self._dlg.isVisible()
+
+    def close_details(self) -> None:
+        if self._dlg is not None:
+            self._dlg.close()
 
     def icon_label(self) -> QLabel:
         return self._icon

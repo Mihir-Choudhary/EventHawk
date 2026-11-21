@@ -400,6 +400,26 @@ def apply_tz_exact(raw_ts: str) -> str:
     return dt_out.strftime("%Y-%m-%d %H:%M:%S.%f") + (f" {off[:3]}:{off[3:]}" if off else "")
 
 
+def display_zone_label() -> str:
+    """The zone apply_tz shows times in, for an export's column headings:
+    "UTC", "local time", a zone name or "UTC+05:30" (FH-08)."""
+    mode = _tz_state.get("mode", "utc")
+    if mode == "local":
+        return "local time"
+    if mode == "specific":
+        try:
+            from zoneinfo import ZoneInfo
+            ZoneInfo(_tz_state["specific"])
+            return str(_tz_state["specific"])
+        except Exception:                                          # noqa: BLE001
+            return "UTC"                                           # what apply_tz falls back to
+    if mode == "custom":
+        m = int(_tz_state.get("custom_offset_min") or 0)
+        sign = "+" if m >= 0 else "-"
+        return f"UTC{sign}{abs(m) // 60:02d}:{abs(m) % 60:02d}"
+    return "UTC"
+
+
 def _to_display_zone(raw_ts: str):
     """Parse a raw ISO-8601/UTC timestamp and convert it to the display zone.
 

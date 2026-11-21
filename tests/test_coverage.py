@@ -226,6 +226,28 @@ def main():
     check("cmdline missing per host survives the aggregate",
           C.need(j, "process", "overall").cmdline_missing == C.need(nrm, "process", "overall").cmdline_missing)
 
+    print("review findings")
+    split = cov([ev(SYS, 3, "HOST-A.example", t(1)), ev(SYS, 22, "HOST-B.example", t(1))])
+    n = C.need(split, "network", "overall")
+    check("3 on one host, 22 on another: Partial, and the sentence says no host has both (FH-14)",
+          n.state is C.State.PARTIAL and note("network", "overall", n) != "Data coverage: the event types this view "
+          "uses were observed in the loaded logs." and "HOST-A.example" in note("network", "overall", n),
+          note("network", "overall", n))
+    s13 = cov([ev(SYS, 13, ts=t(1), TargetObject="HKLM\\System\\CurrentControlSet\\Services\\x\\ImagePath")])
+    check("Sysmon registry events only: services Partial, not 'not covered' (live audit)",
+          C.need(s13, "persistence", "services").state is C.State.PARTIAL)
+    from evtx_tool.analysis.coverage_text import inventory_lines
+    bad_inv = C.Inventory([C.FileOutcome("C:\\case\\bad.evtx", 10, 0, 0, False, "not an EVTX file"),
+                           C.FileOutcome("C:\\case\\cut.evtx", 10, 5, 3, True, None),
+                           C.FileOutcome("[storage]", 0, 0, 7, False, "rows lost writing shards")])
+    il = inventory_lines(cov([ev(SYS, 1, ts=t(1))], bad_inv))
+    check("failed, cut and skipped inputs are stated (FH-06)",
+          any("bad.evtx" in x and "could not be read" in x for x in il) and any("cut.evtx" in x for x in il)
+          and any("lost" in x for x in il), il)
+    from evtx_tool.analysis.coverage import inventory_from_jm_stats
+    jinv = inventory_from_jm_stats({"__shard_write_loss__": {"rows_lost_to_write_failure": 7}})
+    check("Juggernaut shard-write loss reaches the inventory (FH-06)", any(f.skipped == 7 for f in jinv.files), jinv)
+
     print("wording rules")
     texts = []
     for ds in (a, b, b2, c, d, d3, d22, e, gap):

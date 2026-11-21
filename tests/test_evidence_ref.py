@@ -44,6 +44,15 @@ def main() -> int:
     check("same identity, different content: another ref", R.ref_for_event(variant) != ra)
     check("Juggernaut's time form gives the same ref as Normal mode's",
           R.ref_for_event(dict(a, timestamp="2026-01-05 10:00:00.000000")) == ra)
+    lv2 = dict(a, level=2)
+    lv4 = dict(a, level=4)
+    check("same identity and payload, a different System field (Level): different refs (FH-02)",
+          R.ref_for_event(lv2) != R.ref_for_event(lv4))
+    check("Juggernaut's filled-in defaults are not differences: task / opcode / version None vs 0, keywords None vs ''",
+          R.ref_for_event(dict(lv4, task=None, opcode=None, version=None, keywords=None))
+          == R.ref_for_event(dict(lv4, task=0, opcode=0, version=0, keywords="")))
+    rv = R.resolve(R.ref_for_event(lv2), R.ResolveContext(events=[lv2, lv4]))
+    check("resolving the Level-2 record finds it alone", rv.state == "loaded" and rv.matches == [lv2], rv)
 
     ctx = R.ResolveContext(events=[a, copy, other_dir, variant])
     res = R.resolve(ra, ctx)

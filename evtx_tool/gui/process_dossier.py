@@ -28,6 +28,24 @@ from evtx_tool.gui.coverage_banner import CoverageBanner
 from evtx_tool.output.dossier_export import SECTION_TITLES, entry_text, export_dossier, identity_pairs
 
 PAGE = 200
+GRID_ASK = 50_000           # "Show all in grid" asks first above this many events (FH-07)
+
+
+def unattributed_lines(index) -> list:
+    """What the index counted but could not tie to one process, in words (FH-18).
+    Those events stay in the main grid; this view does not show them."""
+    out = []
+    ua = getattr(index, "unattributed", None) or {}
+    total = sum(ua.values())
+    if total:
+        why = "; ".join(f"{r}: {n:,}" for r, n in sorted(ua.items(), key=lambda kv: -kv[1]))
+        out.append(f"{total:,} event(s) in the loaded logs are not attributed to any process in this view ({why}). "
+                   "They are in the main grid.")
+    else:
+        out.append("Every process event in the loaded logs was attributed to a process (0 not attributed).")
+    if getattr(index, "cycles", 0):
+        out.append(f"{index.cycles:,} parent link(s) formed a loop and were cut; those parents are not shown.")
+    return out
 _WMI_NOTE = "Sysmon WMI events (19, 20, 21) do not name a process; see the Persistence view for WMI subscriptions."
 
 
@@ -309,8 +327,11 @@ class DossierTab(QWidget):
                     rows.append(P.Entry(e, P.iso_z(e.get("timestamp")), "as_actor", True))
                     rows[-1].what = f"{e.get('event_id')}: {what}"
                 done = sum(1 for b in sec.blocks if b.complete)
+                clash = sum(1 for b in sec.blocks if b.conflicts)
                 self._extra[s] = (f"{len(sec.events):,} PowerShell event(s) by this process (matched by host, PID "
-                                  f"and lifetime: inferred); {len(sec.blocks)} script block(s), {done} complete")
+                                  f"and lifetime: inferred); {len(sec.blocks)} script block(s), {done} complete"
+                                  + (f"; {clash} with a fragment logged twice with different text (first shown)"
+                                     if clash else ""))
         else:
             sess = None
             try:
@@ -365,9 +386,26 @@ class DossierTab(QWidget):
         return rows[r] if 0 <= r < len(rows) else (rows[0] if rows else None)
 
     def show_section_in_grid(self, s) -> None:
-        total = self.index.section_count(self.node.ref, s)
-        entries = self.index.section_page(self.node.ref, s, 0, total)
+        if s in ("powershell", "session"):
+            # These sections live in the tab, not in the index (FH-16).
+            self._ensure(s)
+            entries = self._pages.get(s, (0, []))[1]
+        else:
+            total = self.index.section_count(self.node.ref, s)
+            if total > GRID_ASK and not self.win.confirm(
+                    f"Show all {total:,} {SECTION_TITLES.get(s, s)} events of this process in the grid? Loading "
+                    f"them can take a while and a lot of memory."):
+                return
+            entries = self.index.section_page(self.node.ref, s, 0, total)
         self.win.show_events([e.ev for e in entries], f"Process Dossier: {SECTION_TITLES.get(s, s)}")
+
+    def extra_sections(self) -> list:
+        """[(section, summary line, entries)] of the PowerShell and session sections, for the export."""
+        out = []
+        for s in ("powershell", "session"):
+            self._ensure(s)
+            out.append((s, self._extra.get(s, ""), self._pages.get(s, (0, []))[1]))
+        return out
 
     def _open_row(self, s) -> None:
         e = self._row_entry(s)
@@ -410,6 +448,7 @@ class ProcessDossierWindow(QWidget):
         self.around = lambda ev: None
         self.add_to_case = lambda ref, snap: None
         self.ps_events = lambda node: []          # PowerShell events on the node's host and PID
+        self.confirm = self._ask_yes_no            # ask before a large load (tests replace it)
         self.session_for = lambda node: None      # the logon session of the node's Logon ID
         self.out_of_date = False
         lay = QVBoxLayout(self)
@@ -421,6 +460,12 @@ class ProcessDossierWindow(QWidget):
         if coverage is not None:
             self.banner.set_need("process", "overall", need(coverage, "process", "overall"))
         lay.addWidget(self.banner)
+        self._unattr = QLabel("\n".join(unattributed_lines(index)), self)
+        self._unattr.setTextFormat(Qt.TextFormat.PlainText)
+        self._unattr.setWordWrap(True)
+        self._unattr.setAccessibleName("Events not attributed to a process")
+        self._unattr.setVisible(bool(self._unattr.text()))
+        lay.addWidget(self._unattr)
         srow = QHBoxLayout()
         self._q = QLineEdit(self)
         self._q.setPlaceholderText("Find a process: image name or path, command-line text, hash, PID or GUID")
@@ -444,6 +489,12 @@ class ProcessDossierWindow(QWidget):
         self._results.itemActivated.connect(self._on_result)
         self._results.setVisible(False)
         lay.addWidget(self._results)
+        self._summary = QPlainTextEdit(self)
+        self._summary.setReadOnly(True)
+        self._summary.setAccessibleName("Program summary")
+        self._summary.setMaximumHeight(150)
+        self._summary.setVisible(False)
+        lay.addWidget(self._summary)
         self.tabs = QTabWidget(self)
         self.tabs.setTabsClosable(True)
         self.tabs.tabCloseRequested.connect(lambda i: self.tabs.removeTab(i))
@@ -478,6 +529,7 @@ class ProcessDossierWindow(QWidget):
             it = QTreeWidgetItem(self._results, [g.image, g.cmdline or "Unavailable (not recorded)",
                                                  str(len(g.instances)), self.fmt_ts(g.first), self.fmt_ts(g.last),
                                                  ", ".join(g.hosts)])
+            it.setData(0, Qt.ItemDataRole.UserRole + 1, g.image)       # the program summary (FH-19)
             for n in g.instances:
                 c = QTreeWidgetItem(it, [f"PID {n.pid}", n.cmdline or "", "", self.fmt_ts(n.start), "", n.host])
                 c.setData(0, Qt.ItemDataRole.UserRole, n.ref)
@@ -506,6 +558,36 @@ class ProcessDossierWindow(QWidget):
         ref = item.data(0, Qt.ItemDataRole.UserRole)
         if ref is not None:
             self.open_ref(ref)
+            return
+        image = item.data(0, Qt.ItemDataRole.UserRole + 1)
+        if image:
+            self.show_summary(image)
+
+    def show_summary(self, image: str) -> None:
+        """Everything one program did, over all its instances (P.aggregate)."""
+        a = P.aggregate(self.index, image)
+        lines = [f"Program: {a.image}", f"Instances: {a.instances}",
+                 f"First start: {self.fmt_ts(a.first) or 'Unavailable'}; last start: {self.fmt_ts(a.last) or 'Unavailable'}",
+                 "Command lines: " + (" | ".join(a.cmdlines) or "Unavailable (not recorded)"),
+                 "Parents: " + (" | ".join(x for x in a.parents if x) or "Unavailable (not in the loaded logs)"),
+                 "Users: " + (" | ".join(x for x in a.users if x) or "Unavailable"),
+                 "Hosts: " + ", ".join(a.hosts),
+                 "Activity: " + (", ".join(f"{SECTION_TITLES.get(s, s)} {n:,}" for s, n in a.section_totals.items())
+                                 or "none in the loaded logs")]
+        self._summary.setPlainText("\n".join(lines))
+        self._summary.setVisible(True)
+
+    def summary_text(self) -> str:
+        return self._summary.toPlainText()
+
+    def unattributed_text(self) -> str:
+        return self._unattr.text()
+
+    def _ask_yes_no(self, text: str) -> bool:
+        from PySide6.QtWidgets import QMessageBox
+        return QMessageBox.question(self, "Process Dossier", text, QMessageBox.StandardButton.Yes
+                                    | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
     def refresh_times(self) -> None:
         for i in range(self.tabs.count()):
@@ -520,13 +602,16 @@ class ProcessDossierWindow(QWidget):
     def coverage_lines(self) -> list:
         if self.coverage is None:
             return []
-        return [note("process", "overall", need(self.coverage, "process", "overall"))]
+        from evtx_tool.analysis.coverage_text import inventory_lines
+        return ([note("process", "overall", need(self.coverage, "process", "overall"))]
+                + inventory_lines(self.coverage) + unattributed_lines(self.index))
 
     def export_current(self, path: str, fmt: str = "html") -> str:
         t = self.current()
         if t is None:
             raise ValueError("no process is open")
-        return export_dossier(t.node, self.index, self.coverage_lines(), path, fmt, self.fmt_ts)
+        return export_dossier(t.node, self.index, self.coverage_lines(), path, fmt, self.fmt_ts,
+                              extra=t.extra_sections(), section_notes=t.section_notes())
 
     def _on_export(self, fmt) -> None:
         from PySide6.QtWidgets import QFileDialog, QMessageBox

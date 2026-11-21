@@ -49,6 +49,7 @@ def _snapshot_text(kind: str, snap: dict) -> str:
 
 class CaseDock(QDockWidget):
     changed = Signal()
+    opened = Signal()           # another case was opened: its notes need attaching (FH-12)
     save_failed = Signal(str)
 
     def __init__(self, parent=None):
@@ -363,6 +364,11 @@ class CaseDock(QDockWidget):
                                    | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         return ans == QMessageBox.StandardButton.Yes
 
+    def leave_current(self) -> bool:
+        """Save, or have the analyst choose to discard; False keeps the case
+        open (closing the window asks this too, FH-01)."""
+        return self._leave_current()
+
     def _leave_current(self) -> bool:
         if not self.dirty:
             return True
@@ -393,6 +399,7 @@ class CaseDock(QDockWidget):
         self.states_ready = False
         self._render()
         self.changed.emit()
+        self.opened.emit()
         return True
 
     def _on_open(self) -> None:

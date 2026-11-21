@@ -15496,6 +15496,17 @@ class MainWindow(QMainWindow):
         self._set_status(f"{label or 'Showing'}: {len(keys):,} event(s) in the grid")
 
     def _v2_register(self, win) -> None:
+        # The banner's Details: per host and the lost inputs (FH-06).
+        try:
+            from evtx_tool.analysis.coverage_text import details_lines
+            cache = getattr(self, "_coverage_cache", None)
+            cov = cache[1] if cache is not None and cache[0] == getattr(self, "_dataset_gen", 0) else None
+            feat = {"ProcessDossierWindow": "process", "NetProvenanceWindow": "network",
+                    "PersistenceWindow": "persistence"}.get(type(win).__name__)
+            if cov is not None and feat and getattr(win, "banner", None) is not None:
+                win.banner.set_details(details_lines(cov, feat))
+        except Exception:                                          # noqa: BLE001
+            logger.exception("coverage details for a 2.0 view failed")
         self._v2_windows = [w for w in getattr(self, "_v2_windows", []) if _qt_alive(w)] + [win]
 
     def _v2_fetch(self, worker_cls, tool: str, reopen, ready) -> None:
@@ -15718,15 +15729,42 @@ class MainWindow(QMainWindow):
         else:
             _with_events([e for e in self._events if relevant(e)])
 
+    def _v2_build(self, label: str, fn, done) -> None:
+        """Run a 2.0 view's build *fn()* off the GUI thread, then *done(result)*
+        on it (FH-07: a large build froze the window, Stop and Esc included).
+        A result for a dataset that has since changed is dropped."""
+        gen = getattr(self, "_dataset_gen", 0)
+
+        class _B(QThread):
+            ok = Signal(object)
+            bad = Signal(str)
+
+            def run(self_b):
+                try:
+                    self_b.ok.emit(fn())
+                except Exception as exc:                           # noqa: BLE001
+                    logger.exception("%s failed", label)
+                    self_b.bad.emit(f"{type(exc).__name__}: {exc}")
+
+        def _current():
+            return gen == getattr(self, "_dataset_gen", 0) and not getattr(self, "_close_stop_requested", False)
+
+        w = _B(self)
+        w.ok.connect(lambda r: (self._set_status(""), done(r)) if _current() else None)
+        w.bad.connect(lambda m: self._warn_blocking(label, f"The analysis failed:\n{m}") if _current() else None)
+        self._v2_builders = self._reap_finished_workers(getattr(self, "_v2_builders", []))
+        self._v2_builders.append(w)
+        self._set_status(f"{label}: working out the view in the background…")
+        w.start()
+
     def _open_net_provenance(self, idx, events, cov) -> None:
         from evtx_tool.analysis.net_provenance import build, DEFAULT_WINDOW_S
+        self._v2_build("Network Provenance", lambda: build(idx, events, DEFAULT_WINDOW_S, coverage=cov),
+                       lambda res: self._show_net_provenance(res, idx, events, cov))
+
+    def _show_net_provenance(self, res, idx, events, cov) -> None:
+        from evtx_tool.analysis.net_provenance import build
         from evtx_tool.gui.net_provenance_window import NetProvenanceWindow
-        try:
-            res = build(idx, events, DEFAULT_WINDOW_S, coverage=cov)
-        except Exception as exc:                                   # noqa: BLE001
-            logger.exception("Network Provenance failed")
-            self._warn_blocking("Network Provenance", f"The analysis failed:\n{exc}")
-            return
         old = getattr(self, "_net_win", None)
         if old is not None and _qt_alive(old):
             old.close()
@@ -15774,13 +15812,11 @@ class MainWindow(QMainWindow):
         from evtx_tool.gui.persistence_window import PersistenceWindow
 
         def _go(cov):
-            try:
-                sessions = build_sessions(self._logon_events_for(events))
-                res = build(events, sessions=sessions, coverage=cov)
-            except Exception as exc:                               # noqa: BLE001
-                logger.exception("Persistence analysis failed")
-                self._warn_blocking("Persistence", f"The analysis failed:\n{exc}")
-                return
+            logons = self._logon_events_for(events)
+            self._v2_build("Persistence", lambda: build(events, sessions=build_sessions(logons), coverage=cov),
+                           lambda res: _show(res, cov))
+
+        def _show(res, cov):
             old = getattr(self, "_persistence_win", None)
             if old is not None and _qt_alive(old):
                 old.close()
@@ -16068,6 +16104,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._case_dock)
         self._case_dock.hide()
         self._case_dock.changed.connect(self._refresh_bookmarks_tab)
+        self._case_dock.opened.connect(self._case_reattach)
         self._case_dock.save_failed.connect(lambda msg: self._set_status(f"Case not saved: {msg}"))
         self._case_dock.btn_export.clicked.connect(self._on_export_case_pack)
         self._bookmark_refs: dict = {}
@@ -16081,7 +16118,21 @@ class MainWindow(QMainWindow):
         A bookmark passes show=False: Ctrl+B must not open a panel every time."""
         if show:
             self._show_case_dock()
-        return self._case_dock.add(ref, snapshot, text, tags)
+        before = len(self._case_dock.case.notes)
+        note = self._case_dock.add(ref, snapshot, text, tags)
+        if len(self._case_dock.case.notes) != before:
+            self._case_reattach_soon()          # the new note's state (FH-12)
+        return note
+
+    def _case_reattach_soon(self) -> None:
+        """One re-attach shortly after a burst of new notes (bookmarking)."""
+        t = getattr(self, "_case_reattach_timer", None)
+        if t is None:
+            t = self._case_reattach_timer = QTimer(self)
+            t.setSingleShot(True)
+            t.setInterval(400)
+            t.timeout.connect(self._case_reattach)
+        t.start()
 
     def _add_event_to_case(self, ev: dict, show: bool = True):
         from evtx_tool.core.evidence_ref import ref_for_event, snapshot
@@ -16121,7 +16172,7 @@ class MainWindow(QMainWindow):
     def _coverage_lines(cov) -> tuple:
         """(coverage lines for a pack, the Sysmon-presence statement) from *cov*."""
         from evtx_tool.analysis import coverage as C
-        from evtx_tool.analysis.coverage_text import note, ALWAYS_PERSISTENCE
+        from evtx_tool.analysis.coverage_text import note, ALWAYS_PERSISTENCE, inventory_lines
         lines = []
         for feat, label in (("process", "Process Dossier"), ("network", "Network Provenance")):
             lines.append(f"{label}: {note(feat, 'overall', C.need(cov, feat, 'overall'))}")
@@ -16130,6 +16181,7 @@ class MainWindow(QMainWindow):
             if n.state is not C.State.FULL:
                 lines.append(f"Persistence: {note('persistence', mech, n)}")
         lines.append(f"Persistence: {ALWAYS_PERSISTENCE}")
+        lines += [f"Inputs: {x}" for x in inventory_lines(cov)]        # what was lost (FH-06)
         hosts = cov.hosts()
         with_sysmon = [h for h in hosts if any(cov.has(C.SYSMON, i, h) for _p, i in cov.keys())]
         if not with_sysmon:
@@ -16150,6 +16202,8 @@ class MainWindow(QMainWindow):
             try:
                 lines, sysmon = self._coverage_lines(cov)
                 dock.case.coverage = " ".join(lines)
+                from evtx_tool.gui.models import display_zone_label
+                dock.case.timezone = display_zone_label()     # the zone the pack's times are in (FH-08)
                 paths = export_case_pack(dock.case, self._case_context(), folder, ("html", "pdf", "json"),
                                          coverage_lines=lines, sysmon=sysmon)
                 self._set_status(f"Case pack written: {len(paths)} file(s) in {folder}")
@@ -20142,6 +20196,7 @@ class MainWindow(QMainWindow):
         }
         self._set_status(f"Timezone: {_labels.get(self._tz_mode, self._tz_mode)}"
                          + (f" ({_tz_unavailable} not available)" if _tz_unavailable else ""))
+        self._refresh_v2_times()
 
     def _refresh_detail_for_selection(self) -> None:
         """Re-render the Event Detail pane for the selected row after a
@@ -20167,6 +20222,15 @@ class MainWindow(QMainWindow):
         except Exception:
             logger.exception("Event Detail refresh failed")
 
+    def _refresh_v2_times(self) -> None:
+        """Re-render the open 2.0 views in the current zone / precision (FH-08:
+        their cells kept the old times while new pages used the new ones)."""
+        for _v in [x for x in getattr(self, "_v2_windows", []) if _qt_alive(x)]:
+            try:
+                _v.refresh_times()
+            except Exception:                                      # noqa: BLE001
+                logger.exception("refreshing a 2.0 view's times failed")
+
     def _on_ts_precision_changed(self, digits: int) -> None:
         """Apply a new timestamp display precision (0/3/6) and refresh all views.
 
@@ -20181,6 +20245,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._refresh_bookmarks_tab()
+        self._refresh_v2_times()
 
         # Refresh merged model
         try:
@@ -20595,16 +20660,31 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._save_layout()
         # The case first: an edit made just before closing must reach the file.
+        # An unsaved case that cannot be written is never thrown away silently
+        # (FH-01): the analyst chooses; "keep" cancels the close.
         _cd = getattr(self, "_case_dock", None)
         if _cd is not None:
             try:
-                _cd.flush()
+                _keep_open = not _cd.leave_current()
             except Exception:                                   # noqa: BLE001
                 logger.exception("case save on close failed")
+                try:
+                    _keep_open = bool(_cd.dirty) and not _cd.ask_discard()
+                except Exception:                               # noqa: BLE001
+                    _keep_open = False
+            if _keep_open:
+                event.ignore()
+                return
         # Stop the export worker FIRST: it writes to a file, so it must be told
         # to stop (and discard its partial output) before anything it reads is
         # torn down.  Without this, closing mid-export destroys a running
         # QThread.
+        for _b in getattr(self, "_v2_builders", []):
+            try:
+                if _b.isRunning():
+                    _b.wait(60000)
+            except RuntimeError:
+                pass
         for _attr in ("_jm_export_worker", "_jm_mat_worker"):
             _w = getattr(self, _attr, None)
             if _w is not None and _w.isRunning():

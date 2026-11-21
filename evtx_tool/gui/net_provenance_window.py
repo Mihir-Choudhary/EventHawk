@@ -26,16 +26,21 @@ FILTERS = {
     "Resolved, no observed connection": (
         "A lookup with no matching connection event. It can be a false alarm: the connection was blocked, not "
         "logged by the Sysmon config, not TCP, after the log ended, or the process only looked up the name.",
-        lambda r, fs: r.match == "dns-only" and not r.failed),
+        # Only where both event types cover the time: elsewhere "no connection
+        # observed" is Unavailable, not a finding (FH-14).
+        lambda r, fs: r.match == "dns-only" and not r.failed and not r.no_observed),
     "Connected, no prior lookup observed": (
         "A connection with no matching lookup before it. It can be a false alarm: a hardcoded IP, an answer cached "
         "from before the log began, the hosts file, DNS over HTTPS, another process resolved it, or DNS events are "
-        "not logged.", lambda r, fs: r.match == "connection-only"),
+        "not logged.", lambda r, fs: r.match == "connection-only" and not r.no_observed),
     "Failed lookups": ("Lookups whose QueryStatus is not 0 (the name did not resolve).", lambda r, fs: r.failed),
     "First seen per host": ("The first lookup of each domain on each host in the loaded logs.",
                             lambda r, fs: id(r) in fs),
     "Matched another process's lookup": ("A connection to an address only another process's lookup returned: a "
                                          "weaker association.", lambda r, fs: r.match == "other-process"),
+    "Process not identified": ("A lookup answer then a connection to it, where the lookup's or the connection's "
+                               "process has no start in the loaded logs: which process it was is not known.",
+                               lambda r, fs: r.match == "process-unknown"),
     "Inbound": ("Inbound connections: listed, never linked to lookups.", lambda r, fs: r.match == "inbound"),
 }
 
@@ -288,7 +293,9 @@ class NetProvenanceWindow(QWidget):
     def coverage_lines(self) -> list:
         if self.result.coverage is None:
             return []
-        return [note("network", "overall", self.result.coverage)]
+        from evtx_tool.analysis.coverage_text import inventory_lines
+        return [note("network", "overall", self.result.coverage)] + (
+            inventory_lines(self.coverage) if self.coverage is not None else [])
 
     def export(self, path: str, fmt: str) -> str:
         from evtx_tool.output.net_provenance_export import export

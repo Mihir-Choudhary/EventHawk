@@ -103,7 +103,9 @@ def main() -> int:
                  "a JSON list": "[1, 2, 3]",
                  "a newer schema": json.dumps(dict(case.to_dict(), schema_version=M.SCHEMA_VERSION + 1)),
                  "a note without ref": json.dumps(dict(case.to_dict(), notes=[{"id": "x", "text": "t"}])),
-                 "not a case file": json.dumps({"hello": "world"})}
+                 "not a case file": json.dumps({"hello": "world"}),
+                 "a wrong type (inputs: 1) (FH-17)": json.dumps(dict(case.to_dict(), inputs=1)),
+                 "aliases not a mapping": json.dumps(dict(case.to_dict(), aliases=[1, 2]))}
         for label, text in cases.items():
             q = os.path.join(tmp, "bad.ehcase")
             with open(q, "w", encoding="utf-8") as fh:

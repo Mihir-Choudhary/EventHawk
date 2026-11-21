@@ -128,13 +128,65 @@ def _pid(v):
         return None
 
 
-def host_of(ev) -> str:
-    """The host key: the Computer normalised (case, trailing dot); a blank one
+def _unknown_key(source_file) -> str:
+    # The whole path: two folders' Sysmon.evtx are two machines (FH-03).
+    return f"{UNKNOWN} {os.path.normcase(str(source_file or '')) or 'no file'}"
+
+
+def host_of(ev, index=None) -> str:
+    """The host key of an event: through *index*'s host map when given (the
+    names host identity links, e.g. FQDN and short name, are one key);
+    otherwise the Computer normalised (case, trailing dot).  A blank Computer
     is its own host per source file."""
+    if index is not None and getattr(index, "hostmap", None) is not None:
+        return index.hostmap.key(ev.get("computer"), ev.get("source_file"))
     key = name_key(str(ev.get("computer") or ""))[0]
     if key == UNKNOWN:
-        return f"{UNKNOWN} {os.path.basename(str(ev.get('source_file') or '')).lower() or 'no file'}"
+        return _unknown_key(ev.get("source_file"))
     return key
+
+
+class HostMap:
+    """One key per machine for the process index: the host-identity groups of
+    the Computer names seen (domain suffix, unambiguous FQDN / short name), the
+    group's smallest full name as its key, so the key does not depend on which
+    spelling came first."""
+
+    def __init__(self, pairs):
+        from evtx_tool.core.host_identity import HostIdentity, NameStat
+        names = {}
+        self._blank_files: set = set()
+        for comp, sf in pairs:
+            c = str(comp or "")
+            if name_key(c)[0] != UNKNOWN:
+                names[(c, str(sf or ""))] = names.get((c, str(sf or "")), 0) + 1
+            else:
+                self._blank_files.add(str(sf or ""))
+        self._hi = HostIdentity.build([NameStat(c, sf, n, "", "") for (c, sf), n in names.items()], [])
+        self._cache: dict = {}
+        self._raw = {c for c, _sf in names}
+
+    def raw_names(self, key) -> tuple:
+        """(Computer spellings, blank-Computer source files) that map to *key*:
+        the SQL restriction of a Juggernaut page to one host."""
+        if key.startswith(UNKNOWN):
+            return (), tuple(sorted(f for f in self._blank_files if _unknown_key(f) == key))
+        return tuple(sorted(c for c in self._raw if self.key(c, "") == key)), ()
+
+    def key(self, computer, source_file) -> str:
+        c = str(computer or "")
+        full = name_key(c)[0]
+        if full == UNKNOWN:
+            return _unknown_key(source_file)
+        k = self._cache.get(full)
+        if k is None:
+            try:
+                g = self._hi.group_of(c)
+                k = min(name_key(m)[0] for m in g.members) if g.members else full
+            except Exception:                                      # noqa: BLE001
+                k = full
+            self._cache[full] = k
+        return k
 
 
 def _dt(ts):
@@ -197,6 +249,7 @@ class ProcessIndex:
         self._by_hostpid: dict = {}          # (host, pid) -> [node] by start
         self._sorted: set = set()
         self._event_actor: dict = {}         # id(event) -> node ref
+        self.hostmap = None                  # HostMap of the dataset
 
     # ── queries ──────────────────────────────────────────────────────────────
 
@@ -254,7 +307,10 @@ class ProcessIndex:
         for n in self._by_hostpid.get((host, pid), []):
             if n.start is None or n.start > ts:
                 continue
-            if n.alive_until is not None and ts > n.alive_until:
+            # A next start or a boot ends the old lifetime at that instant (half-open,
+            # FH-10); an end event's own instant still belongs to the process.
+            if n.alive_until is not None and (ts > n.alive_until or (ts == n.alive_until and n.end_bound in
+                                                                       ("boot", "next-start"))):
                 continue
             out.append(n)
         return out
@@ -265,7 +321,7 @@ class ProcessIndex:
         if r is not None:
             return self.nodes.get(r)
         ed = ev.get("event_data") if isinstance(ev.get("event_data"), dict) else {}
-        h, ts, eid, p = host_of(ev), iso_z(ev.get("timestamp")), _eid(ev), _prov(ev)
+        h, ts, eid, p = host_of(ev, self), iso_z(ev.get("timestamp")), _eid(ev), _prov(ev)
         if p == SYSMON and (eid in (1, 5) or eid in FIELD_MAP):
             gfield, pfield = ("ProcessGuid", "ProcessId") if eid in (1, 5) else FIELD_MAP[eid][1:3]
             g = _guid(_get(ed, gfield))
@@ -299,15 +355,26 @@ class ProcessIndex:
             if spec[3] and direction in (None, "as_target"):
                 want.append((e, spec[3], "as_target"))
         out = []
+        comps, files = self.hostmap.raw_names(node.host) if self.hostmap is not None else ((), ())
+        hparts, hparams = [], []
+        if comps:
+            hparts.append(f"computer IN ({', '.join('?' * len(comps))})")
+            hparams += list(comps)
+        if files:
+            hparts.append(f"(trim(coalesce(computer, '')) = '' AND source_file IN ({', '.join('?' * len(files))}))")
+            hparams += list(files)
+        hsql = f" AND ({' OR '.join(hparts)})" if hparts else ""
         for e, gfield, dirn in want:
+            # The host restriction comes before ORDER BY / LIMIT: another host's
+            # newer rows of the same GUID must not take the page (FH-04).
             rows = _jm_query(self._jm_dir, (
                 f"SELECT {_JM_COLS} FROM {{src}} WHERE lower(provider) = '{SYSMON}' AND event_id = {int(e)} "
-                f"AND {_guid_sql(gfield)} = ? QUALIFY row_number() OVER (PARTITION BY {_IDENT_SQL} "
+                f"AND {_guid_sql(gfield)} = ?{hsql} QUALIFY row_number() OVER (PARTITION BY {_IDENT_SQL} "
                 f"ORDER BY source_file) = 1 ORDER BY timestamp_utc DESC, record_id DESC LIMIT {int(n)}"),
-                [node.guid])
+                [node.guid] + hparams)
             for row in rows:
                 ev = _row_event(row)
-                if host_of(ev) == node.host:
+                if host_of(ev, self) == node.host:
                     out.append(Entry(ev, iso_z(ev.get("timestamp")), dirn, False))
         return out
 
@@ -330,11 +397,14 @@ def _cmd(ed):
     return None if c is None or not str(c).strip() else str(c)
 
 
-def build(core_events, activity_events=None) -> ProcessIndex:
+def build(core_events, activity_events=None, names=None) -> ProcessIndex:
     """The index of *core_events* (starts, ends, boot markers) and
     *activity_events* (Sysmon activity); Normal mode passes all its events as
     *core_events* and both are filtered here."""
     idx = ProcessIndex()
+    if names is None:
+        names = [(e.get("computer"), e.get("source_file")) for e in list(core_events) + list(activity_events or [])]
+    idx.hostmap = HostMap(names)
     if activity_events is None:
         evs = [e for e in core_events if relevant(e)]
     else:
@@ -347,7 +417,7 @@ def build(core_events, activity_events=None) -> ProcessIndex:
     for e in evs:
         p, eid = _prov(e), _eid(e)
         if (p == KERNEL_GENERAL and eid == 12) or (p == SECURITY and eid == 4608):
-            boots.setdefault(host_of(e), []).append(iso_z(e.get("timestamp")))
+            boots.setdefault(host_of(e, idx), []).append(iso_z(e.get("timestamp")))
         elif p == SYSMON and eid == 1:
             sys_starts.append(e)
         elif p == SECURITY and eid == 4688:
@@ -363,7 +433,7 @@ def build(core_events, activity_events=None) -> ProcessIndex:
         if not isinstance(ed, dict):
             idx.unattributed["no event data"] += 1
             continue
-        h, g, pid = host_of(e), _guid(_get(ed, "ProcessGuid")), _pid(_get(ed, "ProcessId"))
+        h, g, pid = host_of(e, idx), _guid(_get(ed, "ProcessGuid")), _pid(_get(ed, "ProcessId"))
         ts = iso_z(e.get("timestamp"))
         if g is None:
             idx.unattributed["process start without a usable ProcessGuid"] += 1
@@ -380,15 +450,20 @@ def build(core_events, activity_events=None) -> ProcessIndex:
         if not isinstance(ed, dict):
             idx.unattributed["no event data"] += 1
             continue
-        h, pid, ts = host_of(e), _pid(_get(ed, "NewProcessId")), iso_z(e.get("timestamp"))
+        h, pid, ts = host_of(e, idx), _pid(_get(ed, "NewProcessId")), iso_z(e.get("timestamp"))
         if pid is None or not ts:
             idx.unattributed["process start without a usable PID"] += 1
             continue
         ref = ref_for_process(h, pid=pid, start=ts, start_ref=ref_for_event(e))
-        user = str(_get(ed, "TargetUserName") or "") if str(_get(ed, "TargetUserName") or "").strip() not in ("", "-") \
-            else str(_get(ed, "SubjectUserName") or "")
+        tuser, tlid = str(_get(ed, "TargetUserName") or ""), str(_get(ed, "TargetLogonId") or "")
+        use_target = tuser.strip() not in ("", "-")
+        user = tuser if use_target else str(_get(ed, "SubjectUserName") or "")
+        # The process runs in the target's logon session when one is named (run as
+        # another account, FH-09); 0x0 / "-" mean none recorded: the creator's.
+        lid = tlid if use_target and tlid.strip().lower() not in ("", "-", "0x0", "0") \
+            else str(_get(ed, "SubjectLogonId") or "")
         _new_node(idx, ref, h, image=str(_get(ed, "NewProcessName") or ""), pid=pid, start=ts, start_ev=e,
-                  cmdline=_cmd(ed), user=user, logon_id=str(_get(ed, "SubjectLogonId") or ""),
+                  cmdline=_cmd(ed), user=user, logon_id=lid,
                   parent_image=str(_get(ed, "ParentProcessName") or ""), inferred=True, source="security")
 
     # ── one-to-one corroboration of 4688 with Sysmon 1 ───────────────────────
@@ -439,7 +514,7 @@ def build(core_events, activity_events=None) -> ProcessIndex:
             n.alive_until, n.end_bound = _bound(n)
     for e in ends:
         ed = e.get("event_data") if isinstance(e.get("event_data"), dict) else {}
-        h, ts = host_of(e), iso_z(e.get("timestamp"))
+        h, ts = host_of(e, idx), iso_z(e.get("timestamp"))
         if _prov(e) == SYSMON:
             g = _guid(_get(ed, "ProcessGuid"))
             if g is None:
@@ -550,7 +625,7 @@ def build(core_events, activity_events=None) -> ProcessIndex:
             idx.unattributed["no event data"] += 1
             continue
         section, ag, ap, tg, tp = FIELD_MAP[_eid(e)]
-        h, ts = host_of(e), iso_z(e.get("timestamp"))
+        h, ts = host_of(e, idx), iso_z(e.get("timestamp"))
         sides = e.get("_sides") or ("as_actor", "as_target")    # Juggernaut: the side(s) SQL did not count
         if "as_actor" in sides:
             r = _attach(e, h, ts, section, ag, ap, "as_actor")
@@ -583,7 +658,12 @@ _JM_COLS = ("record_id, event_record_id, event_id, timestamp_utc, channel, provi
             "event_source_name, correlation_id")
 _JM_NAMES = [c.strip() for c in _JM_COLS.split(",")]
 _IDENT_SQL = ("lower(trim(coalesce(computer, ''))), lower(trim(coalesce(channel, ''))), event_id, timestamp_utc, "
-              "coalesce(CAST(event_record_id AS VARCHAR), CAST(record_id AS VARCHAR)), event_data_json")
+              "coalesce(CAST(event_record_id AS VARCHAR), CAST(record_id AS VARCHAR)), event_data_json, "
+              # the System content record_identity compares, normalised as content_digest
+              # does: a Level / UserID / PID variant is another record, not a copy (FH-02)
+              + ", ".join(f"coalesce(nullif(lower(trim(CAST({f} AS VARCHAR))), '0'), '')" for f in
+                          ("provider", "event_source_name", "level", "task", "opcode", "keywords", "version",
+                           "user_id", "process_id", "thread_id", "correlation_id")))
 
 CORE_SQL = (f"(lower(provider) = '{SYSMON}' AND event_id IN (1, 5)) OR "
             f"(lower(provider) = '{SECURITY}' AND event_id IN (4688, 4689, 4608)) OR "
@@ -707,7 +787,11 @@ def build_jm(parquet_dir, should_stop=lambda: False, con=None) -> ProcessIndex |
     fb = _fallback_rows(parquet_dir, con)
     if should_stop():
         return None
-    idx = build(core, fb)
+    # Every Computer spelling of the dataset (and blank-Computer files), so
+    # the host map joins the names host identity links, as in Normal mode.
+    names = _jm_query(parquet_dir, ("SELECT DISTINCT computer, CASE WHEN trim(coalesce(computer, '')) = '' "
+                                    "THEN source_file ELSE '' END FROM {src}"), con=con)
+    idx = build(core, fb, names=names)
     idx._jm_dir = parquet_dir
     idx._jm_counts = {}
     for side, ids in (("as_actor", _ACT_IDS), ("as_target", _TGT_IDS)):
@@ -723,7 +807,7 @@ def build_jm(parquet_dir, should_stop=lambda: False, con=None) -> ProcessIndex |
             f"WHERE lower(provider) = '{SYSMON}' AND event_id IN ({ids})) WHERE {_valid_guid_sql('g')} "
             f"GROUP BY computer, sf, event_id, g"), con=con)
         for comp, sf, eid, guid, n, image, pid in rows:
-            h = host_of({"computer": comp, "source_file": sf})
+            h = host_of({"computer": comp, "source_file": sf}, idx)
             ref = ref_for_process(h, guid=guid)
             node = idx.nodes.get(ref)
             if node is None:

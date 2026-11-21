@@ -45,6 +45,8 @@ N4 = ("Sysmon network connection (3) and DNS query (22) events were found for so
       "Details). Rows from the other hosts are limited.")
 N_OVERLAP = ("Sysmon network connection (3) and DNS query (22) events do not overlap in time on {hosts}: the two "
              "'no observed' filters are Unavailable there.")
+N_SPLIT = ("Sysmon network connection (3) and DNS query (22) events are not both in the loaded logs for {hosts}: "
+           "lookups and connections cannot be linked there, and the 'no observed' filters are Unavailable.")
 N_NO_OBSERVED = ("The 'no observed' filters need Sysmon Event ID 3 and 22 observed over the same time on a host; "
                  "that is not the case in the loaded logs.")
 
@@ -98,6 +100,9 @@ def _network_overall(n: Need) -> str:
         lines.append(N_OVERLAP.format(hosts=_hosts(n.no_overlap_hosts)))
     if n.limited_hosts and not ("dns" in n.missing or "network" in n.missing):
         lines.append(N4 + _limited(n))
+    elif n.one_type_hosts and not ("dns" in n.missing or "network" in n.missing):
+        # Both types exist, but never on one host (FH-14): no host can link them.
+        lines.append(N_SPLIT.format(hosts=_hosts(n.one_type_hosts)))
     return "\n".join(lines) or FULL_LINE
 
 
@@ -126,6 +131,53 @@ def _persistence(section: str, n: Need) -> str:
         return (f"{req.label}: {_labels(req.full)} not in the loaded logs, so this list may be incomplete."
                 + _limited(n))
     return f"{req.label}: observed for some hosts only, so this list may be incomplete." + _limited(n)
+
+
+def inventory_lines(cov) -> list:
+    """What the loaded inputs lost, one sentence each: files that could not be
+    read, files read only in part, rows lost in storage.  Every view's banner
+    Details and every export / case pack states them (FH-06): a view can be
+    "Full" by event type while an input it needed was never read."""
+    out = []
+    for f in cov.failed_files():
+        if f.path.startswith("["):
+            out.append(f"{f.path}: {f.error}.")
+        else:
+            out.append(f"{f.path} could not be read ({f.error}); its events are not in this view.")
+    for f in cov.cut_files():
+        if f.error:
+            continue
+        parts = []
+        if f.skipped:
+            parts.append(f"{f.skipped:,} record(s) could not be read")
+        if f.truncated:
+            parts.append("reading stopped before the end of the file")
+        out.append(f"{f.path}: {'; '.join(parts)} ({f.events:,} event(s) read); this view may miss events.")
+    empty = cov.empty_files()
+    if empty:
+        out.append(f"{len(empty):,} input file(s) held no events.")
+    return out
+
+
+def details_lines(cov, feature: str) -> list:
+    """The banner's Details: each host and what the view can show there, then
+    the inputs that were lost (FH-06)."""
+    from evtx_tool.analysis.coverage import SECTIONS, need
+    out = ["Per host:"]
+    if feature == "persistence":
+        per = {}
+        for m in SECTIONS["persistence"]:
+            req = REQUIREMENTS[("persistence", m)]
+            for h, st in need(cov, "persistence", m).per_host.items():
+                per.setdefault(h, []).append(f"{req.label or m} {st.value}")
+        out += [f"  {h}: " + "; ".join(v) for h, v in sorted(per.items())] or ["  no hosts in the loaded logs"]
+    else:
+        n = need(cov, feature, "overall")
+        out += [f"  {h}: {st.value}" for h, st in sorted(n.per_host.items())] or ["  no hosts in the loaded logs"]
+    inv = inventory_lines(cov)
+    out.append("Inputs:")
+    out += [f"  {x}" for x in inv] or ["  every input file was read in full."]
+    return out
 
 
 def note(feature: str, section: str, n: Need) -> str:

@@ -74,7 +74,15 @@ def inventory_from_jm_stats(stats: dict) -> Inventory:
     """Juggernaut: the engine's per-source parse stats (HeavyweightEngine.last_parse_stats)."""
     files = []
     for path, v in (stats or {}).items():
-        if path == "__shard_write_loss__" or not isinstance(v, dict):
+        if not isinstance(v, dict):
+            continue
+        if path == "__shard_write_loss__":
+            # Rows parsed but lost writing the shards: evidence the dataset does
+            # not hold, so it is part of the inventory (FH-06).
+            lost = int(v.get("rows_lost_to_write_failure") or 0)
+            if lost:
+                files.append(FileOutcome("[Juggernaut storage]", 0, 0, lost, False,
+                                         f"{lost:,} parsed rows were lost writing the Parquet shards"))
             continue
         try:
             size = os.path.getsize(path)
@@ -156,7 +164,9 @@ REQUIREMENTS = {
     ("process", "session"): Requirement(("logon",)),
     ("network", "connections"): Requirement(("network",)),
     ("network", "dns"): Requirement(("dns",)),
-    ("persistence", "services"): Requirement(("scm",), ("sec_service",), "Services"),
+    # Sysmon registry events show service ImagePath / Start changes (live audit:
+    # 88 such services sat beside "not covered").
+    ("persistence", "services"): Requirement(("scm",), ("sec_service", "registry"), "Services"),
     ("persistence", "tasks"): Requirement(("sec_tasks",), ("ts_tasks",), "Scheduled tasks"),
     ("persistence", "accounts"): Requirement(("accounts",), (), "Accounts"),
     ("persistence", "groups"): Requirement(("groups",), (), "Group membership"),
@@ -223,6 +233,7 @@ class Need:
     cmdline_missing: str = ""                          # "" | "some" | "all"
     no_overlap_hosts: list = field(default_factory=list)
     sysmon_seen: bool = False
+    one_type_hosts: list = field(default_factory=list)   # network: hosts with only one of Sysmon 3 / 22
 
 
 class Coverage:
@@ -418,6 +429,7 @@ def need(cov: Coverage, feature: str, section: str, hosts=None) -> Need:
                     n.no_overlap_hosts.append(h)
             elif section == "overall" and (c or d):
                 n.per_host[h] = State.PARTIAL
+                n.one_type_hosts.append(h)
             else:
                 n.per_host[h] = State.UNAVAILABLE
         keys = ("network", "dns")

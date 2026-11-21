@@ -160,6 +160,15 @@ def main() -> int:
           len(ob) == 1 and "{bbbb}" in ob[0].ref.key[2][0] and ob[0].account == "HOST-A\\u" and old.unread == 0,
           ob and (ob[0].name, ob[0].account, old.unread))
 
+    ch = P.build([ev(SEC, 4698, T(52), TaskName="\\Changed", TaskContent="<Command>C:\\Windows\\old.exe</Command>"),
+                  ev(SEC, 4702, T(53), TaskName="\\Changed", TaskContentNew="<Command>C:\\Users\\u\\AppData\\new.exe"
+                                                                               "</Command>")])
+    ci = by(ch.items, "tasks", "changed")
+    check("a changed task shows what runs now, and the hint covers the new command (FH-05)",
+          ci and ci[0].runs == "C:\\Users\\u\\AppData\\new.exe" and any("user-writable" in h for h in ci[0].hints)
+          and [r for _t, r in ci[0].runs_history] == ["C:\\Windows\\old.exe", "C:\\Users\\u\\AppData\\new.exe"],
+          ci and (ci[0].runs, ci[0].hints))
+
     print("coverage, hostile names, robustness")
     from evtx_tool.analysis import coverage as C
     cov = C.Coverage.from_events([ev(TS, 106, T(1), TaskName="\\x")])

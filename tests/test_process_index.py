@@ -172,6 +172,34 @@ def main() -> int:
     check("one 4688 for two Sysmon 1: ambiguous, no match",
           not node(idx, "HOST-A.example", 60).corroboration and not node(idx, "HOST-A.example", 61).corroboration)
 
+    print("review findings FH-03 / FH-09 / FH-10")
+    ba = s1(T(0), 300, 1, "a.exe", host="", src="C:\\one\\Sysmon.evtx")
+    bb = s1(T(0), 300, 2, "b.exe", host="", src="C:\\two\\Sysmon.evtx")
+    idx = P.build([ba, bb])
+    check("blank Computer, same file name in two folders: two hosts, two processes (FH-03)",
+          len([n for n in idx.nodes.values() if not n.placeholder]) == 2, len(idx.nodes))
+    fq = s1(T(45, 0), 310, 0xC00, "C:\\a\\fq.exe", host="HOST-Q.example")
+    sh = p4688(T(45, 1), 0xC00, 0x4, "C:\\a\\fq.exe", host="HOST-Q")
+    act_short = act(11, T(45, 2), 310, 0xC00, host="host-q", TargetFilename="f")
+    idx = P.build([fq, sh, act_short])
+    nq = next(n for n in idx.nodes.values() if n.source == "sysmon")
+    check("FQDN and short name of one machine: the 4688 corroborates the Sysmon start (FH-03)",
+          len(nq.corroboration) == 1, [(n.host, n.source) for n in idx.nodes.values()])
+    check("... and activity logged under the short name attaches to it", idx.section_count(nq.ref, "files") == 1)
+    tl = ev(SEC, 4688, T(46), NewProcessId="0xd00", ProcessId="0x4", NewProcessName="C:\\a\\runas.exe",
+            SubjectLogonId="0x3e7", SubjectUserName="creator", TargetLogonId="0x999", TargetUserName="other",
+            CommandLine="x")
+    idx = P.build([tl])
+    nt = next(n for n in idx.nodes.values() if not n.placeholder)
+    check("4688 run as another account: the target's Logon ID, not the creator's (FH-09)",
+          nt.logon_id == "0x999" and nt.user == "other", (nt.logon_id, nt.user))
+    r1 = p4688(T(47, 0), 0xE00, 0x4, "C:\\a\\first.exe")
+    r2 = p4688(T(48, 0), 0xE00, 0x4, "C:\\a\\second.exe")
+    idx = P.build([r1, r2])
+    al = idx.alive("host-a.example", 0xE00, P.iso_z(r2["timestamp"]))
+    check("at the instant the PID starts again only the new process is alive (FH-10)",
+          [n.image for n in al] == ["C:\\a\\second.exe"], [n.image for n in al])
+
     print("two records of one end (Sysmon 5 and Security 4689)")
     s_ = s1(T(55, 0), 62, 0xB00, "C:\\a\\end.exe")
     st_ = p4688(T(55, 0), 0xB00, 0x4, "C:\\a\\end.exe")
@@ -256,6 +284,12 @@ def main() -> int:
     check("a 3-part 4104 block keeps three fragment refs", got and len(got.blocks) == 1
           and len(got.blocks[0].fragment_refs) == 3 and got.blocks[0].text == "part1;part2;part3;", got and got.blocks)
     check("400 / 403 pair seen as one engine session", got and got.sessions == 1, got and got.sessions)
+    copies = [dict(f, source_file="C:\\case\\PS - Copy.evtx") for f in frags]
+    secs2 = A.ps_sections(idx, frags + copies)
+    g2 = secs2.get(npw.ref)
+    check("a copied PowerShell log: events once, fragments once, text once (FH-15)",
+          g2 and len(g2.events) == 3 and len(g2.blocks[0].fragment_refs) == 3
+          and g2.blocks[0].text == "part1;part2;part3;", g2 and (len(g2.events), g2.blocks[0].text))
 
     ok = sum(1 for _, c_ in CHECKS if c_)
     print(f"\n{ok}/{len(CHECKS)} checks passed")

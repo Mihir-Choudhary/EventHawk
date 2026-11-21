@@ -101,7 +101,11 @@ def entry_text(section: str, e) -> str:
 
 
 def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fmt_ts=lambda t: t or "",
-                   page: int = 200) -> str:
+                   page: int = 200, extra=(), section_notes=None) -> str:
+    """*extra*: [(section, summary, entries)] the dossier tab built (PowerShell,
+    logon session); *section_notes*: {section: missing-input sentence}.  Both
+    are exported, so a shared dossier says what it holds and what it could not
+    see (FH-16)."""
     from evtx_tool.analysis.process_index import SECTIONS
     from evtx_tool.output.exporters import _esc, _refuse_evtx_destination
     _refuse_evtx_destination(path)
@@ -113,11 +117,21 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
         rows = [(fmt_ts(e.ts), e.direction, "inferred" if e.inferred else "", entry_text(s, e))
                 for e in index.section_page(node.ref, s, 0, page)]
         secs.append((s, n, rows))
+    summaries = {}
+    for s, summary, entries in extra or ():
+        rows = [(fmt_ts(e.ts), e.direction, "inferred" if e.inferred else "",
+                 getattr(e, "what", None) or entry_text(s, e)) for e in entries]
+        secs.append((s, len(entries), rows))
+        summaries[s] = summary
+    notes = {k: v for k, v in (section_notes or {}).items() if v}
     lines = list(coverage_lines or [])
     if fmt == "json":
         with open(path, "w", encoding="utf-8") as fh:
             json.dump({"coverage": lines, "identity": dict(ident),
-                       "sections": {s: {"count": n, "first_rows": rows} for s, n, rows in secs}},
+                       "sections": {s: dict({"count": n, "first_rows": rows},
+                                            **({"summary": summaries[s]} if s in summaries else {}),
+                                            **({"coverage": notes[s]} if s in notes else {}))
+                                    for s, n, rows in secs}},
                       fh, ensure_ascii=False, indent=1)
         return path
     out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>EventHawk — Process Dossier</title>"
@@ -129,6 +143,10 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
     out.append("<table>" + "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in ident) + "</table>")
     for s, n, rows in secs:
         out.append(f"<h2>{_esc(SECTION_TITLES.get(s, s))} ({n:,})</h2>")
+        if summaries.get(s):
+            out.append(f"<p>{_esc(summaries[s])}</p>")
+        if notes.get(s):
+            out.append(f"<p>Data coverage: {_esc(notes[s])}</p>")
         if rows:
             more = f"<p>First {len(rows):,} of {n:,}, newest first.</p>" if n > len(rows) else ""
             out.append(more + "<table><tr><th>Time</th><th>Side</th><th>Link</th><th>What</th></tr>" + "".join(

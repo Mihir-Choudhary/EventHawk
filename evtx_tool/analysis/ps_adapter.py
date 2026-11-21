@@ -53,6 +53,7 @@ class Block:
     total: int
     fragment_refs: list          # one per fragment, in MessageNumber order
     complete: bool
+    conflicts: int = 0           # message slots logged with two different texts (not complete)
 
 
 @dataclass
@@ -67,16 +68,17 @@ def ps_sections(index, events) -> dict:
     from evtx_tool.analysis.process_index import host_of, _pid
     from evtx_tool.analysis.ps_extractor.event_parsers import parse_400, parse_4104
     from evtx_tool.core.evidence_ref import ref_for_event
+    from evtx_tool.core.record_identity import collapse_copies
     out: dict = {}
     frags: dict = {}
     hosts: dict = {}
+    # A copy of a log is the same evidence: once (FH-15).
+    events, _copies = collapse_copies([e for e in events if is_ps(e)])
     for e in events:
-        if not is_ps(e):
-            continue
         pid = _pid(e.get("process_id"))
         if pid is None:
             continue
-        cands = index.alive(host_of(e), pid, iso_z(e.get("timestamp")))
+        cands = index.alive(host_of(e, index), pid, iso_z(e.get("timestamp")))
         if len(cands) != 1:
             continue
         ref = cands[0].ref
@@ -93,10 +95,21 @@ def ps_sections(index, events) -> dict:
     for (ref, sbid), lst in frags.items():
         lst.sort(key=lambda pe: (pe[0]["message_number"], iso_z(pe[1].get("timestamp"))))
         total = max(p["message_total"] for p, _e in lst)
-        nums = {p["message_number"] for p, _e in lst}
-        out[ref].blocks.append(Block(sbid, "".join(p["script_block_text"] for p, _e in lst), total,
-                                     [ref_for_event(e) for _p, e in lst],
-                                     nums == set(range(1, total + 1))))
+        # One fragment per message slot.  The same slot logged again with the
+        # same text (overlapping excerpts) is one fragment; with a different
+        # text it is a conflict -- the first is shown, the block is not complete.
+        slots: dict = {}
+        conflicts = 0
+        for p, e in lst:
+            got = slots.get(p["message_number"])
+            if got is None:
+                slots[p["message_number"]] = (p, e)
+            elif got[0]["script_block_text"] != p["script_block_text"]:
+                conflicts += 1
+        chosen = [slots[k] for k in sorted(slots)]
+        out[ref].blocks.append(Block(sbid, "".join(p["script_block_text"] for p, _e in chosen), total,
+                                     [ref_for_event(e) for _p, e in chosen],
+                                     set(slots) == set(range(1, total + 1)) and not conflicts, conflicts))
     for ref, hs in hosts.items():
         out[ref].sessions = len(hs)
     for sec in out.values():

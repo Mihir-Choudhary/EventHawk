@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -144,6 +145,29 @@ def run(jm: bool, tmp: str) -> None:
         html = open(next(p for p in out[0] if p.endswith(".html")), encoding="utf-8").read() if ok else ""
         check(f"{tag}: Export pack writes HTML, PDF and JSON with the coverage lines and the Sysmon statement",
               ok and "Process Dossier:" in html and "Sysmon events in the loaded logs" in html, out)
+        print(f"  {tag}: review findings FH-12 / FH-01")
+        reopen = os.path.join(tmp, f"{tag}-reopen.ehcase")
+        dock.flush()
+        S.save(dock.case, reopen)
+        dock.new_case()
+        dock.open_case(reopen)
+        check(f"{tag}: opening a case re-attaches its notes to the loaded logs (FH-12)",
+              T.wait_for(lambda: dock.states_ready, 30) and any(v == "loaded" for v in dock.states().values()),
+              (dock.states_ready, dock.states()))
+        dock.states_ready = True
+        from evtx_tool.core.evidence_ref import ref_for_event as _rfe
+        late = w.add_to_case(_rfe(evs[4]), {}, "added later", show=False)
+        check(f"{tag}: a note added later gets its state too (FH-12)",
+              T.wait_for(lambda: dock.states().get(late.id) == "loaded", 30), dock.states().get(late.id))
+        dock.set_note_text(late.id, "unsaved on exit")
+        asked_close = []
+        dock.ask_discard = lambda: (asked_close.append(1), False)[1]
+        with mock.patch.object(dock._saver, "save_now", lambda *a, **k: False):
+            accepted = w.close()
+        check(f"{tag}: closing when the case cannot be saved asks, and 'keep' stops the close (FH-01)",
+              asked_close == [1] and not accepted and dock.dirty,
+              (asked_close, accepted, dock.dirty))
+        dock.ask_discard = lambda: True
         dock.setFloating(True)
         T.pump(50)
         f1 = dock.isFloating()

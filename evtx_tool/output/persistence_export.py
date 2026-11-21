@@ -9,8 +9,14 @@ import csv
 import json
 import os
 
-COLUMNS = ["Type", "Name", "What runs", "Account", "First created (UTC)", "Last changed (UTC)", "Deleted (UTC)",
-           "Host", "Status", "Hints", "Evidence"]
+def columns(zone: str = "UTC") -> list:
+    """The column headings; the times are in *zone*, the zone the export's
+    fmt_ts writes (FH-08: they said UTC whatever the zone was)."""
+    return ["Type", "Name", "What runs", "Earlier commands", "Account", f"First created ({zone})",
+            f"Last changed ({zone})", f"Deleted ({zone})", "Host", "Status", "Hints", "Evidence"]
+
+
+COLUMNS = columns()
 
 
 def _row(it, fmt_ts) -> list:
@@ -18,19 +24,21 @@ def _row(it, fmt_ts) -> list:
     ev = "; ".join(f"{fmt_ts(e.ts)} {e.ev.get('provider', '')} {e.ev.get('event_id', '')} {e.action} "
                    f"[{os.path.basename(str(e.ev.get('source_file') or ''))} #{e.ev.get('record_id', '')}]"
                    for e in it.evidence)
-    return [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs, it.account,
+    earlier = " | ".join(f"{fmt_ts(t)} {r}" for t, r in getattr(it, "runs_history", [])[:-1])
+    return [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs or "Unavailable", earlier, it.account,
             fmt_ts(it.first_created) if it.first_created else "Unavailable (creation not in the logs)",
             fmt_ts(it.last_changed) if it.last_changed else "", fmt_ts(it.deleted) if it.deleted else "",
             it.host, it.status, " | ".join(it.hints), ev]
 
 
-def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "") -> str:
+def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "", zone: str = "UTC") -> str:
     from evtx_tool.analysis.coverage_text import ALWAYS_PERSISTENCE
     from evtx_tool.output.exporters import _refuse_evtx_destination, csv_cell, _esc
     _refuse_evtx_destination(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     lines = list(coverage_lines or []) + [ALWAYS_PERSISTENCE]
     rows = [_row(it, fmt_ts) for it in result.items]
+    COLUMNS = columns(zone)
     if fmt == "csv":
         with open(path, "w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh)

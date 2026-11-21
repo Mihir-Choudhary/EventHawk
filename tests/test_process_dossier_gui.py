@@ -14,6 +14,7 @@ Juggernaut build exits cleanly (subprocess).  Synthetic data only.
 Run: QT_QPA_PLATFORM=offscreen python tests/test_process_dossier_gui.py
 """
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_around_pivot as T          # noqa: E402
 import test_process_index as TP        # noqa: E402
+import evtx_tool.gui.process_dossier as PD  # noqa: E402
 
 CHECKS = []
 RLO = "\u202e"
@@ -106,6 +108,13 @@ def run_sysmon(jm, tmp):
         tab.show_section_in_grid("network")
         check(f"{tag}: Show all in grid: exactly the section's events", shown == [1], shown)
         before = tab.identity_text()
+        w._on_ts_precision_changed(6)
+        T.pump(50)
+        after = win.current().identity_text()
+        w._on_ts_precision_changed(0)
+        check(f"{tag}: the real precision setting re-renders the open dossier (FH-08)",
+              after != before and ".000000" in after, (before[-80:], after[-80:]))
+        before = tab.identity_text()
         win.fmt_ts = lambda ts: "TZ:" + str(ts)
         win.refresh_times()
         check(f"{tag}: a time-zone change re-renders", "TZ:" in win.current().identity_text()
@@ -122,6 +131,42 @@ def run_sysmon(jm, tmp):
               pst.startswith("1 PowerShell event") and "1 script block" in pst, pst)
         sst = win.current().extra_info("session")
         check(f"{tag}: Same logon session: the 4624 of its Logon ID", "0x5555" in sst and "type 3" in sst, sst)
+        shown.clear()
+        win.current().show_section_in_grid("powershell")
+        check(f"{tag}: Show all in grid on the PowerShell section shows its event (FH-16)", shown == [1], shown)
+        shown.clear()
+        win.current().show_section_in_grid("session")
+        check(f"{tag}: ... and on the session section its logon event (FH-16)", shown == [1], shown)
+        pout = os.path.join(tmp, f"dossier-ps-{tag}.json")
+        win.export_current(pout, "json")
+        pj = json.load(open(pout, encoding="utf-8"))
+        check(f"{tag}: the export carries the PowerShell and session sections (FH-16)",
+              pj["sections"].get("powershell", {}).get("count") == 1 and pj["sections"].get("session", {}).get("count")
+              == 1, {k: v.get("count") for k, v in pj["sections"].items()})
+        ua = win.unattributed_text()
+        check(f"{tag}: the window states what the index could not attribute (FH-18)",
+              "not attributed" in ua.lower(), ua)
+        bad = TP.s1(TP.T(0), 99, 9999, "x.exe")
+        bad["event_data"]["ProcessGuid"] = "{00000000-0000-0000-0000-000000000000}"
+        ul = PD.unattributed_lines(PD.P.build([bad]))
+        check(f"{tag}: ... with the count and the reason when some are not (FH-18)",
+              ul and ul[0].startswith("1 event(s)") and "(" in ul[0], ul)
+        asked_big = []
+        win.confirm = lambda text: (asked_big.append(text), False)[1]
+        shown.clear()
+        old_lim = PD.GRID_ASK
+        PD.GRID_ASK = 100
+        try:
+            tab.show_section_in_grid("images")
+        finally:
+            PD.GRID_ASK = old_lim
+        check(f"{tag}: Show all of a large section asks first, and 'no' loads nothing (FH-07)",
+              len(asked_big) == 1 and shown == [], (asked_big, shown))
+        win.open_search("child.exe")
+        grp = win._results.topLevelItem(0)
+        win._on_result(grp, 0)
+        check(f"{tag}: activating a program row opens its summary over all instances (FH-19)",
+              "Instances: 1" in win.summary_text(), win.summary_text()[:200])
         got = win.open_logon("HOST-A.example", "0x5555")
         check(f"{tag}: Processes in this session (from Logon Sessions)",
               [n.image.rsplit(chr(92), 1)[-1] for n in got] == ["powershell.exe"], [n.image for n in got])

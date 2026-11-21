@@ -65,6 +65,22 @@ def main() -> int:
     check("no control removes the banner", not any(w in t for t in btn_texts for w in ("close", "dismiss", "×", "hide")),
           btn_texts)
 
+    print("Details and lost inputs (FH-06)")
+    inv = C.Inventory([C.FileOutcome("C:\\case\\bad.evtx", 10, 0, 0, False, "not an EVTX file")])
+    lossy = C.Coverage.from_events(TC.full_set(), inv)
+    from evtx_tool.analysis.coverage_text import details_lines
+    dl = details_lines(lossy, "process")
+    check("details list the per-host state and the file that could not be read",
+          any("bad.evtx" in x for x in dl) and any(x.startswith("HOST-") or ":" in x for x in dl), dl)
+    b.set_details(dl)
+    b._details.click()
+    check("the Details button opens the details (it had no receiver)", b.details_shown() and
+          "bad.evtx" in b.details_text(), b.details_text()[:200])
+    b.close_details()
+    import evtx_tool.gui.main_window as mw
+    lines, _sy = mw.MainWindow._coverage_lines(lossy)
+    check("the case pack's coverage lines state the lost input", any("bad.evtx" in x for x in lines), lines[-3:])
+
     print("worker, both modes")
     evs = TC.full_set() + [TC.ev(TC.SEC, 4688, "HOST-B.example", TC.t(3), CommandLine="")]
     got = {}

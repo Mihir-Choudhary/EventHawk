@@ -32,6 +32,8 @@ MATCH_TEXT = {
     "same-process": "connected to an address this lookup returned (same process)",
     "same-process-inferred": "connected to an address this lookup returned (same process, matched by PID: inferred)",
     "other-process": "connected to an address another process's lookup returned (weaker)",
+    "process-unknown": "connected to an address this lookup returned; the process of the lookup or the connection "
+                       "could not be identified (no process start in the loaded logs)",
     "dns-only": "Resolved, no observed connection",
     "connection-only": "Connected, no prior lookup observed",
     "inbound": "inbound connection (not linked to lookups)",
@@ -152,7 +154,7 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
         return n, inferred
 
     for e in evs:
-        h, ts, ed = host_of(e), iso_z(e.get("timestamp")), _ed(e)
+        h, ts, ed = host_of(e, index), iso_z(e.get("timestamp")), _ed(e)
         eid = int(e.get("event_id"))
         sp = spans.setdefault(h, {"3": None, "22": None, "overlap": None})
         k = "3" if eid == 3 else "22"
@@ -196,9 +198,18 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
             if not within(c, q):
                 continue
             same = q["node"] is not None and c["node"] is not None and q["node"].ref == c["node"].ref
-            kind = ("same-process-inferred" if (q["inferred"] or c["inferred"]) else "same-process") if same \
-                else "other-process"
-            by_q.setdefault((qi, kind, c["node"].ref if c["node"] else None), []).append(ci)
+            # "Another process" needs two identified, different processes; when
+            # either side has no process the logs do not say which (FH-13).
+            if same:
+                kind = "same-process-inferred" if (q["inferred"] or c["inferred"]) else "same-process"
+            elif q["node"] is None or c["node"] is None:
+                kind = "process-unknown"
+            else:
+                kind = "other-process"
+            ced = _ed(c["ev"])
+            actor = c["node"].ref if c["node"] else ("unidentified", str(_get(ced, "ProcessGuid") or ""),
+                                                      str(_get(ced, "ProcessId") or ""))
+            by_q.setdefault((qi, kind, actor), []).append(ci)
             if same:
                 matched_conns.add(ci)
 
@@ -224,7 +235,8 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
         r = Row(q["host"], q["ts"], kind, q["name"], q["status"], q["status"] not in ("", "0"), q["qr"].ips,
                 q["qr"].cnames, q["qr"].unknown, cs[0]["ip"],
                 sorted({(c["ip"], c["port"], c["proto"]) for c in cs}), cs[0]["ts"], cs[-1]["ts"], len(cs),
-                _secs(q["ts"], cs[0]["ts"]), node.ref if node else None, node.image if node else "",
+                _secs(q["ts"], cs[0]["ts"]), node.ref if node else None,
+                node.image if node else str(_get(_ed(cs[0]["ev"]), "Image") or ""),
                 cs[0]["user"] or (node.user if node else ""), "", pr, rs, q["ev"], [c["ev"] for c in cs])
         rows.append(r)
     for qi, q in enumerate(queries):

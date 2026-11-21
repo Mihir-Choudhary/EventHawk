@@ -55,11 +55,21 @@ def run(jm, tmp):
     w._case_dock.ask_analyst = lambda: ""
     T.pump(200)
     try:
-        w._on_show_persistence()
-        ok = T.wait_for(lambda: getattr(w, "_persistence_win", None) is not None
-                        and w._persistence_win.ready, 60)
+        import threading
+        from evtx_tool.analysis import persistence as _PA
+        _real, threads = _PA.build, []
+        _PA.build = lambda *a, **k: (threads.append(threading.current_thread() is threading.main_thread()),
+                                     _real(*a, **k))[1]
+        try:
+            w._on_show_persistence()
+            ok = T.wait_for(lambda: getattr(w, "_persistence_win", None) is not None
+                            and w._persistence_win.ready, 60)
+        finally:
+            _PA.build = _real
         win = w._persistence_win
         check(f"{tag}: the window opens from Tools", ok)
+        check(f"{tag}: the analysis runs off the GUI thread, so the window stays responsive (FH-07)",
+              threads == [False], threads)
         if not ok:
             return
         cov = win.coverage_rows()
