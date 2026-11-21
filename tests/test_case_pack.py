@@ -107,7 +107,14 @@ def main() -> int:
         out_new = os.path.join(tmp, "new.html")
         export_html([e1, e2], out_new)
         try:
-            src = subprocess.run(["git", "-C", REPO, "show", "1d37e25:evtx_tool/output/exporters.py"],
+            # The exporter just before the case pack was added to it (found by
+            # its commit subject, so a rebase or a fresh clone still finds it).
+            pack = subprocess.run(["git", "-C", REPO, "log", "-n1", "--format=%H", "--grep=^Case pack: HTML, PDF and JSON",
+                                   "--", "evtx_tool/output/exporters.py"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            if not pack:
+                raise RuntimeError("case pack commit not found")
+            src = subprocess.run(["git", "-C", REPO, "show", f"{pack}^:evtx_tool/output/exporters.py"],
                                  capture_output=True, text=True, encoding="utf-8", check=True).stdout
         except Exception as exc:                              # noqa: BLE001
             print(f"  SKIP  golden comparison (git unavailable: {exc})")
