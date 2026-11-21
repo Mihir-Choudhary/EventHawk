@@ -166,6 +166,22 @@ def main() -> int:
               ({k: v.state for k, v in rn.items()}, {k: v.state for k, v in rj.items()}))
         check("same match counts in both modes", {k: len(v.matches) for k, v in rn.items()}
               == {k: len(v.matches) for k, v in rj.items()})
+        print("IOC, chain and session notes resolve (they read 'unresolved' for ever before)")
+        c5 = M.Case.new("kinds")
+        ni = c5.add_note(R.ref_for_ioc("ipv4", "192.0.2.10"), {})
+        nc = c5.add_note(R.ref_for_chain("Rule X", [R.ref_for_event(e1), R.ref_for_event(same_b)]), {})
+        nc2 = c5.add_note(R.ref_for_chain("Rule Y", [R.ref_for_event(e1), R.ref_for_event(e2)]), {})
+        ns = c5.add_note(R.ref_for_session("HOST-A.example", "0x1", R.ref_for_event(same_b)), {})
+        iocs = {"ipv4": [{"value": "192.0.2.10", "count": 2}]}
+        for label, ctx in (("Normal", R.ResolveContext(events=[e1, copy, same_a, same_b], extra={"iocs": iocs})),
+                           ("Juggernaut", R.ResolveContext(extra={"parquet_dir": jdir, "iocs": iocs}))):
+            r = A.attach(c5, ctx)
+            check(f"{label}: an IOC note in the extracted IOCs is loaded", r[ni.id].state == "loaded")
+            check(f"{label}: a chain whose members are all loaded is loaded", r[nc.id].state == "loaded")
+            check(f"{label}: a chain with a member not loaded is not loaded", r[nc2.id].state == "not-loaded")
+            check(f"{label}: a session whose logon event is loaded is loaded", r[ns.id].state == "loaded")
+        r = A.attach(c5, R.ResolveContext(events=[e1]))
+        check("IOCs not extracted: the IOC note is unresolved, not 'not loaded'", r[ni.id].state == "unresolved")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ok = sum(1 for _, c in CHECKS if c)

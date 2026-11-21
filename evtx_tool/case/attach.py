@@ -49,11 +49,19 @@ def attach(case, ctx: ResolveContext) -> dict:
     jm = ctx.extra.get("parquet_dir") if not ctx.events else None
     pre = {}
     if jm:
+        # Event refs of event notes and the events inside chain and session refs,
+        # in one batched lookup; the chain / session resolvers read it.
         evrefs = {n.ref for n in case.notes if n.ref.kind == "event"}
+        for n in case.notes:
+            if n.ref.kind == "chain":
+                evrefs.update(r for r in n.ref.key[1] if r.kind == "event")
+            elif n.ref.kind == "session" and n.ref.key[2] is not None and n.ref.key[2].kind == "event":
+                evrefs.add(n.ref.key[2])
         try:
             pre = _jm_event_refs(evrefs, jm)
         except Exception:                                    # noqa: BLE001 -- notes stay, unresolved
             pre = {r: Resolved("unresolved") for r in evrefs}
+        ctx.extra["event_states"] = pre
     out = {}
     for n in case.notes:
         res = pre.get(n.ref) if n.ref in pre else resolve(n.ref, ctx)

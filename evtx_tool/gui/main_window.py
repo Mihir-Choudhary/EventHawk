@@ -16182,6 +16182,8 @@ class MainWindow(QMainWindow):
         nw = getattr(self, "_net_win", None)
         if nw is not None and _qt_alive(nw) and not nw.out_of_date:
             extra["netprov"] = nw.result
+        if isinstance(getattr(self, "_iocs", None), dict):
+            extra["iocs"] = self._iocs
         return ResolveContext(events=[] if self._hw_model is not None else list(self._events or []), extra=extra)
 
     def _case_reattach(self) -> None:

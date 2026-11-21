@@ -297,3 +297,48 @@ def snapshot(kind: str, obj) -> dict:
         return {f: get(f) for f in fields if get(f) is not None}
     except Exception:                                   # noqa: BLE001
         return {}
+
+
+# ── resolvers for IOC, chain and session notes ──────────────────────────────
+
+def _member(ref, ctx) -> Resolved:
+    pre = ctx.extra.get("event_states") if ctx is not None else None
+    if pre is not None and ref in pre:
+        return pre[ref]
+    return resolve(ref, ctx)
+
+
+def _resolve_ioc(ref, ctx) -> Resolved:
+    """Loaded when the value is in the current IOC results; unresolved when IOCs were not extracted."""
+    iocs = ctx.extra.get("iocs") if ctx is not None else None
+    if not isinstance(iocs, dict):
+        return Resolved("unresolved")
+    typ, value = ref.key
+    for e in iocs.get(typ) or []:
+        v = e.get("value") if isinstance(e, dict) else e
+        if str(v) == value:
+            return Resolved("loaded", e, [e])
+    return Resolved("not-loaded")
+
+
+def _resolve_chain(ref, ctx) -> Resolved:
+    """Loaded when every member event is loaded; not loaded otherwise (members listed)."""
+    members = [_member(r, ctx) for r in ref.key[1]]
+    found = [m.obj for m in members if m.state == "loaded"]
+    if members and len(found) == len(members):
+        return Resolved("loaded", {"rule": ref.key[0], "events": found}, found)
+    return Resolved("not-loaded", None, found)
+
+
+def _resolve_session(ref, ctx) -> Resolved:
+    """Loaded when the session's logon event is loaded."""
+    logon = ref.key[2]
+    if logon is None:
+        return Resolved("unresolved")
+    m = _member(logon, ctx)
+    return Resolved(m.state, m.obj, m.matches) if m.state in ("loaded", "not-loaded") else Resolved("unresolved")
+
+
+register_resolver("ioc", _resolve_ioc)
+register_resolver("chain", _resolve_chain)
+register_resolver("session", _resolve_session)
