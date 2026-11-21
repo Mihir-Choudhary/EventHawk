@@ -37,7 +37,7 @@ import os
 from dataclasses import dataclass, field
 
 from evtx_tool.core.host_identity import iso_z, name_key
-from evtx_tool.core.record_identity import _SYSTEM_CONTENT, record_identity
+from evtx_tool.core.record_identity import record_identity
 
 logger = logging.getLogger(__name__)
 
@@ -104,12 +104,15 @@ def _host(raw) -> str:
 
 
 def content_digest(ev: dict) -> str:
-    """SHA-1 of what a true copy shares with its original: the System content
-    fields collapse_copies compares and the event data, in a canonical form
-    that Normal mode and Juggernaut produce alike."""
-    sys_part = ["" if ev.get(f) is None else str(ev.get(f)).strip() for f in _SYSTEM_CONTENT]
+    """SHA-1 of the provider and the event data, which a true copy shares with
+    its original and which separate two records that share an identity.
+
+    Not the other System fields: the Juggernaut grid's event (get_event) fills
+    a missing task / opcode / version with 0 and keywords with "", while the
+    stored row keeps NULL, so hashing them would give one record two refs."""
+    prov = str(ev.get("provider") or "").strip().lower()
     ed = ev.get("event_data") or {}
-    blob = json.dumps([sys_part, ed], sort_keys=True, ensure_ascii=False, default=str)
+    blob = json.dumps([prov, ed], sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha1(blob.encode("utf-8", "surrogatepass")).hexdigest()
 
 
