@@ -1,0 +1,540 @@
+"""Process Dossier: the process tree and the full details of one process, in one window.
+
+One non-modal window per main window, one tab per opened process.  Left: the
+tree (ancestors to the root, then the process and all its descendants, in time
+order), fully keyboard driven, every node named for screen readers; a parent
+whose start is not loaded is shown as "parent not in loaded logs".  Right: the
+identity block (copyable plain text, an -EncodedCommand decoded beside the
+original) and one tab per activity section with its true count, 200 rows per
+page, newest first, "Show all in grid", "Open event" and "Around this event".
+A section whose inputs are not in the loaded logs shows its coverage line
+instead of a table.  Search finds processes by image, path, command line, hash,
+PID or GUID.  Nothing from the logs is ever rendered as markup.
+"""
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter,
+                               QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget)
+
+from evtx_tool.analysis import process_index as P
+from evtx_tool.analysis.coverage import State, need
+from evtx_tool.analysis.coverage_text import note
+from evtx_tool.gui.coverage_banner import CoverageBanner
+from evtx_tool.output.dossier_export import SECTION_TITLES, entry_text, export_dossier, identity_pairs
+
+PAGE = 200
+_WMI_NOTE = "Sysmon WMI events (19, 20, 21) do not name a process; see the Persistence view for WMI subscriptions."
+
+
+class _PageLoader(QThread):
+    done = Signal(object, object, object)       # (section, offset, entries)
+
+    def __init__(self, index, ref, section, offset, parent=None):
+        super().__init__(parent)
+        self._a = (index, ref, section, offset)
+
+    def run(self):
+        index, ref, section, offset = self._a
+        try:
+            rows = index.section_page(ref, section, offset, PAGE)
+        except Exception:                                          # noqa: BLE001
+            rows = []
+        self.done.emit(section, offset, rows)
+
+
+class DossierTab(QWidget):
+    def __init__(self, win, node, parent=None):
+        super().__init__(parent)
+        self.win, self.index, self.node = win, win.index, node
+        self._pages: dict = {}          # section -> (offset, entries)
+        self._extra: dict = {}          # powershell / session: summary line
+        self._loaders: dict = {}
+        lay = QHBoxLayout(self)
+        split = QSplitter(Qt.Orientation.Horizontal, self)
+        self.tree = QTreeWidget(split)
+        self.tree.setHeaderLabels(["Process tree"])
+        self.tree.setAccessibleName("Process tree")
+        self.tree.currentItemChanged.connect(self._on_tree_select)
+        right = QWidget(split)
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        brow = QHBoxLayout()
+        for text, slot, name in (("Open this process", self._open_selected, "Open the selected process"),
+                                 ("Add to Case", self._add_to_case, "Add this process to the case"),
+                                 ("Around its start", self._around_start, "Open an Around tab at the start")):
+            b = QPushButton(text, right)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            brow.addWidget(b)
+        brow.addStretch()
+        rl.addLayout(brow)
+        self.ident = QPlainTextEdit(right)
+        self.ident.setReadOnly(True)
+        self.ident.setAccessibleName("Process details")
+        rl.addWidget(self.ident, 2)
+        self.sections = QTabWidget(right)
+        self.sections.setAccessibleName("Activity sections")
+        self._sec_widgets: dict = {}
+        for s in P.SECTIONS + ("wmi", "powershell", "session"):
+            self._add_section(s)
+        self.sections.currentChanged.connect(lambda i: self._ensure(self._sec_at(i)))
+        rl.addWidget(self.sections, 3)
+        lay.addWidget(split)
+        self._build_tree()
+        self._render_identity()
+        self._ensure(self._sec_at(0))
+
+    # ── tree ─────────────────────────────────────────────────────────────────
+
+    def _label(self, n) -> str:
+        fmt = self.win.fmt_ts
+        if n.placeholder:
+            return f"parent not in loaded logs: {n.image or '?'} (PID {n.pid if n.pid is not None else '?'})"
+        badges = [b for s, b in (("network", "network"), ("injection", "injection"), ("files", "files"))
+                  if self.index.section_count(n.ref, s)]
+        inf = "  (inferred)" if n.inferred else ""
+        start = fmt(n.start) if n.start else "start not in loaded logs"
+        return (f"{os.path.basename((n.image or '?').replace(chr(92), '/'))}  PID {n.pid}  {start}{inf}"
+                + (f"  [{', '.join(badges)}]" if badges else ""))
+
+    def _item(self, parent, n) -> QTreeWidgetItem:
+        it = QTreeWidgetItem(parent, [self._label(n)])
+        it.setData(0, Qt.ItemDataRole.UserRole, n.ref)
+        kids = len(self.index.children(n.ref))
+        it.setData(0, Qt.ItemDataRole.AccessibleTextRole, f"{self._label(n)}, {kids} children")
+        return it
+
+    def _build_tree(self) -> None:
+        self.tree.clear()
+        chain = list(reversed(self.index.ancestors(self.node.ref)))
+        parent = self.tree
+        for a in chain:
+            parent = self._item(parent, a)
+            parent.setExpanded(True)
+        me = self._item(parent, self.node)
+        self._fill_children(me, self.node, set())
+        me.setExpanded(True)
+        self.tree.setCurrentItem(me)
+
+    def _fill_children(self, item, n, seen) -> None:
+        if n.ref in seen:
+            return
+        seen.add(n.ref)
+        for c in self.index.children(n.ref):
+            ci = self._item(item, c)
+            self._fill_children(ci, c, seen)
+
+    def tree_names(self) -> list:
+        out = []
+
+        def walk(it):
+            out.append(it.text(0))
+            for i in range(it.childCount()):
+                walk(it.child(i))
+        for i in range(self.tree.topLevelItemCount()):
+            walk(self.tree.topLevelItem(i))
+        return out
+
+    def tree_accessible_names_ok(self) -> bool:
+        ok = True
+
+        def walk(it):
+            nonlocal ok
+            if not it.data(0, Qt.ItemDataRole.AccessibleTextRole):
+                ok = False
+            for i in range(it.childCount()):
+                walk(it.child(i))
+        for i in range(self.tree.topLevelItemCount()):
+            walk(self.tree.topLevelItem(i))
+        return ok and bool(self.tree.accessibleName())
+
+    def selected_name(self) -> str:
+        it = self.tree.currentItem()
+        return it.text(0) if it else ""
+
+    def tree_has_focus_item(self) -> bool:
+        return self.tree.currentItem() is not None
+
+    def key(self, name: str) -> None:
+        k = {"Down": Qt.Key.Key_Down, "Up": Qt.Key.Key_Up, "Left": Qt.Key.Key_Left, "Right": Qt.Key.Key_Right}[name]
+        self.tree.setFocus()
+        for t in (QKeyEvent.Type.KeyPress, QKeyEvent.Type.KeyRelease):
+            QApplication.sendEvent(self.tree, QKeyEvent(t, k, Qt.KeyboardModifier.NoModifier))
+
+    def _on_tree_select(self, cur, _prev) -> None:
+        pass                      # details follow "Open this process" (or a double-click), not every arrow key
+
+    def _open_selected(self) -> None:
+        it = self.tree.currentItem()
+        if it is not None:
+            self.win.open_ref(it.data(0, Qt.ItemDataRole.UserRole))
+
+    # ── identity ─────────────────────────────────────────────────────────────
+
+    def _render_identity(self) -> None:
+        rows = identity_pairs(self.node, self.index, self.win.fmt_ts)
+        self.ident.setPlainText("\n".join(f"{k}: {v}" for k, v in rows))
+
+    def identity_text(self) -> str:
+        return self.ident.toPlainText()
+
+    # ── sections ─────────────────────────────────────────────────────────────
+
+    def _sec_at(self, i):
+        w = self.sections.widget(i)
+        return next((s for s, d in self._sec_widgets.items() if d["w"] is w), None)
+
+    def _add_section(self, s) -> None:
+        w = QWidget(self.sections)
+        lay = QVBoxLayout(w)
+        info = QLabel(w)
+        info.setTextFormat(Qt.TextFormat.PlainText)
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        tbl = QTableWidget(0, 4, w)
+        tbl.setHorizontalHeaderLabels(["Time", "Side", "Link", "What"])
+        tbl.setAccessibleName(f"{SECTION_TITLES.get(s, s)} events")
+        tbl.verticalHeader().setVisible(False)
+        tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        tbl.horizontalHeader().setStretchLastSection(True)
+        lay.addWidget(tbl)
+        row = QHBoxLayout()
+        btns = {}
+        for key, text in (("prev", "Previous page"), ("next", "Next page"), ("grid", "Show all in grid"),
+                          ("open", "Open event"), ("around", "Around this event")):
+            b = QPushButton(text, w)
+            b.setAccessibleName(f"{text} ({SECTION_TITLES.get(s, s)})")
+            row.addWidget(b)
+            btns[key] = b
+        row.addStretch()
+        lay.addLayout(row)
+        btns["prev"].clicked.connect(lambda: self._page(s, -1))
+        btns["next"].clicked.connect(lambda: self._page(s, +1))
+        btns["grid"].clicked.connect(lambda: self.show_section_in_grid(s))
+        btns["open"].clicked.connect(lambda: self._open_row(s))
+        btns["around"].clicked.connect(lambda: self._around_row(s))
+        self._sec_widgets[s] = {"w": w, "info": info, "table": tbl, "btns": btns}
+        n = self.index.section_count(self.node.ref, s) if s in P.SECTIONS else None
+        self.sections.addTab(w, f"{SECTION_TITLES.get(s, s)}" + (f" ({n:,})" if n is not None else ""))
+        self._set_info(s)
+
+    def _note_for(self, s) -> str:
+        if s == "wmi":
+            return _WMI_NOTE
+        cov = self.win.coverage
+        if cov is None:
+            return ""
+        n = need(cov, "process", s, hosts=[h for h in cov.hosts() if h.lower() == self.node.host] or None)
+        return note("process", s, n) if n.state is not State.FULL else ""
+
+    def section_notes(self) -> dict:
+        return {s: self._note_for(s) for s in P.SECTIONS}
+
+    def _set_info(self, s) -> None:
+        d = self._sec_widgets[s]
+        nt = self._note_for(s)
+        if s in ("powershell", "session"):
+            rows = self._pages.get(s, (0, []))[1]
+            d["table"].setVisible(bool(rows))
+            for k in ("prev", "next"):
+                d["btns"][k].setEnabled(False)
+            extra = self._extra.get(s, "")
+            d["info"].setText((extra or ("Loading…" if s not in self._pages else
+                                         "No events of this kind for this process in the loaded logs."))
+                              + (f"\n{nt}" if nt else ""))
+            return
+        total = self.index.section_count(self.node.ref, s) if s != "wmi" else 0
+        if s == "wmi" or (nt and not total):
+            d["info"].setText(nt)
+            d["table"].setVisible(False)
+            for b in d["btns"].values():
+                b.setEnabled(False)
+            return
+        off = self._pages.get(s, (0, []))[0]
+        pages = max(1, -(-total // PAGE))
+        shown = len(self._pages.get(s, (0, []))[1])
+        txt = (f"{total:,} event(s), newest first; page {off // PAGE + 1} of {pages}"
+               if total else "No events of this kind for this process in the loaded logs.")
+        d["info"].setText(txt + (f"\n{nt}" if nt else ""))
+        d["table"].setVisible(bool(total))
+        d["btns"]["prev"].setEnabled(off > 0)
+        d["btns"]["next"].setEnabled(off + shown < total)
+
+    def _ensure(self, s, offset=0, wait=False) -> None:
+        if s is None or s == "wmi":
+            return
+        if s in ("powershell", "session"):
+            if s not in self._pages:
+                self._load_extra(s)
+            return
+        if s in self._pages and self._pages[s][0] == offset:
+            return
+        if self.index._jm_dir is None:
+            self._on_page(s, offset, self.index.section_page(self.node.ref, s, offset, PAGE))
+            return
+        if s in self._loaders and self._loaders[s].isRunning():
+            if wait:
+                self._loaders[s].wait()
+                QApplication.processEvents()
+            return
+        ld = _PageLoader(self.index, self.node.ref, s, offset, self)
+        ld.done.connect(self._on_page)
+        self._loaders[s] = ld
+        ld.start()
+        if wait:
+            ld.wait()
+            QApplication.processEvents()
+
+    def _load_extra(self, s) -> None:
+        """PowerShell and logon-session sections come from the window's providers."""
+        from evtx_tool.core.evidence_ref import ref_for_event
+        fmt = self.win.fmt_ts
+        rows = []
+        if s == "powershell":
+            from evtx_tool.analysis.ps_adapter import ps_sections
+            try:
+                sec = ps_sections(self.index, self.win.ps_events(self.node)).get(self.node.ref)
+            except Exception:                                      # noqa: BLE001
+                sec = None
+            if sec is not None:
+                for e in sec.events:
+                    ed = e.get("event_data") or {}
+                    what = str(ed.get("ScriptBlockText") or ed.get("Payload") or "")[:300].replace("\n", " ")
+                    rows.append(P.Entry(e, P.iso_z(e.get("timestamp")), "as_actor", True))
+                    rows[-1].what = f"{e.get('event_id')}: {what}"
+                done = sum(1 for b in sec.blocks if b.complete)
+                self._extra[s] = (f"{len(sec.events):,} PowerShell event(s) by this process (matched by host, PID "
+                                  f"and lifetime: inferred); {len(sec.blocks)} script block(s), {done} complete")
+        else:
+            sess = None
+            try:
+                sess = self.win.session_for(self.node)
+            except Exception:                                      # noqa: BLE001
+                sess = None
+            if sess:
+                self._extra[s] = (f"Logon ID {sess.get('lid')} of {sess.get('user') or '?'}, logon type "
+                                  f"{sess.get('logon_type') or '?'} {sess.get('logon_type_label') or ''}, from "
+                                  f"{fmt(sess.get('start_ts'))}; duration {sess.get('duration')}")
+                if isinstance(sess.get("logon_ev"), dict):
+                    e = sess["logon_ev"]
+                    rows.append(P.Entry(e, P.iso_z(e.get("timestamp")), "as_actor", False))
+                    rows[-1].what = "logon (4624)"
+            else:
+                self._extra[s] = ("Unavailable: no logon session for this process's Logon ID in the loaded logs"
+                                  if self.node.logon_id else "Unavailable: the process event names no Logon ID")
+        self._on_page(s, 0, rows)
+
+    def _on_page(self, s, offset, rows) -> None:
+        self._pages[s] = (offset, rows)
+        t = self._sec_widgets[s]["table"]
+        fmt = self.win.fmt_ts
+        t.setRowCount(len(rows))
+        for r, e in enumerate(rows):
+            vals = [fmt(e.ts), "this process acts" if e.direction == "as_actor" else "done to this process",
+                    "inferred (PID)" if e.inferred else "GUID", getattr(e, "what", None) or entry_text(s, e)]
+            for c, v in enumerate(vals):
+                t.setItem(r, c, QTableWidgetItem(v))
+        self._set_info(s)
+
+    def _page(self, s, step) -> None:
+        off = self._pages.get(s, (0, []))[0] + step * PAGE
+        self._ensure(s, max(0, off))
+
+    def extra_info(self, s) -> str:
+        """The summary line of the PowerShell or logon-session section (loads it)."""
+        self._ensure(s)
+        return self._extra.get(s, "")
+
+    def page_info(self, s) -> tuple:
+        """(rows shown, page number, pages, total) for section *s*."""
+        self._ensure(s, self._pages.get(s, (0, []))[0], wait=True)
+        total = self.index.section_count(self.node.ref, s)
+        off, rows = self._pages.get(s, (0, []))
+        return len(rows), off // PAGE + 1, max(1, -(-total // PAGE)), total
+
+    def _row_entry(self, s):
+        t = self._sec_widgets[s]["table"]
+        rows = self._pages.get(s, (0, []))[1]
+        r = t.currentRow()
+        return rows[r] if 0 <= r < len(rows) else (rows[0] if rows else None)
+
+    def show_section_in_grid(self, s) -> None:
+        total = self.index.section_count(self.node.ref, s)
+        entries = self.index.section_page(self.node.ref, s, 0, total)
+        self.win.show_events([e.ev for e in entries], f"Process Dossier: {SECTION_TITLES.get(s, s)}")
+
+    def _open_row(self, s) -> None:
+        e = self._row_entry(s)
+        if e is not None:
+            self.win.show_events([e.ev], "Process Dossier event")
+
+    def _around_row(self, s) -> None:
+        e = self._row_entry(s)
+        if e is not None:
+            self.win.around(e.ev)
+
+    def _around_start(self) -> None:
+        if self.node.start_ev is not None:
+            self.win.around(self.node.start_ev)
+
+    def _add_to_case(self) -> None:
+        self.win.add_to_case(self.node.ref, {"image": self.node.image, "pid": self.node.pid,
+                                             "start": self.node.start, "host": self.node.host})
+
+    def refresh(self) -> None:
+        self._build_tree()
+        self._render_identity()
+        for s, (off, rows) in list(self._pages.items()):
+            if s in ("powershell", "session"):
+                self._pages.pop(s)
+                self._load_extra(s)
+            else:
+                self._on_page(s, off, rows)
+
+
+class ProcessDossierWindow(QWidget):
+    def __init__(self, index, coverage=None, parent=None, fmt_ts=None):
+        super().__init__(parent, Qt.WindowType.Window)
+        self.setWindowTitle("Process Dossier")
+        self.setAccessibleName("Process Dossier")
+        self.resize(1300, 820)
+        self.index, self.coverage = index, coverage
+        self.fmt_ts = fmt_ts or (lambda t: t or "")
+        self.show_events = lambda evs, label="": None
+        self.around = lambda ev: None
+        self.add_to_case = lambda ref, snap: None
+        self.ps_events = lambda node: []          # PowerShell events on the node's host and PID
+        self.session_for = lambda node: None      # the logon session of the node's Logon ID
+        self.out_of_date = False
+        lay = QVBoxLayout(self)
+        self._stale = QLabel("The loaded data changed after this view was built: reopen it to see the current data.",
+                             self)
+        self._stale.setVisible(False)
+        lay.addWidget(self._stale)
+        self.banner = CoverageBanner(self)
+        if coverage is not None:
+            self.banner.set_need("process", "overall", need(coverage, "process", "overall"))
+        lay.addWidget(self.banner)
+        srow = QHBoxLayout()
+        self._q = QLineEdit(self)
+        self._q.setPlaceholderText("Find a process: image name or path, command-line text, hash, PID or GUID")
+        self._q.setAccessibleName("Find a process")
+        self._q.returnPressed.connect(lambda: self.open_search(self._q.text()))
+        b = QPushButton("Find", self)
+        b.setAccessibleName("Find processes")
+        b.clicked.connect(lambda: self.open_search(self._q.text()))
+        srow.addWidget(self._q, 1)
+        srow.addWidget(b)
+        for fmt in ("html", "json"):
+            e = QPushButton(f"Export {fmt.upper()}…", self)
+            e.setAccessibleName(f"Export this dossier as {fmt.upper()}")
+            e.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
+            srow.addWidget(e)
+        lay.addLayout(srow)
+        self._results = QTreeWidget(self)
+        self._results.setHeaderLabels(["Program", "Command line", "Instances", "First seen", "Last seen", "Hosts"])
+        self._results.setAccessibleName("Search results")
+        self._results.setMaximumHeight(170)
+        self._results.itemActivated.connect(self._on_result)
+        self._results.setVisible(False)
+        lay.addWidget(self._results)
+        self.tabs = QTabWidget(self)
+        self.tabs.setTabsClosable(True)
+        self.tabs.tabCloseRequested.connect(lambda i: self.tabs.removeTab(i))
+        lay.addWidget(self.tabs, 1)
+
+    def current(self):
+        w = self.tabs.currentWidget()
+        return w if isinstance(w, DossierTab) else None
+
+    def open_ref(self, ref) -> None:
+        n = self.index.nodes.get(ref)
+        if n is None:
+            return
+        for i in range(self.tabs.count()):
+            t = self.tabs.widget(i)
+            if isinstance(t, DossierTab) and t.node.ref == ref:
+                self.tabs.setCurrentIndex(i)
+                return
+        tab = DossierTab(self, n, self.tabs)
+        name = os.path.basename((n.image or "?").replace("\\", "/"))
+        self.tabs.addTab(tab, f"{name} ({n.pid})")
+        self.tabs.setCurrentWidget(tab)
+
+    def open_search(self, text: str) -> None:
+        groups = P.search(self.index, text)
+        self._results.clear()
+        self._results.setVisible(True)
+        if not groups:
+            QTreeWidgetItem(self._results, ["No process in the loaded logs matches that.", "", "", "", "", ""])
+            return
+        for g in groups:
+            it = QTreeWidgetItem(self._results, [g.image, g.cmdline or "Unavailable (not recorded)",
+                                                 str(len(g.instances)), self.fmt_ts(g.first), self.fmt_ts(g.last),
+                                                 ", ".join(g.hosts)])
+            for n in g.instances:
+                c = QTreeWidgetItem(it, [f"PID {n.pid}", n.cmdline or "", "", self.fmt_ts(n.start), "", n.host])
+                c.setData(0, Qt.ItemDataRole.UserRole, n.ref)
+        if len(groups) == 1 and len(groups[0].instances) == 1:
+            self.open_ref(groups[0].instances[0].ref)
+
+    def open_logon(self, host: str, logon_id: str) -> list:
+        """List the processes of one logon session (host + Logon ID); returns them."""
+        from evtx_tool.core.host_identity import name_key
+        h, lid = name_key(host)[0], str(logon_id or "").strip().lower()
+        nodes = sorted((n for n in self.index.nodes.values() if not n.placeholder and n.host == h
+                        and str(n.logon_id or "").strip().lower() == lid), key=lambda n: n.start or "")
+        self._results.clear()
+        self._results.setVisible(True)
+        top = QTreeWidgetItem(self._results, [f"Processes of logon session {logon_id} on {host}", "",
+                                              str(len(nodes)), "", "", ""])
+        if not nodes:
+            QTreeWidgetItem(top, ["No process start in the loaded logs names this Logon ID.", "", "", "", "", ""])
+        for n in nodes:
+            c = QTreeWidgetItem(top, [n.image, n.cmdline or "", "", self.fmt_ts(n.start), "", n.host])
+            c.setData(0, Qt.ItemDataRole.UserRole, n.ref)
+        top.setExpanded(True)
+        return nodes
+
+    def _on_result(self, item, _col) -> None:
+        ref = item.data(0, Qt.ItemDataRole.UserRole)
+        if ref is not None:
+            self.open_ref(ref)
+
+    def refresh_times(self) -> None:
+        for i in range(self.tabs.count()):
+            t = self.tabs.widget(i)
+            if isinstance(t, DossierTab):
+                t.refresh()
+
+    def mark_out_of_date(self) -> None:
+        self.out_of_date = True
+        self._stale.setVisible(True)
+
+    def coverage_lines(self) -> list:
+        if self.coverage is None:
+            return []
+        return [note("process", "overall", need(self.coverage, "process", "overall"))]
+
+    def export_current(self, path: str, fmt: str = "html") -> str:
+        t = self.current()
+        if t is None:
+            raise ValueError("no process is open")
+        return export_dossier(t.node, self.index, self.coverage_lines(), path, fmt, self.fmt_ts)
+
+    def _on_export(self, fmt) -> None:
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        if self.current() is None:
+            return
+        p, _ = QFileDialog.getSaveFileName(self, "Export dossier", f"process-dossier.{fmt}", f"{fmt.upper()} (*.{fmt})")
+        if p:
+            try:
+                self.export_current(p, fmt)
+            except Exception as exc:                               # noqa: BLE001
+                QMessageBox.warning(self, "Process Dossier", f"The export failed: {exc}")

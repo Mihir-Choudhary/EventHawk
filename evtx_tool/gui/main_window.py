@@ -3056,6 +3056,9 @@ class _LogonSessionDialog(QDialog):
             if hasattr(_mw, "_add_session_to_case"):
                 act_case = menu.addAction("➕  Add this session to the case")
                 act_case.triggered.connect(lambda: _mw._add_session_to_case(sess))
+                act_pd = menu.addAction("🔍  Processes in this session (Process Dossier)")
+                act_pd.triggered.connect(lambda: _mw._open_process_dossier_for(
+                    logon=(sess.get("computer") or "", sess.get("lid") or "")))
 
             menu.addSeparator()
 
@@ -9002,6 +9005,10 @@ class MainWindow(QMainWindow):
             "or locked, with the events that prove each period"
         )
         a.triggered.connect(self._on_show_system_activity)
+
+        a = tm.addAction("Process Dossier…")
+        a.setToolTip("Find a process and see its tree, its full details and everything it did")
+        a.triggered.connect(self._on_show_process_dossier)
 
         a = tm.addAction("Persistence…")
         a.setToolTip("Everything installed or changed to run again after a reboot or logon: services, scheduled "
@@ -15101,6 +15108,9 @@ class MainWindow(QMainWindow):
         act_case = menu.addAction(_menu_icon("plus"), "Add to Case")
         act_case.setToolTip("Add this event to the case, with a note")
         act_case.triggered.connect(lambda checked=False, e=ev: self._add_event_to_case(e))
+        act_pd = menu.addAction(_menu_icon("search"), "Open Process Dossier")
+        act_pd.setToolTip("The process this event belongs to: its tree, details and everything it did")
+        act_pd.triggered.connect(lambda checked=False, e=ev: self._open_process_dossier_for(e))
         menu.addSeparator()
 
         self._add_around_menu(menu, ev, _jm_active if _jm_active is not None else proxy)
@@ -15541,6 +15551,145 @@ class MainWindow(QMainWindow):
             e["timestamp"] = ts.replace(" ", "T", 1) + "Z" if ts and "T" not in ts else ts
             out.append(e)
         return out
+
+    def _with_process_index(self, callback, reopen) -> None:
+        """Call *callback(index)* with the dataset's process index (built once per
+        dataset generation, in the background; Juggernaut asks first when large)."""
+        cache = getattr(self, "_process_index_cache", None)
+        gen = getattr(self, "_dataset_gen", 0)
+        if cache is not None and cache[0] == gen:
+            callback(cache[1])
+            return
+
+        def _done(idx, *_a):
+            if idx is None or getattr(self, "_dataset_gen", 0) != gen:
+                return
+            self._process_index_cache = (gen, idx)
+            self._set_status("")
+            callback(idx)
+
+        if self._hw_model is not None:
+            from .process_index_worker import ProcessIndexWorker
+            parquet_dir = getattr(self, "_hw_db_path", None)
+            if not parquet_dir:
+                QMessageBox.information(self, "Process Dossier", "No Juggernaut dataset loaded.")
+                return
+            if not self._jm_confirm_load(ProcessIndexWorker, "Process Dossier", parquet_dir, reopen):
+                return
+            w = ProcessIndexWorker(parquet_dir, parent=self)
+            w.finished.connect(_done)
+            w.fetch_error.connect(lambda k, m: self._warn_blocking("Process Dossier", m))
+        else:
+            events = list(self._events or [])
+
+            class _B(QThread):
+                finished_idx = Signal(object)
+
+                def run(self_b):
+                    from evtx_tool.analysis.process_index import build
+                    try:
+                        self_b.finished_idx.emit(build(events))
+                    except Exception:                              # noqa: BLE001
+                        logger.exception("process index build failed")
+                        self_b.finished_idx.emit(None)
+            w = _B(self)
+            w.finished_idx.connect(_done)
+        self._set_status("Process Dossier: building the process index…")
+        self._v2_workers = self._reap_finished_workers(getattr(self, "_v2_workers", []))
+        self._v2_workers.append(w)
+        w.start()
+
+    def _dossier_window(self, index, cov):
+        from .process_dossier import ProcessDossierWindow
+        win = getattr(self, "_dossier_win", None)
+        if win is not None and _qt_alive(win) and win.index is index and not win.out_of_date:
+            return win
+        if win is not None and _qt_alive(win):
+            win.close()
+        win = ProcessDossierWindow(index, cov, parent=self, fmt_ts=apply_tz)
+        win.show_events = lambda evs, label="": self.show_events_in_grid(evs, label or "Process Dossier")
+        win.around = lambda ev: self._open_around_tab(ev, timedelta(minutes=5), timedelta(minutes=5), "host")
+        win.add_to_case = lambda ref, snap: self.add_to_case(ref, snap)
+        win.ps_events = self._ps_events_for_node
+        win.session_for = self._session_for_node
+        self._dossier_win = win
+        self._v2_register(win)
+        return win
+
+    def _jm_rows_as_events(self, where: str, params=()) -> list:
+        from evtx_tool.analysis.process_index import _JM_COLS, _jm_query, _row_event
+        out = []
+        for r in _jm_query(self._hw_db_path, f"SELECT {_JM_COLS} FROM {{src}} WHERE {where}", list(params)):
+            e = _row_event(r)
+            ts = str(e.get("timestamp") or "")
+            e["timestamp"] = ts.replace(" ", "T", 1) + "Z" if ts and "T" not in ts else ts
+            out.append(e)
+        return out
+
+    def _ps_events_for_node(self, node) -> list:
+        """PowerShell events written by *node*'s PID on its host (ps_adapter checks the lifetime)."""
+        from evtx_tool.analysis.ps_adapter import is_ps
+        from evtx_tool.analysis.process_index import host_of
+        if node.pid is None:
+            return []
+        if self._hw_model is None:
+            return [e for e in (self._events or []) if is_ps(e) and e.get("process_id") == node.pid
+                    and host_of(e) == node.host]
+        try:
+            evs = self._jm_rows_as_events(
+                "process_id = ? AND ((lower(provider) = 'microsoft-windows-powershell' AND event_id IN (4103, 4104)) "
+                "OR (lower(provider) = 'powershell' AND event_id IN (400, 403, 600, 800)))", [int(node.pid)])
+        except Exception:                                          # noqa: BLE001
+            logger.exception("PowerShell lookup for the dossier failed")
+            return []
+        return [e for e in evs if host_of(e) == node.host]
+
+    def _session_for_node(self, node):
+        """The logon session of *node*'s Logon ID covering its start, or None."""
+        from evtx_tool.analysis.logon_sessions import build_sessions, session_for
+        lid = str(node.logon_id or "").strip().lower()
+        if not lid or not node.start:
+            return None
+        if self._hw_model is None:
+            evs = [e for e in (self._events or []) if e.get("event_id") in (4624, 4634, 4647)
+                   and str((e.get("event_data") or {}).get("TargetLogonId") or "").strip().lower() == lid]
+        else:
+            try:
+                evs = self._jm_rows_as_events(
+                    "event_id IN (4624, 4634, 4647) AND lower(provider) = 'microsoft-windows-security-auditing' "
+                    "AND lower(json_extract_string(event_data_json, '$.TargetLogonId')) = ?", [lid])
+            except Exception:                                      # noqa: BLE001
+                logger.exception("logon session lookup for the dossier failed")
+                return None
+        return session_for(build_sessions(evs), node.host, lid, node.start)
+
+    def _open_process_dossier_for(self, ev: dict = None, search: str | None = None, logon=None) -> None:
+        """Open the Process Dossier at the process an event belongs to (or a search)."""
+        reopen = lambda: self._open_process_dossier_for(ev, search, logon)  # noqa: E731
+
+        def _with_cov(cov):
+            def _with_idx(idx):
+                win = self._dossier_window(idx, cov)
+                win.show()
+                win.raise_()
+                if ev is not None:
+                    node = idx.node_for_event(ev)
+                    if node is not None:
+                        win.open_ref(node.ref)
+                    else:
+                        self._set_status("Process Dossier: no process in the loaded logs matches this event")
+                if search:
+                    win.open_search(search)
+                if logon:
+                    win.open_logon(*logon)
+            self._with_process_index(_with_idx, reopen)
+        self.current_coverage(_with_cov)
+
+    def _on_show_process_dossier(self) -> None:
+        if not self._events and self._hw_model is None:
+            QMessageBox.information(self, "Process Dossier", "No events loaded.")
+            return
+        self._open_process_dossier_for()
 
     def _on_show_persistence(self) -> None:
         from evtx_tool.gui.jm_event_fetch import PersistenceJMFetchWorker
@@ -17591,6 +17740,9 @@ class MainWindow(QMainWindow):
         act_copy_tv.setEnabled(bool(cur_val and ioc_type))
         act_case     = menu.addAction(_menu_icon("plus"), "Add to Case")
         act_case.setEnabled(bool(cur_val and ioc_type))
+        act_pd       = menu.addAction(_menu_icon("search"), "Open in Process Dossier")
+        act_pd.setVisible(ioc_type in ("processes", "commandlines", "sha256", "sha1", "md5"))
+        act_pd.setEnabled(bool(cur_val))
         menu.addSeparator()
         act_copy     = menu.addAction("Copy Selected")
         act_copy_all = menu.addAction("Copy All in This Tab")
@@ -17601,6 +17753,9 @@ class MainWindow(QMainWindow):
 
         elif action == act_case and cur_val:
             self._add_ioc_to_case(ioc_type, cur_val)
+
+        elif action == act_pd and cur_val:
+            self._open_process_dossier_for(search=cur_val)
 
         elif action == act_copy_tv and cur_val:
             from evtx_tool.output.ioc_formats import _BULK_TYPE_PREFIX

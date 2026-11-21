@@ -164,6 +164,16 @@ def main() -> int:
         T.pump(50)
         check(f"persistence window {theme}: every control named", not unnamed(pw), unnamed(pw))
         pw.close()
+        import test_process_index as _TPI
+        from evtx_tool.analysis import process_index as _PI
+        from evtx_tool.gui.process_dossier import ProcessDossierWindow
+        _idx = _PI.build([_TPI.s1(_TPI.T(0), 1, 100, "C:\\x\\a.exe"), _TPI.act(3, _TPI.T(1), 1, 100)])
+        dw = ProcessDossierWindow(_idx, None, parent=w)
+        dw.open_ref(next(iter(_idx.nodes)))
+        dw.show()
+        T.pump(50)
+        check(f"process dossier {theme}: every control named", not unnamed(dw), unnamed(dw))
+        dw.close()
     apply_theme(app, "light")
     w.close()
 

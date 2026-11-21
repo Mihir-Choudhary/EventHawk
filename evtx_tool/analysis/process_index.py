@@ -840,3 +840,26 @@ def aggregate(index: ProcessIndex, image: str) -> Aggregate:
                      _uniq(index.nodes[n.parent_ref].image if n.parent_ref in index.nodes else "" for n in nodes),
                      _uniq(n.user for n in nodes), _uniq(n.host for n in nodes),
                      min(starts) if starts else "", max(starts) if starts else "", totals)
+
+
+def _render_process(note, resolved, ctx):
+    """Case pack: a compact copy of a referenced process."""
+    from evtx_tool.output.dossier_export import identity_pairs
+    idx = ctx.extra.get("process_index") if ctx is not None else None
+    n = getattr(resolved, "obj", None) if resolved is not None and resolved.state == "loaded" else None
+    if n is None or idx is None:
+        return [("State", "the process index was not built for this pack; snapshot shown above")]
+    rows = [(k, v) for k, v in identity_pairs(n, idx) if k in ("Image", "Host", "PID", "Identity", "Command line",
+                                                             "User", "Start", "End", "Lifetime", "Parent image")]
+    rows.append(("Activity", ", ".join(f"{s} {idx.section_count(n.ref, s):,}" for s in SECTIONS
+                                       if idx.section_count(n.ref, s)) or "none in the loaded logs"))
+    return rows
+
+
+def _register_renderers():
+    from evtx_tool.output.case_sections import register
+    register("process", _render_process)
+    register("process-inferred", _render_process)
+
+
+_register_renderers()

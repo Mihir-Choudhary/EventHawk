@@ -1,0 +1,136 @@
+"""Process Dossier export (HTML offline, JSON) and the shared identity / row text.
+
+The identity block and the one-line summary of an activity event are used by
+the window and the exports alike.  Everything is plain text; the HTML escapes
+it (command lines and paths are attacker-controlled).
+"""
+from __future__ import annotations
+
+import json
+import os
+
+SECTION_TITLES = {"files": "Files created or changed", "registry": "Registry", "network": "Network connections",
+                  "dns": "DNS queries", "images": "DLL and image loads",
+                  "injection": "Injection, remote threads, process access", "pipes": "Named pipes",
+                  "wmi": "WMI activity", "powershell": "PowerShell activity", "session": "Same logon session"}
+CMDLINE_MISSING = ("Unavailable: not recorded. Security 4688 records the command line only when the separate "
+                   "audit setting 'Include command line in process creation events' is on.")
+
+
+def _get(ed, name):
+    from evtx_tool.analysis.process_index import _get as g
+    return g(ed, name)
+
+
+def identity_pairs(node, index, fmt_ts=lambda t: t or "") -> list:
+    """(label, value) lines describing a process; missing values read Unavailable."""
+    from evtx_tool.analysis.process_index import duration_text
+    ed = (node.start_ev or {}).get("event_data") or {}
+
+    def f(name):
+        v = _get(ed, name)
+        return str(v) if v not in (None, "") else "Unavailable (not in this event)"
+    rows = []
+    if node.placeholder:
+        rows.append(("Note", "This process's start is not in the loaded logs; shown from what its child records."))
+    elif node.orphan:
+        rows.append(("Note", "Activity of this process is loaded, but its start event is not."))
+    rows += [("Image", node.image or "Unavailable"), ("Host", node.host), ("PID", str(node.pid) if node.pid is not
+                                                                           None else "Unavailable")]
+    if node.source == "sysmon":
+        rows.append(("Identity", f"exact (Sysmon ProcessGuid {node.guid})"))
+    else:
+        rows.append(("Identity", "inferred (Security 4688: host, PID and start time; parent links are inferred)"))
+    cmd = node.cmdline
+    rows.append(("Command line", cmd if cmd else (CMDLINE_MISSING if node.source == "security" else
+                                                  "Unavailable (not in this event)")))
+    if cmd:
+        from evtx_tool.analysis.ps_extractor.event_parsers import decode_encoded_command
+        dec = decode_encoded_command(cmd)
+        if dec:
+            rows.append(("Decoded -EncodedCommand", dec))
+    if node.source == "sysmon" and node.start_ev is not None:
+        for label, name in (("Original file name", "OriginalFileName"), ("Current directory", "CurrentDirectory"),
+                            ("Integrity level", "IntegrityLevel"), ("Hashes", "Hashes"), ("Company", "Company"),
+                            ("Product", "Product"), ("Description", "Description"),
+                            ("Parent command line", "ParentCommandLine")):
+            rows.append((label, f(name)))
+    rows += [("User", node.user or "Unavailable"), ("Logon ID", node.logon_id or "Unavailable"),
+             ("Parent image", node.parent_image or (index.nodes[node.parent_ref].image
+                                                    if node.parent_ref in index.nodes else "Unavailable")),
+             ("Start", fmt_ts(node.start) if node.start else "Unavailable (not in the loaded logs)"),
+             ("End", fmt_ts(node.end) if node.end else f"Unavailable (no end event; lifetime bound: {node.end_bound})"),
+             ("Lifetime", duration_text(node))]
+    if node.corroboration:
+        rows.append(("Also logged as", f"Security 4688 ({len(node.corroboration)}; inferred match, same PID and image "
+                                       f"within 2 s)"))
+    if node.corroboration_ambiguous:
+        rows.append(("Ambiguous match", f"{len(node.corroboration_ambiguous)} Security 4688 candidates; none chosen"))
+    if node.ambiguous_parent:
+        rows.append(("Parent", f"ambiguous: {len(node.ambiguous_parent)} processes had that PID at the time"))
+    return rows
+
+
+def entry_text(section: str, e) -> str:
+    """One line describing an activity event."""
+    ed = e.ev.get("event_data") or {}
+    g = lambda n: str(_get(ed, n) or "")  # noqa: E731
+    eid = e.ev.get("event_id")
+    if section == "network":
+        return f"{g('Protocol')} {g('SourceIp')}:{g('SourcePort')} -> {g('DestinationIp')}:{g('DestinationPort')} " \
+               f"{g('DestinationHostname')} (initiated: {g('Initiated') or '?'})"
+    if section == "dns":
+        return f"{g('QueryName')} -> {g('QueryResults')} (status {g('QueryStatus')})"
+    if section == "files":
+        return f"{eid}: {g('TargetFilename') or g('Device')}"
+    if section == "registry":
+        return f"{g('EventType')} {g('TargetObject')} {g('Details')}".strip()
+    if section == "images":
+        return f"{g('ImageLoaded')} signed={g('Signed')} {g('Signature')}"
+    if section == "injection":
+        other = g("TargetImage") if e.direction == "as_actor" else g("SourceImage")
+        what = {8: "remote thread", 10: "process access", 25: "process tampering"}.get(eid, str(eid))
+        arrow = "->" if e.direction == "as_actor" else "<-"
+        return f"{what} {arrow} {other} {g('GrantedAccess') or g('Type')}".strip()
+    if section == "pipes":
+        return f"{g('EventType')} {g('PipeName')}"
+    return str(eid)
+
+
+def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fmt_ts=lambda t: t or "",
+                   page: int = 200) -> str:
+    from evtx_tool.analysis.process_index import SECTIONS
+    from evtx_tool.output.exporters import _esc, _refuse_evtx_destination
+    _refuse_evtx_destination(path)
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    ident = identity_pairs(node, index, fmt_ts)
+    secs = []
+    for s in SECTIONS:
+        n = index.section_count(node.ref, s)
+        rows = [(fmt_ts(e.ts), e.direction, "inferred" if e.inferred else "", entry_text(s, e))
+                for e in index.section_page(node.ref, s, 0, page)]
+        secs.append((s, n, rows))
+    lines = list(coverage_lines or [])
+    if fmt == "json":
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"coverage": lines, "identity": dict(ident),
+                       "sections": {s: {"count": n, "first_rows": rows} for s, n, rows in secs}},
+                      fh, ensure_ascii=False, indent=1)
+        return path
+    out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>EventHawk — Process Dossier</title>"
+           "<style>body{font-family:Segoe UI,Arial,sans-serif;background:#fff;color:#1e1a14;margin:16px}"
+           "table{border-collapse:collapse}td,th{border:1px solid #c4bba8;padding:3px 6px;font-size:12px;"
+           "vertical-align:top}th{background:#ede8df;text-align:left}</style></head><body>",
+           f"<h1>Process Dossier: {_esc(node.image or '?')}</h1>", "<p><em>Review priorities, not proof.</em></p>"]
+    out += [f"<p>Data coverage: {_esc(ln)}</p>" for ln in lines] or ["<p>Data coverage: not worked out.</p>"]
+    out.append("<table>" + "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in ident) + "</table>")
+    for s, n, rows in secs:
+        out.append(f"<h2>{_esc(SECTION_TITLES.get(s, s))} ({n:,})</h2>")
+        if rows:
+            more = f"<p>First {len(rows):,} of {n:,}, newest first.</p>" if n > len(rows) else ""
+            out.append(more + "<table><tr><th>Time</th><th>Side</th><th>Link</th><th>What</th></tr>" + "".join(
+                "<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>" for r in rows) + "</table>")
+    out.append("</body></html>")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out))
+    return path

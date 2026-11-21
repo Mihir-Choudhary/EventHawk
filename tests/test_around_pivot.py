@@ -118,7 +118,8 @@ def write_jm(evs, tmp):
                      "level_name": "Information",
                      "timestamp_utc": t.replace("T", " ").replace("Z", "")[:26] if t else None,
                      "channel": e["channel"], "provider": e["provider"], "computer": e["computer"],
-                     "source_file": e["source_file"], "event_data_json": json.dumps(e["event_data"])})
+                     "source_file": e["source_file"], "event_data_json": json.dumps(e["event_data"]),
+                     "process_id": e.get("process_id")})
     shard = os.path.join(tmp, "s0.parquet")
     pq.write_table(pa.Table.from_pylist(rows, schema=_make_schema()), shard)
     with open(os.path.join(tmp, _MANIFEST_FILENAME), "w", encoding="utf-8") as fh:
