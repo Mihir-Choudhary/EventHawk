@@ -19,6 +19,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Bookmarks are case notes and an untitled case autosaves: never into the real profile.
+os.environ.setdefault("EVENTHAWK_CASE_DIR", os.path.join(tempfile.gettempdir(), "eventhawk-test-cases"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Tab labels carry "⏱"; a cp1252 pipe must not turn a pass into a crash.
 sys.stdout.reconfigure(errors="backslashreplace")

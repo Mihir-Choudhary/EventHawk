@@ -1,0 +1,424 @@
+"""The Case dock: the analyst's notes on evidence, kept in a case file.
+
+A dock in the main window (it can float beside the other tool windows).
+Notes are grouped by what they point at; each shows its evidence snapshot,
+whether that evidence is loaded, its tags and the analyst's text, all as plain
+text.  The case autosaves 2 s after the last change: an untitled case to the
+per-user case folder until "Save as" moves it.  Saves never overlap and an
+older one never replaces a newer one; a failed save is shown, the edits stay in
+memory and the previous file stays whole.  New and Open save first, and ask
+when that save fails.  Bookmarks are notes with the tag "bookmark".
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+                               QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
+
+from evtx_tool.case import store as S
+from evtx_tool.case.model import Case, now_utc
+
+AUTOSAVE_MS = 2000
+_KIND_LABEL = {"event": "Events", "event-file": "Events", "process": "Processes", "process-inferred": "Processes",
+               "ioc": "IOCs", "chain": "Chains", "session": "Logon sessions", "persistence": "Persistence items",
+               "netrow": "Network rows"}
+_STATE_LABEL = {"loaded": "loaded", "not-loaded": "not loaded", "ambiguous": "ambiguous",
+                "unresolved": "unresolved", None: "—"}
+
+
+def cases_dir() -> str:
+    d = os.environ.get("EVENTHAWK_CASE_DIR")
+    if d:
+        return d
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "EventHawk", "cases")
+
+
+def _snapshot_text(kind: str, snap: dict) -> str:
+    if not snap:
+        return "(no snapshot)"
+    if kind in ("event", "event-file"):
+        return f"{snap.get('time', '')}  {snap.get('host', '')}  Event {snap.get('event_id', '')}  " \
+               f"{snap.get('description') or snap.get('provider') or ''}  [{snap.get('file', '')}]"
+    return "  ".join(f"{k}: {v}" for k, v in snap.items())
+
+
+class CaseDock(QDockWidget):
+    changed = Signal()
+    save_failed = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__("Case", parent)
+        self.setObjectName("caseDock")
+        self.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable
+                         | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+                         | QDockWidget.DockWidgetFeature.DockWidgetClosable)
+        self.case = Case.new()
+        self.path: str | None = None
+        self.dirty = False
+        self.revision = 0
+        self.save_count = 0
+        self.states_ready = False
+        self._states: dict = {}
+        self._error = ""
+        self._loading = False
+        # Hooks the window (and tests) may replace.
+        self.ask_analyst = self._ask_analyst
+        self.show_message = lambda title, text: QMessageBox.warning(self, title, text)
+        self.ask_discard = self._ask_discard
+        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(AUTOSAVE_MS)
+        self._timer.timeout.connect(self._autosave)
+        self._build()
+        self._render()
+
+    # ── UI ───────────────────────────────────────────────────────────────────
+
+    def _build(self) -> None:
+        w = QWidget(self)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(6, 6, 6, 6)
+        self._lbl_case = QLabel(w)
+        self._lbl_case.setTextFormat(Qt.TextFormat.PlainText)
+        self._lbl_status = QLabel(w)
+        self._lbl_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._lbl_status.setAccessibleName("Case save status")
+        lay.addWidget(self._lbl_case)
+        lay.addWidget(self._lbl_status)
+        arow = QHBoxLayout()
+        arow.addWidget(QLabel("Analyst:", w))
+        self._ed_analyst = QLineEdit(w)
+        self._ed_analyst.setPlaceholderText("Your name, shown in the case pack (set once per case)")
+        self._ed_analyst.setAccessibleName("Analyst name")
+        self._ed_analyst.editingFinished.connect(self._on_analyst_edited)
+        arow.addWidget(self._ed_analyst, 1)
+        lay.addLayout(arow)
+        row = QHBoxLayout()
+        for text, slot, name in (("New", self.new_case, "New case"), ("Open…", self._on_open, "Open case"),
+                                 ("Save as…", self._on_save_as, "Save case as")):
+            b = QPushButton(text, w)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        self.btn_export = QPushButton("Export pack…", w)
+        self.btn_export.setAccessibleName("Export the case pack")
+        row.addWidget(self.btn_export)
+        row.addStretch()
+        lay.addLayout(row)
+        split = QSplitter(Qt.Orientation.Vertical, w)
+        self._tree = QTreeWidget(split)
+        self._tree.setHeaderLabels(["Evidence", "State", "Tags", "Note"])
+        self._tree.setAccessibleName("Case notes")
+        self._tree.currentItemChanged.connect(self._on_select)
+        ed = QWidget(split)
+        el = QVBoxLayout(ed)
+        el.setContentsMargins(0, 0, 0, 0)
+        lbl = QLabel("Analyst's note (selected item):", ed)
+        el.addWidget(lbl)
+        self._ed_note = QPlainTextEdit(ed)
+        self._ed_note.setAccessibleName("Note text")
+        self._ed_note.textChanged.connect(self._on_note_edited)
+        el.addWidget(self._ed_note)
+        self._ed_tags = QLineEdit(ed)
+        self._ed_tags.setPlaceholderText("Tags, comma separated: suspicious, benign, confirmed, follow-up")
+        self._ed_tags.setAccessibleName("Note tags")
+        self._ed_tags.editingFinished.connect(self._on_tags_edited)
+        el.addWidget(self._ed_tags)
+        el.addWidget(QLabel("Summary (analyst's words):", ed))
+        self._ed_summary = QPlainTextEdit(ed)
+        self._ed_summary.setAccessibleName("Case summary")
+        self._ed_summary.textChanged.connect(lambda: self._on_case_text("summary", self._ed_summary))
+        el.addWidget(self._ed_summary)
+        el.addWidget(QLabel("Conclusions (analyst's words):", ed))
+        self._ed_concl = QPlainTextEdit(ed)
+        self._ed_concl.setAccessibleName("Case conclusions")
+        self._ed_concl.textChanged.connect(lambda: self._on_case_text("conclusions", self._ed_concl))
+        el.addWidget(self._ed_concl)
+        self.btn_remove = QPushButton("Remove note", ed)
+        self.btn_remove.setAccessibleName("Remove the selected note")
+        self.btn_remove.clicked.connect(self._on_remove)
+        el.addWidget(self.btn_remove)
+        lay.addWidget(split, 1)
+        self.setWidget(w)
+
+    def _render(self) -> None:
+        self._loading = True
+        try:
+            who = f"  —  analyst: {self.case.analyst}" if self.case.analyst else ""
+            self._lbl_case.setText(f"{self.case.name}{who}")
+            self._lbl_status.setText(self.status_text())
+            cur = self._current_id()
+            self._tree.clear()
+            groups: dict = {}
+            for n in self.case.notes:
+                label = _KIND_LABEL.get(n.ref.kind, n.ref.kind)
+                g = groups.get(label)
+                if g is None:
+                    g = groups[label] = QTreeWidgetItem(self._tree, [label, "", "", ""])
+                    g.setExpanded(True)
+                inf = " (inferred)" if n.ref.kind == "process-inferred" else ""
+                it = QTreeWidgetItem(g, [_snapshot_text(n.ref.kind, n.snapshot) + inf,
+                                         _STATE_LABEL.get(self._states.get(n.id)), ", ".join(n.tags),
+                                         n.text.replace("\n", " ")])
+                it.setData(0, Qt.ItemDataRole.UserRole, n.id)
+                it.setToolTip(3, "")
+                if n.id == cur:
+                    self._tree.setCurrentItem(it)
+            if self._ed_analyst.text() != self.case.analyst:
+                self._ed_analyst.setText(self.case.analyst)
+            if self._ed_summary.toPlainText() != self.case.summary:
+                self._ed_summary.setPlainText(self.case.summary)
+            if self._ed_concl.toPlainText() != self.case.conclusions:
+                self._ed_concl.setPlainText(self.case.conclusions)
+        finally:
+            self._loading = False
+
+    def status_text(self) -> str:
+        where = self.path or "not saved yet"
+        if self._error:
+            return f"Save failed: {self._error} (your edits are kept)"
+        if self.dirty:
+            return f"Unsaved changes — {where}"
+        return f"Saved — {where}"
+
+    def _current_id(self):
+        it = self._tree.currentItem() if hasattr(self, "_tree") else None
+        return it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
+
+    def item_text(self, note_id: str) -> str:
+        it = self._find_item(note_id)
+        return " | ".join(it.text(c) for c in range(4)) if it is not None else ""
+
+    def _find_item(self, note_id):
+        for i in range(self._tree.topLevelItemCount()):
+            g = self._tree.topLevelItem(i)
+            for j in range(g.childCount()):
+                if g.child(j).data(0, Qt.ItemDataRole.UserRole) == note_id:
+                    return g.child(j)
+        return None
+
+    # ── notes ────────────────────────────────────────────────────────────────
+
+    def _note(self, note_id):
+        return next((n for n in self.case.notes if n.id == note_id), None)
+
+    def add(self, ref, snapshot=None, text: str = "", tags=None):
+        if not self.case.notes and not self.case.analyst:
+            name = self.ask_analyst()
+            if name:
+                self.case.analyst = str(name)
+        n = self.case.note_for(ref)
+        if n is None:
+            n = self.case.add_note(ref, snapshot or {}, text, list(tags or []))
+        else:
+            for t in tags or []:
+                if t not in n.tags:
+                    n.tags.append(t)
+        self._mark_dirty()
+        self._render()
+        it = self._find_item(n.id)
+        if it is not None:
+            self._tree.setCurrentItem(it)
+        return n
+
+    def note_text_for(self, ref) -> str:
+        n = self.case.note_for(ref)
+        return n.text if n is not None else ""
+
+    def set_note_text(self, note_id: str, text: str) -> None:
+        n = self._note(note_id)
+        if n is None or n.text == text:
+            return
+        n.text, n.edited = text, now_utc()
+        self._mark_dirty()
+        self._render()
+
+    def set_note_tags(self, note_id: str, tags) -> None:
+        n = self._note(note_id)
+        if n is not None:
+            n.tags, n.edited = [t for t in tags if t], now_utc()
+            self._mark_dirty()
+            self._render()
+
+    def remove_note(self, note_id: str) -> None:
+        self.case.notes = [n for n in self.case.notes if n.id != note_id]
+        self._mark_dirty()
+        self._render()
+
+    def remove_bookmark_note(self, ref) -> None:
+        """A bookmark removed: drop its note unless the analyst wrote something or tagged it."""
+        n = self.case.note_for(ref)
+        if n is None:
+            return
+        if n.text.strip() or [t for t in n.tags if t != "bookmark"]:
+            n.tags = [t for t in n.tags if t != "bookmark"]
+            self._mark_dirty()
+            self._render()
+        else:
+            self.remove_note(n.id)
+
+    def states(self) -> dict:
+        return dict(self._states)
+
+    def set_states(self, states: dict) -> None:
+        self._states = dict(states)
+        self.states_ready = True
+        self._render()
+
+    def _on_select(self, cur, _prev) -> None:
+        nid = cur.data(0, Qt.ItemDataRole.UserRole) if cur is not None else None
+        n = self._note(nid)
+        self._loading = True
+        try:
+            self._ed_note.setPlainText(n.text if n else "")
+            self._ed_tags.setText(", ".join(n.tags) if n else "")
+        finally:
+            self._loading = False
+
+    def _on_note_edited(self) -> None:
+        if self._loading:
+            return
+        nid = self._current_id()
+        n = self._note(nid)
+        if n is not None and n.text != self._ed_note.toPlainText():
+            n.text, n.edited = self._ed_note.toPlainText(), now_utc()
+            it = self._find_item(nid)
+            if it is not None:
+                it.setText(3, n.text.replace("\n", " "))
+            self._mark_dirty()
+
+    def _on_tags_edited(self) -> None:
+        nid = self._current_id()
+        if nid is not None:
+            self.set_note_tags(nid, [t.strip() for t in self._ed_tags.text().split(",")])
+
+    def _on_case_text(self, attr: str, widget) -> None:
+        if self._loading:
+            return
+        if getattr(self.case, attr) != widget.toPlainText():
+            setattr(self.case, attr, widget.toPlainText())
+            self._mark_dirty()
+
+    def _on_remove(self) -> None:
+        nid = self._current_id()
+        if nid is not None:
+            self.remove_note(nid)
+
+    # ── saving ───────────────────────────────────────────────────────────────
+
+    def _mark_dirty(self) -> None:
+        self.dirty = True
+        self.case.updated = now_utc()
+        self.revision += 1
+        self._lbl_status.setText(self.status_text())
+        self._timer.start()
+        self.changed.emit()
+
+    def _untitled_path(self) -> str:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        return os.path.join(cases_dir(), f"untitled-{stamp}-{id(self.case) & 0xffff:04x}.ehcase")
+
+    def _autosave(self) -> bool:
+        if not self.dirty:
+            return True
+        if self.path is None:
+            self.path = self._untitled_path()
+        return self._saver.save_now(self.case, self.path, self.revision)
+
+    def _on_saved(self, revision: int) -> None:
+        self.save_count += 1
+        self._error = ""
+        if revision >= self.revision:
+            self.dirty = False
+        self._lbl_status.setText(self.status_text())
+
+    def _on_failed(self, message: str) -> None:
+        self._error = message
+        self._lbl_status.setText(self.status_text())
+        self.save_failed.emit(message)
+
+    def flush(self) -> bool:
+        """Save now if there are unsaved changes (closing, New, Open)."""
+        self._timer.stop()
+        return self._autosave()
+
+    def save_as(self, path: str) -> bool:
+        old, self.path = self.path, path
+        self.dirty = True
+        self.revision += 1
+        ok = self._autosave()
+        if not ok:
+            self.path = old
+        return ok
+
+    def _ask_discard(self) -> bool:
+        ans = QMessageBox.question(self, "Case", "The current case could not be saved. Discard its unsaved "
+                                   "changes and continue?", QMessageBox.StandardButton.Yes
+                                   | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        return ans == QMessageBox.StandardButton.Yes
+
+    def _leave_current(self) -> bool:
+        if not self.dirty:
+            return True
+        if self.flush():
+            return True
+        return bool(self.ask_discard())
+
+    def new_case(self) -> None:
+        if not self._leave_current():
+            return
+        self.case, self.path, self.dirty, self._states, self._error = Case.new(), None, False, {}, ""
+        self.revision = 0
+        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed)
+        self._render()
+        self.changed.emit()
+
+    def open_case(self, path: str) -> bool:
+        try:
+            case = S.load(path)
+        except S.CaseFileError as exc:
+            self.show_message("Case", str(exc))
+            return False
+        if not self._leave_current():
+            return False
+        self.case, self.path, self.dirty, self._states, self._error = case, path, False, {}, ""
+        self.revision = 0
+        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed)
+        self.states_ready = False
+        self._render()
+        self.changed.emit()
+        return True
+
+    def _on_open(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, "Open case", cases_dir(), "EventHawk case (*.ehcase);;All files (*)")
+        if p:
+            self.open_case(p)
+
+    def _on_save_as(self) -> None:
+        p, _ = QFileDialog.getSaveFileName(self, "Save case as", self.path or cases_dir(),
+                                           "EventHawk case (*.ehcase)")
+        if p:
+            if not self.save_as(p):
+                self.show_message("Case", self._error or "The case could not be saved.")
+
+    def _ask_analyst(self):
+        """Not a modal prompt (it blocked the first bookmark): point at the
+        Analyst field instead; the name is whatever the analyst types there."""
+        self._ed_analyst.setFocus()
+        self._lbl_status.setText("Add your name in the Analyst field; it is shown in the case pack.")
+        return ""
+
+    def _on_analyst_edited(self) -> None:
+        if self._loading:
+            return
+        name = self._ed_analyst.text().strip()
+        if name != self.case.analyst:
+            self.case.analyst = name
+            self._mark_dirty()
+            self._lbl_case.setText(self.case.name + (f"  —  analyst: {name}" if name else ""))

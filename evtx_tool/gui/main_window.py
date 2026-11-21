@@ -3527,6 +3527,10 @@ class _LogonSessionDialog(QDialog):
                 f"({sess['user'] or '?'} \u2022 LogonId {sess['lid']})"
             )
             act_filter.triggered.connect(self._on_filter_clicked)
+            _mw = self.parent()
+            if hasattr(_mw, "_add_session_to_case"):
+                act_case = menu.addAction("➕  Add this session to the case")
+                act_case.triggered.connect(lambda: _mw._add_session_to_case(sess))
 
             menu.addSeparator()
 
@@ -9394,6 +9398,7 @@ class MainWindow(QMainWindow):
             for p in initial_paths:
                 self._add_path(p)
 
+        self._build_case_dock()
         self._restore_layout()
         self._set_status("Ready")
 
@@ -9424,6 +9429,17 @@ class MainWindow(QMainWindow):
         self._act_export.setShortcut(QKeySequence("Ctrl+S"))
         self._act_export.setEnabled(False)
         self._act_export.triggered.connect(self._on_export_clicked)
+
+        fm.addSeparator()
+        a = fm.addAction("New Case")
+        a.setToolTip("Start a new case: notes on events, IOCs, chains, sessions and processes")
+        a.triggered.connect(lambda: (self._show_case_dock(), self._case_dock.new_case()))
+        a = fm.addAction("Open Case…")
+        a.triggered.connect(lambda: (self._show_case_dock(), self._case_dock._on_open()))
+        a = fm.addAction("Save Case As…")
+        a.triggered.connect(lambda: (self._show_case_dock(), self._case_dock._on_save_as()))
+        a = fm.addAction("Show Case Panel")
+        a.triggered.connect(self._show_case_dock)
 
         fm.addSeparator()
         a = fm.addAction("Exit")
@@ -12423,6 +12439,7 @@ class MainWindow(QMainWindow):
         from evtx_tool.gui.heavyweight_model import ArrowTableModel
 
         self._hw_db_path = parquet_dir   # stored for cleanup (dir deletion)
+        QTimer.singleShot(0, self._case_reattach)      # notes find their events again
         self._hw_con     = None          # no persistent DuckDB connection needed
         self._reset_host_identity()
 
@@ -14468,6 +14485,7 @@ class MainWindow(QMainWindow):
             )
 
         self._events         = events
+        QTimer.singleShot(0, self._case_reattach)      # notes find their events again
         self._reset_host_identity()
         self._close_logon_sessions_dlg()   # close + invalidate session browser cache
         self._close_ra_dlg(clear_filter=True)  # M1: close + clear RA filter + kill worker
@@ -15542,7 +15560,10 @@ class MainWindow(QMainWindow):
             act_bm = menu.addAction(_menu_icon("star-filled" if is_bm else "star"),
                                     "Remove Bookmark" if is_bm else "Bookmark Event")
             act_bm.triggered.connect(lambda checked=False, e=ev: self._bookmark_event(e))
-            menu.addSeparator()
+        act_case = menu.addAction(_menu_icon("plus"), "Add to Case")
+        act_case.setToolTip("Add this event to the case, with a note")
+        act_case.triggered.connect(lambda checked=False, e=ev: self._add_event_to_case(e))
+        menu.addSeparator()
 
         self._add_around_menu(menu, ev, _jm_active if _jm_active is not None else proxy)
         menu.addSeparator()
@@ -16171,6 +16192,101 @@ class MainWindow(QMainWindow):
             self._coverage_workers.append(w)
             w.start()
         waiting[1].append(callback)
+
+    # ── 2.0 Case Dossier ──────────────────────────────────────────────────────
+
+    def _build_case_dock(self) -> None:
+        from .case_dock import CaseDock
+        self._case_dock = CaseDock(self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._case_dock)
+        self._case_dock.hide()
+        self._case_dock.changed.connect(self._refresh_bookmarks_tab)
+        self._case_dock.save_failed.connect(lambda msg: self._set_status(f"Case not saved: {msg}"))
+        self._bookmark_refs: dict = {}
+
+    def _show_case_dock(self) -> None:
+        self._case_dock.show()
+        self._case_dock.raise_()
+
+    def add_to_case(self, ref, snapshot, text: str = "", tags=None, show: bool = True):
+        """Add (or find) the note for *ref*; every view's "Add to case" ends here.
+        A bookmark passes show=False: Ctrl+B must not open a panel every time."""
+        if show:
+            self._show_case_dock()
+        return self._case_dock.add(ref, snapshot, text, tags)
+
+    def _add_event_to_case(self, ev: dict, show: bool = True):
+        from evtx_tool.core.evidence_ref import ref_for_event, snapshot
+        snap = snapshot("event", ev)
+        if not snap.get("description"):
+            try:
+                from evtx_tool.analysis.event_descriptions import get_event_description
+                snap["description"] = (get_event_description(ev) or "").replace("\n", " ")[:200]
+            except Exception:                                      # noqa: BLE001
+                pass
+        return self.add_to_case(ref_for_event(ev), snap, show=show)
+
+    def _add_ioc_to_case(self, ioc_type: str, value: str, entry=None):
+        from evtx_tool.core.evidence_ref import ref_for_ioc
+        snap = {"type": ioc_type, "value": value}
+        if isinstance(entry, dict) and entry.get("count") is not None:
+            snap["count"] = entry.get("count")
+        return self.add_to_case(ref_for_ioc(ioc_type, value), snap)
+
+    def _add_chain_to_case(self, chain: dict):
+        from evtx_tool.core.evidence_ref import ref_for_chain, ref_for_event
+        evs = [e for e in (chain.get("events") or []) if isinstance(e, dict)]
+        ref = ref_for_chain(chain.get("rule_name") or chain.get("rule") or "", [ref_for_event(e) for e in evs])
+        return self.add_to_case(ref, {"rule": chain.get("rule_name") or chain.get("rule") or "",
+                                      "events": len(evs), "first": chain.get("first_ts"),
+                                      "last": chain.get("last_ts")})
+
+    def _add_session_to_case(self, sess: dict):
+        from evtx_tool.core.evidence_ref import ref_for_event, ref_for_session
+        lev = sess.get("logon_ev")
+        ref = ref_for_session(sess.get("computer") or "", sess.get("lid") or "",
+                              ref_for_event(lev) if isinstance(lev, dict) else None)
+        return self.add_to_case(ref, {"account": sess.get("user") or "", "logon_id": sess.get("lid") or "",
+                                      "logon_time": sess.get("start_ts") or "", "host": sess.get("computer") or ""})
+
+    def _case_context(self):
+        from evtx_tool.core.evidence_ref import ResolveContext
+        extra = {}
+        if self._hw_model is not None and getattr(self, "_hw_db_path", None):
+            extra["parquet_dir"] = self._hw_db_path
+        idx = getattr(self, "_process_index_cache", None)
+        if idx is not None and idx[0] == getattr(self, "_dataset_gen", 0):
+            extra["process_index"] = idx[1]
+        return ResolveContext(events=[] if self._hw_model is not None else list(self._events or []), extra=extra)
+
+    def _case_reattach(self) -> None:
+        """Re-attach every note to the loaded evidence (after a parse or load)."""
+        dock = getattr(self, "_case_dock", None)
+        if dock is None or not dock.case.notes:
+            return
+        from evtx_tool.case.attach import attach
+        dock.states_ready = False
+        gen = getattr(self, "_dataset_gen", 0)
+        ctx = self._case_context()
+        case = dock.case
+
+        class _W(QThread):
+            done = Signal(object, object)
+
+            def run(self_w):
+                try:
+                    res = attach(case, ctx)
+                    self_w.done.emit({k: v.state for k, v in res.items()}, gen)
+                except Exception:                                  # noqa: BLE001
+                    logger.exception("case re-attach failed")
+                    self_w.done.emit({}, gen)
+
+        w = _W(self)
+        w.done.connect(lambda states, g: dock.set_states(states) if g == getattr(self, "_dataset_gen", 0)
+                       and dock.case is case else None)
+        self._case_workers = self._reap_finished_workers(getattr(self, "_case_workers", []))
+        self._case_workers.append(w)
+        w.start()
 
     def _on_coverage_done(self, cov, gen) -> None:
         if gen != getattr(self, "_dataset_gen", 0):
@@ -17765,6 +17881,8 @@ class MainWindow(QMainWindow):
         act_pivot.setEnabled(bool(cur_val))
         act_copy_tv  = menu.addAction(_menu_icon("copy"), "Copy as type:value")
         act_copy_tv.setEnabled(bool(cur_val and ioc_type))
+        act_case     = menu.addAction(_menu_icon("plus"), "Add to Case")
+        act_case.setEnabled(bool(cur_val and ioc_type))
         menu.addSeparator()
         act_copy     = menu.addAction("Copy Selected")
         act_copy_all = menu.addAction("Copy All in This Tab")
@@ -17772,6 +17890,9 @@ class MainWindow(QMainWindow):
 
         if action == act_pivot and cur_val:
             self._ioc_pivot_to_events(ioc_type, cur_val)
+
+        elif action == act_case and cur_val:
+            self._add_ioc_to_case(ioc_type, cur_val)
 
         elif action == act_copy_tv and cur_val:
             from evtx_tool.output.ioc_formats import _BULK_TYPE_PREFIX
@@ -18320,6 +18441,15 @@ class MainWindow(QMainWindow):
         from .icons import icon as _icon
         act_view = menu.addAction(_icon("link"), view_label)
         act_view.triggered.connect(lambda: self._open_chain_events_tab(selected))
+
+        def _chains_to_case():
+            for it in selected:
+                cw = it.data(0, Qt.ItemDataRole.UserRole)
+                ch = cw.data if hasattr(cw, "data") else None
+                if isinstance(ch, dict):
+                    self._add_chain_to_case(ch)
+        act_case = menu.addAction(_icon("plus"), "Add to Case" if n == 1 else f"Add {n} Chains to Case")
+        act_case.triggered.connect(_chains_to_case)
 
         menu.exec(self._tree_chains.viewport().mapToGlobal(pos))
 
@@ -20525,6 +20655,13 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._save_layout()
+        # The case first: an edit made just before closing must reach the file.
+        _cd = getattr(self, "_case_dock", None)
+        if _cd is not None:
+            try:
+                _cd.flush()
+            except Exception:                                   # noqa: BLE001
+                logger.exception("case save on close failed")
         # Stop the export worker FIRST: it writes to a file, so it must be told
         # to stop (and discard its partial output) before anything it reads is
         # torn down.  Without this, closing mid-export destroys a running
@@ -20671,7 +20808,7 @@ class MainWindow(QMainWindow):
         _bm_hdr = self._tbl_bookmarks.horizontalHeader()
         _bm_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         _bm_hdr.setStretchLastSection(False)
-        for _ci, _cw in enumerate([132, 60, 300, 80, 130, 64]):
+        for _ci, _cw in enumerate([132, 60, 300, 80, 130, 64, 220]):
             self._tbl_bookmarks.setColumnWidth(_ci, _cw)
         _bm_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self._tbl_bookmarks.verticalHeader().setVisible(False)
@@ -20688,7 +20825,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._tbl_bookmarks)
         return w
 
-    _BM_COLS = ("Time", "Event ID", "Event", "Computer", "Log", "Record")
+    _BM_COLS = ("Time", "Event ID", "Event", "Computer", "Log", "Record", "Note")
     _BM_KEY_ROLE = Qt.ItemDataRole.UserRole + 7
 
     def _refresh_bookmarks_tab(self) -> None:
@@ -20704,9 +20841,12 @@ class MainWindow(QMainWindow):
             key = (sf, bm.get("record_id"))
             extra = info.get(key, {})
             ts = apply_tz(bm.get("timestamp", "")) if bm.get("timestamp") else ""
+            _bref = getattr(self, "_bookmark_refs", {}).get(key)
+            _dock = getattr(self, "_case_dock", None)
+            _note = _dock.note_text_for(_bref) if (_bref is not None and _dock is not None) else ""
             cells = [ts, str(bm.get("event_id", "")), extra.get("summary", ""),
                      str(bm.get("computer", "")), _short_log_name(sf) if sf else "",
-                     str(bm.get("record_id", ""))]
+                     str(bm.get("record_id", "")), _note.replace("\n", " ")]
             for c, text in enumerate(cells):
                 it = QTableWidgetItem(text)
                 if c in (1, 5):
@@ -20740,8 +20880,20 @@ class MainWindow(QMainWindow):
                 if not (int(b.get("record_id", -1)) == rid
                         and b.get("source_file", "") == sf)
             ]
+            _bref = getattr(self, "_bookmark_refs", {}).pop(key, None)
+            if _bref is not None and getattr(self, "_case_dock", None) is not None:
+                self._case_dock.remove_bookmark_note(_bref)
         else:
             self._bookmarked_keys.add(key)
+            # A bookmark is a case note (tag "bookmark"): it is saved with the case.
+            if getattr(self, "_case_dock", None) is not None:
+                try:
+                    _n = self._add_event_to_case(ev, show=False)
+                    if "bookmark" not in _n.tags:
+                        _n.tags.append("bookmark")
+                    self._bookmark_refs[key] = _n.ref
+                except Exception:                                   # noqa: BLE001
+                    logger.exception("bookmark could not be added to the case")
             try:
                 from evtx_tool.analysis.event_descriptions import get_event_description
                 _summary = get_event_description(ev) or ""

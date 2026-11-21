@@ -147,6 +147,16 @@ def main() -> int:
                   st.value in cb.accessibleName().lower() and bool(cb.icon_label().accessibleName()))
             check(f"banner {theme} {st.value}: every control named", not unnamed(cb), unnamed(cb))
             cb.close()
+        cd = w._case_dock
+        cd.ask_analyst = lambda: "A"
+        w._add_ioc_to_case("ipv4", "192.0.2.1")
+        cd.show()
+        T.pump(50)
+        check(f"case dock {theme}: every control named", not unnamed(cd), unnamed(cd))
+        pal = cd.widget().palette()
+        fg, bg = pal.color(QPalette.ColorRole.WindowText).name(), pal.color(QPalette.ColorRole.Window).name()
+        check(f"case dock {theme}: text >= 4.5:1", ratio(fg, bg) >= 4.5, f"{fg} on {bg}")
+        cd.dirty = False
     apply_theme(app, "light")
     w.close()
 

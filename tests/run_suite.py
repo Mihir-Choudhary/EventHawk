@@ -33,6 +33,7 @@ def main() -> int:
                     help="file for the one-line-per-test results (default: %(default)s)")
     out = ap.parse_args().result_log
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
+    env.setdefault("EVENTHAWK_CASE_DIR", os.path.join(tempfile.gettempdir(), "eventhawk-test-cases"))
     # Offscreen Qt finds no fonts without this and draws boxes of other
     # widths, so the layout tests measured the wrong text and failed
     # (test_analysis_panel_toggle, test_bottom_split_stable since PR #19).
