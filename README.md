@@ -38,6 +38,7 @@ py -3.12 evtx_tool.py parse --help
 | Setup and interface | [Installation](docs/01-installation.md), [GUI overview](docs/02-gui-overview.md) |
 | Event browsing | [Detail panel](docs/05-event-detail-panel.md), [time zones](docs/06b-timezone.md), [quick filters](docs/07-quick-filters.md) |
 | Sessions and activity | [PowerShell](docs/10b-ps-extract.md), [logons](docs/10c-logon-sessions.md), [remote sessions](docs/10d-inbound-rdp.md), [downtime](docs/10e-downtime-in-sessions.md), [System Activity](docs/10f-system-activity.md) |
+| Investigation | [Process Dossier](docs/10g-process-dossier.md), [Network Provenance](docs/10h-network-provenance.md), [Persistence](docs/10i-persistence.md), [Case Dossier](docs/10j-case-dossier.md) |
 | Terminal | [CLI](docs/12-cli.md), [TUI and wizard](docs/13-tui.md) |
 | Baselines | [Build](docs/16-sentinel-baseline.md), [analyze](docs/17-sentinel-analysis.md), [Sigma limitations](docs/18-sentinel-sigma.md) |
 | Development | [Release builds](docs/20-building-release.md), [standalone build](docs/21-building-standalone.md), [tests](docs/22-testing.md), [accessibility (WCAG 2.2 AA)](docs/23-accessibility.md) |

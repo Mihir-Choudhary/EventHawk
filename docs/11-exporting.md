@@ -42,6 +42,10 @@ HTML includes its report data for local viewing. Large scopes can make large fil
 
 PDF includes summaries/analysis and an event-table preview limited to **500 events**. The cover's **Total Events** is the number supplied to the exporter, not a separate full-collection count. **Chains Found** is 0 when correlation ran with no chains, and **n/a** when it was not run for that export scope. **IOCs Found** counts list entries across supplied categories; it is n/a when extraction was not supplied. Current-view/selected-file exports do not reuse full-collection IOC/chain totals. Missing IOC/correlation analysis is not evidence of no IOCs/chains. PDF is not a case-note or annotation system.
 
+## 2.0 views and the case pack
+
+[Process Dossier](10g-process-dossier.md) (HTML, JSON), [Network Provenance](10h-network-provenance.md) and [Persistence](10i-persistence.md) (CSV, JSON, HTML) export what they show together with their data-coverage lines, so a shared copy says what it could not see; Network Provenance also states its time window. The [case pack](10j-case-dossier.md) is the HTML report and the PDF with the case's notes, timeline, notes by kind and limits, plus a JSON copy of the case. CSV is formula-safe; HTML opens offline and escapes every value; no export overwrites an EVTX.
+
 ## IOC exports
 
 Use **Export IOCs** after extraction. These export extracted categories, not all event rows.

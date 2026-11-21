@@ -10,6 +10,10 @@ py -3.12 tests/test_csv_formula_safe.py
 
 These are standalone scripts, not a requirement to invoke pytest. Check the subprocess return code **and** the assertions/counts printed. Some tests have optional real-input sections and can return success while those sections were skipped.
 
+## 2.0 views
+
+The coverage, evidence-reference, process-index, persistence, network-provenance and case tests build synthetic events (made-up hosts and times) and compare Normal mode with a synthetic Juggernaut Parquet set. Their corpus checks (independent counts from the raw records) are run by hand on public sample logs and are not part of the suite. GUI tests use a temporary case folder (`EVENTHAWK_CASE_DIR`).
+
 ## Suite runner
 
 ```powershell

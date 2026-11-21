@@ -16,8 +16,8 @@ The event grid begins with **All Events**. In the **Tab per file** view the file
 
 | Location | Actions |
 |---|---|
-| File | Add File(s), Add Directory, Open Recent (recently added files and folders), Export Events, Exit |
-| Tools | View Logon Sessions, WiFi History, Remote Assistance Sessions, System Activity, Computer Normalisation, PowerShell History (extraction from the queued input files after choosing an output folder), Clear Results, Baseline Analysis (Sentinel) |
+| File | Add File(s), Add Directory, Open Recent (recently added files and folders), Export Events, New Case, Open Case, Save Case As, Show Case Panel ([Case Dossier](10j-case-dossier.md)), Exit |
+| Tools | View Logon Sessions, WiFi History, Remote Assistance Sessions, System Activity, [Process Dossier](10g-process-dossier.md), [Network Provenance](10h-network-provenance.md), [Persistence](10i-persistence.md), Computer Normalisation, PowerShell History (extraction from the queued input files after choosing an output folder), Clear Results, Baseline Analysis (Sentinel) |
 | View | Time Zone (timestamp display settings), Timestamp Precision (Seconds, Milliseconds, Microseconds), Theme (Light, Dark) |
 | Help | Keyboard Shortcuts, About EventHawk, Open Log Folder |
 

@@ -18,6 +18,6 @@ Enable **Correlation Engine** to group matching evidence. Rules have their own r
 
 ## Bookmarks
 
-Bookmark an event from the detail control or row context menu. Bookmarks are dataset/UI state, not a case-note system. Do not assume that re-parsing, clearing results or closing creates a persistent case file. Export evidence before replacing the dataset.
+Bookmark an event from the detail control or row context menu (Ctrl+B). A bookmark is a note in the [case](10j-case-dossier.md), tagged `bookmark`: it is saved with the case file and survives a re-parse; the Note column shows its text. The highlight in the table is cleared when the results are cleared.
 
 See [Around this event](09c-around-this-event.md).
