@@ -36,7 +36,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 
-from evtx_tool.core.host_identity import name_key
+from evtx_tool.core.host_identity import iso_z, name_key
 from evtx_tool.core.record_identity import _SYSTEM_CONTENT, record_identity
 
 logger = logging.getLogger(__name__)
@@ -124,8 +124,17 @@ def file_digest(path: str) -> str | None:
     return hashlib.sha1(head + str(size).encode()).hexdigest()
 
 
-def ref_for_event(ev: dict, file_digest: str | None = None) -> EvidenceRef:
+def _identity(ev: dict):
+    """record_identity with the time in one form: Normal mode stores the event's
+    ISO text, Juggernaut "YYYY-MM-DD HH:MM:SS.ffffff"; a ref must be equal in both."""
     ident = record_identity(ev)
+    if ident is None:
+        return None
+    return (ident[0], ident[1], ident[2], iso_z(ident[3]), ident[4])
+
+
+def ref_for_event(ev: dict, file_digest: str | None = None) -> EvidenceRef:
+    ident = _identity(ev)
     if ident is not None:
         return EvidenceRef("event", tuple(ident) + (content_digest(ev),))
     rid = ev.get("record_id")
@@ -201,7 +210,7 @@ class ResolveContext:
         if self._by_ident is None:
             m: dict = {}
             for e in self.events:
-                ident = record_identity(e)
+                ident = _identity(e)
                 if ident is not None:
                     m.setdefault(tuple(ident), []).append(e)
             self._by_ident = m

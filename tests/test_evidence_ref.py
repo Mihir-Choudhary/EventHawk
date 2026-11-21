@@ -42,6 +42,8 @@ def main() -> int:
     check("a copy of the log gives the same ref", R.ref_for_event(copy) == ra)
     check("a same-named file elsewhere with a different record: another ref", R.ref_for_event(other_dir) != ra)
     check("same identity, different content: another ref", R.ref_for_event(variant) != ra)
+    check("Juggernaut's time form gives the same ref as Normal mode's",
+          R.ref_for_event(dict(a, timestamp="2026-01-05 10:00:00.000000")) == ra)
 
     ctx = R.ResolveContext(events=[a, copy, other_dir, variant])
     res = R.resolve(ra, ctx)

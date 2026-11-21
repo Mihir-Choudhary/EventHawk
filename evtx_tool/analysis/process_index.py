@@ -1,0 +1,695 @@
+"""Process index: one pass that attributes every process event, for the 2.0 views.
+
+Process Dossier, Network Provenance and Persistence read this one index
+instead of each rescanning the events.  ``_GuidIndex`` in correlator.py is left
+alone: correlation rules use it, and it indexes Sysmon 1 only.
+
+Identity (spec 2.3):
+* Sysmon 1 starts a node keyed (host, ProcessGuid): exact.
+* Security 4688 starts a node keyed (host, PID, start, start event): inferred.
+  4688 has no GUID; its creator is ``ProcessId`` and the new process
+  ``NewProcessId``, both hex.
+* A 4688 for the same host, PID and image as a Sysmon 1 within CORROBORATE_S
+  (2 s, a documented candidate window, not a measured rule) is listed on that
+  node as an inferred corroboration -- only when the match is one to one;
+  otherwise both stay separate and the candidates are listed as ambiguous.
+* Lifetimes are bounded: the end event (Sysmon 5 by GUID, 4689 by PID), else
+  the next boot marker on the host (Kernel-General 12, Security 4608), else the
+  next start of the same PID; else open.  A PID belongs to a process only
+  inside that window, which is how 4688 parents and null-GUID activity are
+  matched.  Several candidates: "ambiguous", never a guess.
+* A parent that is not loaded is a placeholder node carrying what the child
+  says about it; activity with a GUID but no loaded start is an orphan node,
+  so its events stay inspectable.  A parent cycle is cut and counted.
+* Never across hosts; a blank Computer is its own host per source file.
+  Copies of a log are collapsed first.  Events that cannot be attributed are
+  counted by reason in ``unattributed``; nothing raises.
+
+Field names per event ID were verified on public sample logs (spec 2.4):
+Sysmon 10 spells SourceProcessGUID / TargetProcessGUID, Sysmon 8
+SourceProcessGuid / TargetProcessGuid; lookups ignore case.  Sysmon 6 and
+19-21 name no process: they are not attributed here (Persistence reads them).
+"""
+from __future__ import annotations
+
+import os
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from evtx_tool.core.evidence_ref import NULL_GUID, EvidenceRef, ref_for_event, ref_for_process
+from evtx_tool.core.host_identity import UNKNOWN, iso_z, name_key
+from evtx_tool.core.record_identity import collapse_copies
+
+SYSMON = "microsoft-windows-sysmon"
+SECURITY = "microsoft-windows-security-auditing"
+KERNEL_GENERAL = "microsoft-windows-kernel-general"
+CORROBORATE_S = 2.0
+
+# Sysmon activity: event ID -> (section, actor GUID field, actor PID field,
+#                               target GUID field, target PID field)
+FIELD_MAP = {
+    2: ("files", "ProcessGuid", "ProcessId", None, None),
+    3: ("network", "ProcessGuid", "ProcessId", None, None),
+    7: ("images", "ProcessGuid", "ProcessId", None, None),
+    8: ("injection", "SourceProcessGuid", "SourceProcessId", "TargetProcessGuid", "TargetProcessId"),
+    9: ("files", "ProcessGuid", "ProcessId", None, None),
+    10: ("injection", "SourceProcessGUID", "SourceProcessId", "TargetProcessGUID", "TargetProcessId"),
+    11: ("files", "ProcessGuid", "ProcessId", None, None),
+    12: ("registry", "ProcessGuid", "ProcessId", None, None),
+    13: ("registry", "ProcessGuid", "ProcessId", None, None),
+    14: ("registry", "ProcessGuid", "ProcessId", None, None),
+    15: ("files", "ProcessGuid", "ProcessId", None, None),
+    17: ("pipes", "ProcessGuid", "ProcessId", None, None),
+    18: ("pipes", "ProcessGuid", "ProcessId", None, None),
+    22: ("dns", "ProcessGuid", "ProcessId", None, None),
+    23: ("files", "ProcessGuid", "ProcessId", None, None),
+    25: ("injection", "ProcessGuid", "ProcessId", None, None),
+    26: ("files", "ProcessGuid", "ProcessId", None, None),
+}
+SECTIONS = ("files", "registry", "network", "dns", "images", "injection", "pipes")
+
+
+def _prov(ev) -> str:
+    return str(ev.get("provider") or "").strip().lower()
+
+
+def _eid(ev):
+    try:
+        return int(ev.get("event_id"))
+    except (TypeError, ValueError):
+        return None
+
+
+def relevant_core(ev) -> bool:
+    p, e = _prov(ev), _eid(ev)
+    return ((p == SYSMON and e in (1, 5)) or (p == SECURITY and e in (4688, 4689, 4608))
+            or (p == KERNEL_GENERAL and e == 12))
+
+
+def relevant_activity(ev) -> bool:
+    return _prov(ev) == SYSMON and _eid(ev) in FIELD_MAP
+
+
+def relevant(ev) -> bool:
+    return relevant_core(ev) or relevant_activity(ev)
+
+
+def _get(ed, name):
+    if not isinstance(ed, dict) or not name:
+        return None
+    if name in ed:
+        return ed[name]
+    low = name.lower()
+    for k, v in ed.items():
+        if str(k).lower() == low:
+            return v
+    return None
+
+
+def _guid(v):
+    g = str(v or "").strip().strip("{}").lower()
+    if len(g) != 36 or g.count("-") != 4 or g == NULL_GUID:
+        return None
+    try:
+        int(g.replace("-", ""), 16)
+    except ValueError:
+        return None
+    return g
+
+
+def _pid(v):
+    s = str(v if v is not None else "").strip().lower()
+    if not s:
+        return None
+    try:
+        return int(s, 16) if s.startswith("0x") else int(s)
+    except ValueError:
+        return None
+
+
+def host_of(ev) -> str:
+    """The host key: the Computer normalised (case, trailing dot); a blank one
+    is its own host per source file."""
+    key = name_key(str(ev.get("computer") or ""))[0]
+    if key == UNKNOWN:
+        return f"{UNKNOWN} {os.path.basename(str(ev.get('source_file') or '')).lower() or 'no file'}"
+    return key
+
+
+def _dt(ts):
+    s = iso_z(ts)
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s[:26], "%Y-%m-%dT%H:%M:%S.%f")
+    except ValueError:
+        return None
+
+
+@dataclass
+class Entry:
+    """One event in a process's section."""
+    ev: dict
+    ts: str
+    direction: str = "as_actor"      # as_actor | as_target
+    inferred: bool = False           # attributed by PID and time, not by GUID
+
+    @property
+    def ref(self) -> EvidenceRef:
+        return ref_for_event(self.ev)
+
+
+@dataclass
+class ProcessNode:
+    ref: EvidenceRef
+    host: str
+    image: str = ""
+    pid: int | None = None
+    guid: str | None = None
+    start: str | None = None                 # ISO UTC; None for placeholders / orphans
+    end: str | None = None
+    end_bound: str = "open"                  # end | boot | next-start | open
+    alive_until: str | None = None
+    parent_ref: EvidenceRef | None = None
+    inferred: bool = False                   # identity or parent link not from a GUID
+    placeholder: bool = False                # parent not in the loaded logs
+    orphan: bool = False                     # activity without a loaded start
+    start_ev: dict | None = None
+    end_ev: dict | None = None
+    cmdline: str | None = None               # None = Unavailable (not logged)
+    user: str = ""
+    logon_id: str = ""
+    parent_image: str = ""
+    corroboration: list = field(default_factory=list)            # 4688 events, inferred match
+    corroboration_ambiguous: list = field(default_factory=list)  # candidates that did not pair 1:1
+    ambiguous_parent: list = field(default_factory=list)         # parent candidates (refs)
+    sections: dict = field(default_factory=dict)                 # name -> [Entry]
+    source: str = ""                                             # sysmon | security
+
+
+class ProcessIndex:
+    def __init__(self) -> None:
+        self.nodes: dict[EvidenceRef, ProcessNode] = {}
+        self.unattributed: Counter = Counter()
+        self.cycles = 0
+        self._by_hostpid: dict = {}          # (host, pid) -> [node] by start
+        self._sorted: set = set()
+        self._event_actor: dict = {}         # id(event) -> node ref
+
+    # ── queries ──────────────────────────────────────────────────────────────
+
+    def children(self, ref) -> list:
+        return sorted((n for n in self.nodes.values() if n.parent_ref == ref),
+                      key=lambda n: (n.start or "", n.pid or 0))
+
+    def ancestors(self, ref) -> list:
+        out, seen = [], {ref}
+        n = self.nodes.get(ref)
+        while n is not None and n.parent_ref is not None and n.parent_ref not in seen:
+            seen.add(n.parent_ref)
+            n = self.nodes.get(n.parent_ref)
+            if n is None:
+                break
+            out.append(n)
+        return out
+
+    def _entries(self, ref, name, direction=None) -> list:
+        n = self.nodes.get(ref)
+        if n is None:
+            return []
+        lst = n.sections.get(name, [])
+        key = (ref, name)
+        if key not in self._sorted:
+            lst.sort(key=lambda e: (e.ts, int(e.ev.get("record_id") or 0)), reverse=True)
+            self._sorted.add(key)
+        return lst if direction is None else [e for e in lst if e.direction == direction]
+
+    def section_count(self, ref, name, direction=None) -> int:
+        n = len(self._entries(ref, name, direction))
+        if self._jm_dir is not None:
+            dirs = ("as_actor", "as_target") if direction is None else (direction,)
+            n += sum(self._jm_counts.get((ref, name, d), 0) for d in dirs)
+        return n
+
+    def section_page(self, ref, name, offset, limit, direction=None) -> list:
+        if self._jm_dir is not None:
+            return self._jm_entries(ref, name, direction, offset + limit)[offset:offset + limit]
+        return self._entries(ref, name, direction)[offset:offset + limit]
+
+    def alive(self, host, pid, ts) -> list:
+        """Nodes on *host* with *pid* alive at *ts* (ISO)."""
+        out = []
+        for n in self._by_hostpid.get((host, pid), []):
+            if n.start is None or n.start > ts:
+                continue
+            if n.alive_until is not None and ts > n.alive_until:
+                continue
+            out.append(n)
+        return out
+
+    def node_for_event(self, ev):
+        """The process an event belongs to (its actor), or None."""
+        r = self._event_actor.get(id(ev))
+        if r is not None:
+            return self.nodes.get(r)
+        ed = ev.get("event_data") if isinstance(ev.get("event_data"), dict) else {}
+        h, ts, eid, p = host_of(ev), iso_z(ev.get("timestamp")), _eid(ev), _prov(ev)
+        if p == SYSMON and (eid in (1, 5) or eid in FIELD_MAP):
+            gfield, pfield = ("ProcessGuid", "ProcessId") if eid in (1, 5) else FIELD_MAP[eid][1:3]
+            g = _guid(_get(ed, gfield))
+            if g is not None:
+                return self.nodes.get(ref_for_process(h, guid=g))
+            pid = _pid(_get(ed, pfield))
+        elif p == SECURITY and eid == 4688:
+            pid = _pid(_get(ed, "NewProcessId"))
+        elif p == SECURITY and eid == 4689:
+            pid = _pid(_get(ed, "ProcessId"))
+        else:
+            pid = _pid(ev.get("process_id"))
+        c = self.alive(h, pid, ts) if pid is not None else []
+        return c[0] if len(c) == 1 else None
+
+    # ── Juggernaut: counts from SQL, pages on demand ─────────────────────────
+    _jm_dir: str | None = None
+    _jm_counts: dict = {}
+
+    def _jm_page(self, ref, name, n, direction):
+        """The newest *n* GUID-attributed entries of *ref*'s section, from the shards."""
+        node = self.nodes.get(ref)
+        if self._jm_dir is None or node is None or not node.guid:
+            return []
+        eids = [e for e, spec in FIELD_MAP.items() if spec[0] == name]
+        want = []
+        for e in eids:
+            spec = FIELD_MAP[e]
+            if direction in (None, "as_actor"):
+                want.append((e, spec[1], "as_actor"))
+            if spec[3] and direction in (None, "as_target"):
+                want.append((e, spec[3], "as_target"))
+        out = []
+        for e, gfield, dirn in want:
+            rows = _jm_query(self._jm_dir, (
+                f"SELECT {_JM_COLS} FROM {{src}} WHERE lower(provider) = '{SYSMON}' AND event_id = {int(e)} "
+                f"AND {_guid_sql(gfield)} = ? QUALIFY row_number() OVER (PARTITION BY {_IDENT_SQL} "
+                f"ORDER BY source_file) = 1 ORDER BY timestamp_utc DESC, record_id DESC LIMIT {int(n)}"),
+                [node.guid])
+            for row in rows:
+                ev = _row_event(row)
+                if host_of(ev) == node.host:
+                    out.append(Entry(ev, iso_z(ev.get("timestamp")), dirn, False))
+        return out
+
+    def _jm_entries(self, ref, name, direction, upto):
+        mem = [e for e in self.nodes[ref].sections.get(name, []) if direction is None or e.direction == direction] \
+            if ref in self.nodes else []
+        lst = mem + self._jm_page(ref, name, upto, direction)
+        lst.sort(key=lambda e: (e.ts, int(e.ev.get("record_id") or 0)), reverse=True)
+        return lst
+
+
+def _new_node(idx, ref, host, **kw) -> ProcessNode:
+    n = ProcessNode(ref=ref, host=host, **kw)
+    idx.nodes[ref] = n
+    return n
+
+
+def _cmd(ed):
+    c = _get(ed, "CommandLine")
+    return None if c is None or not str(c).strip() else str(c)
+
+
+def build(core_events, activity_events=None) -> ProcessIndex:
+    """The index of *core_events* (starts, ends, boot markers) and
+    *activity_events* (Sysmon activity); Normal mode passes all its events as
+    *core_events* and both are filtered here."""
+    idx = ProcessIndex()
+    if activity_events is None:
+        evs = [e for e in core_events if relevant(e)]
+    else:
+        evs = [e for e in core_events if relevant_core(e)] + [e for e in activity_events if relevant_activity(e)]
+    evs, _copies = collapse_copies(evs)
+    evs.sort(key=lambda e: (iso_z(e.get("timestamp")), int(e.get("record_id") or 0)))
+
+    boots: dict = {}
+    sys_starts, sec_starts, ends, acts = [], [], [], []
+    for e in evs:
+        p, eid = _prov(e), _eid(e)
+        if (p == KERNEL_GENERAL and eid == 12) or (p == SECURITY and eid == 4608):
+            boots.setdefault(host_of(e), []).append(iso_z(e.get("timestamp")))
+        elif p == SYSMON and eid == 1:
+            sys_starts.append(e)
+        elif p == SECURITY and eid == 4688:
+            sec_starts.append(e)
+        elif (p == SYSMON and eid == 5) or (p == SECURITY and eid == 4689):
+            ends.append(e)
+        elif p == SYSMON and eid in FIELD_MAP:
+            acts.append(e)
+
+    # ── starts ───────────────────────────────────────────────────────────────
+    for e in sys_starts:
+        ed = e.get("event_data")
+        if not isinstance(ed, dict):
+            idx.unattributed["no event data"] += 1
+            continue
+        h, g, pid = host_of(e), _guid(_get(ed, "ProcessGuid")), _pid(_get(ed, "ProcessId"))
+        ts = iso_z(e.get("timestamp"))
+        if g is None:
+            idx.unattributed["process start without a usable ProcessGuid"] += 1
+            continue
+        ref = ref_for_process(h, guid=g)
+        if ref in idx.nodes and not idx.nodes[ref].placeholder:
+            idx.unattributed["second start for one ProcessGuid"] += 1
+            continue
+        _new_node(idx, ref, h, image=str(_get(ed, "Image") or ""), pid=pid, guid=g, start=ts, start_ev=e,
+                  cmdline=_cmd(ed), user=str(_get(ed, "User") or ""), logon_id=str(_get(ed, "LogonId") or ""),
+                  parent_image=str(_get(ed, "ParentImage") or ""), source="sysmon")
+    for e in sec_starts:
+        ed = e.get("event_data")
+        if not isinstance(ed, dict):
+            idx.unattributed["no event data"] += 1
+            continue
+        h, pid, ts = host_of(e), _pid(_get(ed, "NewProcessId")), iso_z(e.get("timestamp"))
+        if pid is None or not ts:
+            idx.unattributed["process start without a usable PID"] += 1
+            continue
+        ref = ref_for_process(h, pid=pid, start=ts, start_ref=ref_for_event(e))
+        user = str(_get(ed, "TargetUserName") or "") if str(_get(ed, "TargetUserName") or "").strip() not in ("", "-") \
+            else str(_get(ed, "SubjectUserName") or "")
+        _new_node(idx, ref, h, image=str(_get(ed, "NewProcessName") or ""), pid=pid, start=ts, start_ev=e,
+                  cmdline=_cmd(ed), user=user, logon_id=str(_get(ed, "SubjectLogonId") or ""),
+                  parent_image=str(_get(ed, "ParentProcessName") or ""), inferred=True, source="security")
+
+    # ── one-to-one corroboration of 4688 with Sysmon 1 ───────────────────────
+    sys_by: dict = {}
+    for n in idx.nodes.values():
+        if n.source == "sysmon":
+            sys_by.setdefault((n.host, n.pid), []).append(n)
+    cand_sec: dict = {}
+    cand_sys: dict = {}
+    for n in [x for x in idx.nodes.values() if x.source == "security"]:
+        t = _dt(n.start)
+        for s in sys_by.get((n.host, n.pid), []):
+            ts_ = _dt(s.start)
+            if t is None or ts_ is None or s.image.lower() != n.image.lower():
+                continue
+            if abs((t - ts_).total_seconds()) <= CORROBORATE_S:
+                cand_sec.setdefault(n.ref, []).append(s)
+                cand_sys.setdefault(s.ref, []).append(n)
+    for sref, secs in cand_sys.items():
+        s = idx.nodes[sref]
+        if len(secs) == 1 and len(cand_sec.get(secs[0].ref, [])) == 1:
+            s.corroboration.append(secs[0].start_ev)
+            del idx.nodes[secs[0].ref]
+        else:
+            s.corroboration_ambiguous.extend(x.start_ev for x in secs)
+    for nref, syss in cand_sec.items():
+        if nref in idx.nodes and len(syss) > 1:
+            idx.nodes[nref].corroboration_ambiguous.extend(x.start_ev for x in syss)
+
+    # ── lifetimes ────────────────────────────────────────────────────────────
+    for n in idx.nodes.values():
+        idx._by_hostpid.setdefault((n.host, n.pid), []).append(n)
+    for lst in idx._by_hostpid.values():
+        lst.sort(key=lambda n: n.start or "")
+
+    def _bound(n):
+        nxt_boot = next((b for b in sorted(boots.get(n.host, [])) if b > n.start), None)
+        nxt_start = next((m.start for m in idx._by_hostpid.get((n.host, n.pid), []) if m.start and m.start > n.start),
+                         None)
+        if nxt_boot is not None and (nxt_start is None or nxt_boot <= nxt_start):
+            return nxt_boot, "boot"
+        if nxt_start is not None:
+            return nxt_start, "next-start"
+        return None, "open"
+
+    for n in idx.nodes.values():
+        if n.start:
+            n.alive_until, n.end_bound = _bound(n)
+    for e in ends:
+        ed = e.get("event_data") if isinstance(e.get("event_data"), dict) else {}
+        h, ts = host_of(e), iso_z(e.get("timestamp"))
+        if _prov(e) == SYSMON:
+            g = _guid(_get(ed, "ProcessGuid"))
+            if g is None:
+                idx.unattributed["process end without a usable ProcessGuid"] += 1
+                continue
+            n = idx.nodes.get(ref_for_process(h, guid=g))
+            if n is None:
+                n = _new_node(idx, ref_for_process(h, guid=g), h, image=str(_get(ed, "Image") or ""),
+                              pid=_pid(_get(ed, "ProcessId")), guid=g, orphan=True, source="sysmon")
+        else:
+            pid = _pid(_get(ed, "ProcessId"))
+            cands = [c for c in idx.alive(h, pid, ts)] if pid is not None else []
+            img = str(_get(ed, "ProcessName") or "").lower()
+            if img:
+                cands = [c for c in cands if not c.image or c.image.lower() == img] or cands
+            if len(cands) != 1:
+                idx.unattributed["process end matching no single process" if cands == [] else
+                                 "process end matching several processes"] += 1
+                continue
+            n = cands[0]
+        if n.end is None:
+            n.end, n.end_ev, n.end_bound, n.alive_until = ts, e, "end", ts
+
+    # ── parents ──────────────────────────────────────────────────────────────
+    for n in list(idx.nodes.values()):
+        if n.placeholder or n.orphan or n.start_ev is None:
+            continue
+        ed = n.start_ev.get("event_data") or {}
+        if n.source == "sysmon":
+            pg = _guid(_get(ed, "ParentProcessGuid"))
+            if pg is not None:
+                pref = ref_for_process(n.host, guid=pg)
+                if pref not in idx.nodes:
+                    _new_node(idx, pref, n.host, image=str(_get(ed, "ParentImage") or ""),
+                              pid=_pid(_get(ed, "ParentProcessId")), guid=pg, placeholder=True, source="sysmon")
+                n.parent_ref = pref
+                continue
+            ppid = _pid(_get(ed, "ParentProcessId"))
+            pimg = str(_get(ed, "ParentImage") or "")
+        else:
+            ppid = _pid(_get(ed, "ProcessId"))
+            pimg = str(_get(ed, "ParentProcessName") or "")
+        if ppid is None:
+            continue
+        cands = [c for c in idx.alive(n.host, ppid, n.start) if c.ref != n.ref and not c.placeholder]
+        if len(cands) == 1:
+            n.parent_ref, n.inferred = cands[0].ref, True
+        elif len(cands) > 1:
+            n.ambiguous_parent = [c.ref for c in cands]
+        else:
+            pref = ref_for_process(n.host, pid=ppid, start=f"before {n.start}", start_ref=None)
+            _new_node(idx, pref, n.host, image=pimg, pid=ppid, placeholder=True, inferred=True, source=n.source)
+            n.parent_ref, n.inferred = pref, True
+
+    # ── cycles ───────────────────────────────────────────────────────────────
+    done: set = set()
+    for n in sorted(idx.nodes.values(), key=lambda x: x.start or ""):
+        path, cur = [], n
+        while cur is not None and cur.ref not in done:
+            if cur.ref in path:
+                last = idx.nodes[path[-1]]
+                last.parent_ref = None
+                idx.cycles += 1
+                break
+            path.append(cur.ref)
+            cur = idx.nodes.get(cur.parent_ref) if cur.parent_ref is not None else None
+        done.update(path)
+
+    # ── activity ─────────────────────────────────────────────────────────────
+    def _attach(e, h, ts, section, gfield, pfield, direction):
+        ed = e["event_data"]
+        g = _guid(_get(ed, gfield))
+        if g is not None:
+            ref = ref_for_process(h, guid=g)
+            n = idx.nodes.get(ref)
+            if n is None:
+                img = ("SourceImage" if gfield.startswith("Source") else
+                       "TargetImage" if gfield.startswith("Target") else "Image")
+                n = _new_node(idx, ref, h, image=str(_get(ed, img) or ""),
+                              pid=_pid(_get(ed, pfield)), guid=g, orphan=True, source="sysmon")
+            n.sections.setdefault(section, []).append(Entry(e, ts, direction, False))
+            return n
+        pid = _pid(_get(ed, pfield))
+        if pid is None:
+            return "no process fields"
+        cands = idx.alive(h, pid, ts)
+        if len(cands) == 1:
+            cands[0].sections.setdefault(section, []).append(Entry(e, ts, direction, True))
+            return cands[0]
+        return "PID matches several processes" if cands else "no loaded process with that PID at that time"
+
+    for e in acts:
+        ed = e.get("event_data")
+        if not isinstance(ed, dict) or not ed:
+            idx.unattributed["no event data"] += 1
+            continue
+        section, ag, ap, tg, tp = FIELD_MAP[_eid(e)]
+        h, ts = host_of(e), iso_z(e.get("timestamp"))
+        sides = e.get("_sides") or ("as_actor", "as_target")    # Juggernaut: the side(s) SQL did not count
+        if "as_actor" in sides:
+            r = _attach(e, h, ts, section, ag, ap, "as_actor")
+            if isinstance(r, str):
+                idx.unattributed[r] += 1
+            else:
+                idx._event_actor[id(e)] = r.ref
+        if tg and "as_target" in sides:
+            r2 = _attach(e, h, ts, section, tg, tp, "as_target")
+            if isinstance(r2, str):
+                idx.unattributed[f"target: {r2}"] += 1
+    for n in idx.nodes.values():
+        if n.start_ev is not None:
+            idx._event_actor[id(n.start_ev)] = n.ref
+        if n.end_ev is not None:
+            idx._event_actor[id(n.end_ev)] = n.ref
+        for c in n.corroboration:
+            idx._event_actor[id(c)] = n.ref
+    return idx
+
+
+# ── Juggernaut ────────────────────────────────────────────────────────────────
+# The core (starts, ends, boot markers) is loaded; activity is counted with one
+# GROUP BY per side and fetched a page at a time; only activity without a
+# usable GUID (rare) is loaded, for the PID fallback.  Copies count once
+# (identity + event data, as collapse_copies).
+
+_JM_COLS = ("record_id, event_record_id, event_id, timestamp_utc, channel, provider, computer, source_file, "
+            "event_data_json, process_id, thread_id, user_id, level, task, opcode, keywords, version, "
+            "event_source_name, correlation_id")
+_JM_NAMES = [c.strip() for c in _JM_COLS.split(",")]
+_IDENT_SQL = ("lower(trim(coalesce(computer, ''))), lower(trim(coalesce(channel, ''))), event_id, timestamp_utc, "
+              "coalesce(CAST(event_record_id AS VARCHAR), CAST(record_id AS VARCHAR)), event_data_json")
+
+CORE_SQL = (f"(lower(provider) = '{SYSMON}' AND event_id IN (1, 5)) OR "
+            f"(lower(provider) = '{SECURITY}' AND event_id IN (4688, 4689, 4608)) OR "
+            f"(lower(provider) = '{KERNEL_GENERAL}' AND event_id = 12)")
+
+
+def _guid_sql(field_name: str) -> str:
+    return f"lower(trim(BOTH '{{}}' FROM coalesce(json_extract_string(event_data_json, '$.{field_name}'), '')))"
+
+
+def _row_event(row) -> dict:
+    import json
+    d = dict(zip(_JM_NAMES, row))
+    try:
+        ed = json.loads(d.pop("event_data_json") or "{}")
+    except ValueError:
+        ed = {}
+    d["event_data"] = ed if isinstance(ed, dict) else {}
+    d["timestamp"] = d.pop("timestamp_utc")
+    return d
+
+
+def _shards(parquet_dir):
+    import json
+    with open(os.path.join(parquet_dir, "parquet_manifest.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _jm_query(parquet_dir, sql, params=None, con=None):
+    import duckdb
+    from evtx_tool.core.heavyweight.sql_paths import sql_path_list
+    shards = _shards(parquet_dir)
+    if not shards:
+        return []
+    own = con is None
+    con = con or duckdb.connect()
+    try:
+        # replace, not format: the SQL holds literal braces ('{}' trims, '{36}' in a regex)
+        return con.execute(sql.replace("{src}", f"parquet_scan({sql_path_list(shards)})"), params or []).fetchall()
+    finally:
+        if own:
+            con.close()
+
+
+def _valid_guid_sql(expr: str) -> str:
+    return (f"(length({expr}) = 36 AND {expr} <> '{NULL_GUID}' "
+            f"AND regexp_full_match({expr}, '[0-9a-f-]{{36}}'))")
+
+
+def _activity_specs():
+    """(event_id, guid field, pid field, direction, section) for each side."""
+    out = []
+    for e, (sec, ag, ap, tg, tp) in FIELD_MAP.items():
+        out.append((e, ag, ap, "as_actor", sec))
+        if tg:
+            out.append((e, tg, tp, "as_target", sec))
+    return out
+
+
+def jm_core_count(parquet_dir, con=None) -> int:
+    """Rows Juggernaut loads for the index: the core plus activity without a usable GUID."""
+    core = _jm_query(parquet_dir, f"SELECT count(*) FROM {{src}} WHERE {CORE_SQL}", con=con)[0][0]
+    return int(core) + len(_fallback_rows(parquet_dir, con, count_only=True))
+
+
+def _fallback_rows(parquet_dir, con=None, count_only=False):
+    """Activity rows with a side whose GUID is unusable (SQL cannot attribute
+    that side), with ``_sides`` naming those sides."""
+    actor_bad, target_bad = [], []
+    for e, (_sec, ag, _ap, tg, _tp) in FIELD_MAP.items():
+        actor_bad.append(f"(event_id = {int(e)} AND NOT {_valid_guid_sql(_guid_sql(ag))})")
+        if tg:
+            target_bad.append(f"(event_id = {int(e)} AND NOT {_valid_guid_sql(_guid_sql(tg))})")
+    a_sql, t_sql = " OR ".join(actor_bad), " OR ".join(target_bad) or "FALSE"
+    cols = "record_id" if count_only else _JM_COLS
+    rows = _jm_query(parquet_dir, (
+        f"SELECT {cols}, ({a_sql}) AS a_bad, ({t_sql}) AS t_bad FROM {{src}} "
+        f"WHERE lower(provider) = '{SYSMON}' AND (({a_sql}) OR ({t_sql}))"), con=con)
+    if count_only:
+        return rows
+    out = []
+    for row in rows:
+        ev = _row_event(row[:-2])
+        ev["_sides"] = tuple(s for s, bad in (("as_actor", row[-2]), ("as_target", row[-1])) if bad)
+        out.append(ev)
+    return out
+
+
+def build_jm(parquet_dir, should_stop=lambda: False, con=None) -> ProcessIndex | None:
+    """The same index from a Juggernaut dataset.  Returns None when stopped."""
+    core = [_row_event(r) for r in _jm_query(parquet_dir, f"SELECT {_JM_COLS} FROM {{src}} WHERE {CORE_SQL}",
+                                             con=con)]
+    if should_stop():
+        return None
+    fb = _fallback_rows(parquet_dir, con)
+    if should_stop():
+        return None
+    idx = build(core, fb)
+    idx._jm_dir = parquet_dir
+    idx._jm_counts = {}
+    for e, gfield, pfield, dirn, sec in _activity_specs():
+        if should_stop():
+            return None
+        g = _guid_sql(gfield)
+        img = "SourceImage" if gfield.startswith("Source") else ("TargetImage" if gfield.startswith("Target")
+                                                                 else "Image")
+        rows = _jm_query(parquet_dir, (
+            f"SELECT computer, source_file, g, count(*), any_value(img), any_value(pid) FROM ("
+            f"SELECT DISTINCT {_IDENT_SQL}, computer, "
+            f"CASE WHEN trim(coalesce(computer, '')) = '' THEN source_file ELSE '' END AS source_file, "
+            f"{g} AS g, json_extract_string(event_data_json, '$.{img}') AS img, "
+            f"json_extract_string(event_data_json, '$.{pfield}') AS pid FROM {{src}} "
+            f"WHERE lower(provider) = '{SYSMON}' AND event_id = {int(e)} AND {_valid_guid_sql(g)}) "
+            f"GROUP BY computer, source_file, g"), con=con)
+        for comp, sf, guid, n, image, pid in rows:
+            h = host_of({"computer": comp, "source_file": sf})
+            ref = ref_for_process(h, guid=guid)
+            node = idx.nodes.get(ref)
+            if node is None:
+                node = _new_node(idx, ref, h, image=str(image or ""), pid=_pid(pid), guid=guid, orphan=True,
+                                 source="sysmon")
+            idx._jm_counts[(ref, sec, dirn)] = idx._jm_counts.get((ref, sec, dirn), 0) + int(n)
+    return idx
+
+
+def duration_text(n: ProcessNode) -> str:
+    """Lifetime in words: Unavailable unless an end event exists."""
+    if n.start is None or n.end is None:
+        return "Unavailable (no end event in the loaded logs)"
+    a, b = _dt(n.start), _dt(n.end)
+    if a is None or b is None:
+        return "Unavailable"
+    return str(timedelta(seconds=round((b - a).total_seconds(), 3)))
