@@ -1,0 +1,146 @@
+"""Every data-coverage sentence the 2.0 views, their exports and the case pack show.
+
+One place, keyed by feature, section, state and what is missing, so the
+banner, the HTML / PDF / JSON exports and the case pack say the same thing.
+Plain text (shown with Qt.PlainText, escaped in exports).  Rules: say what is
+missing, what that changes and what to do; "observed in the loaded logs",
+never "complete"; an absent event type is never explained as a Sysmon
+configuration choice; no event is not no activity.
+"""
+from __future__ import annotations
+
+from evtx_tool.analysis.coverage import REQUIREMENTS, S, Need, State
+
+FULL_LINE = "Data coverage: the event types this view uses were observed in the loaded logs."
+
+ALWAYS_PERSISTENCE = ("The logs show changes inside the period they cover. Items created before the logs begin "
+                      "do not appear, and 'deleted' means a deletion was logged.")
+
+P1 = ("No Sysmon events were found in the loaded logs. This view normally uses Sysmon for file, registry, network, "
+      "DLL and injection activity. Process starts are shown from Security 4688 instead, so this picture is "
+      "incomplete: no hashes, no activity sections, and parent links are less reliable. If Sysmon logs exist for "
+      "these machines, add them and parse again.")
+P1_NO_STARTS = ("Sysmon events were found, but no Sysmon process starts (Event ID 1) in the loaded logs. Process "
+                "starts are shown from Security 4688 instead, so this picture is incomplete: no hashes, and parent "
+                "links are less reliable.")
+P2 = ("Security 4688 events here carry no command line. Recording it is a separate Windows audit setting (Include "
+      "command line in process creation events), so command lines are Unavailable, not empty.")
+P2_SOME = ("Some Security 4688 events here carry no command line. Recording it is a separate Windows audit setting "
+           "(Include command line in process creation events), so those command lines are Unavailable, not empty.")
+P4 = ("Sysmon events were found for some hosts only (listed under Details). Processes on the other hosts are shown "
+      "from Security 4688 and marked limited.")
+P5 = ("No process start events (Sysmon 1 or Security 4688) were found in the loaded logs, so this view cannot be "
+      "used. Process creation auditing is off by default on Windows; if you have Sysmon or Security logs with it, "
+      "add them and parse again.")
+
+N1 = ("Network Provenance needs Sysmon Event ID 3 (network connection) and 22 (DNS query). No Sysmon events were "
+      "found in the loaded logs, so this view cannot be used. Sysmon is not enabled on Windows by default. If you "
+      "have Sysmon logs for these machines, add them and parse again.")
+N1_SYSMON = ("Sysmon events were found, but none of type 3 or 22 in the loaded logs, so this view cannot be used.")
+N2 = ("No DNS query events (Sysmon 22) in the loaded logs: domain columns and both DNS-based filters are "
+      "Unavailable. This is not evidence that no lookups happened.")
+N3 = ("No network connection events (Sysmon 3) in the loaded logs: connection columns and 'Resolved, no observed "
+      "connection' are Unavailable.")
+N4 = ("Sysmon network connection (3) and DNS query (22) events were found for some hosts only (listed under "
+      "Details). Rows from the other hosts are limited.")
+N_OVERLAP = ("Sysmon network connection (3) and DNS query (22) events do not overlap in time on {hosts}: the two "
+             "'no observed' filters are Unavailable there.")
+N_NO_OBSERVED = ("The 'no observed' filters need Sysmon Event ID 3 and 22 observed over the same time on a host; "
+                 "that is not the case in the loaded logs.")
+
+TASKS_NO_SECURITY = ("Security 4698 not in the loaded logs; scheduled-task creation may be hidden unless the "
+                     "TaskScheduler log is loaded.")
+TASKS_SCHEDULER_ONLY = ("Scheduled tasks: Security Event ID 4698-4702 not in the loaded logs; tasks are shown from "
+                        "the TaskScheduler log only, so this list may be incomplete.")
+
+
+def _hosts(hs) -> str:
+    return ", ".join(hs)
+
+
+def _labels(keys) -> str:
+    return " or ".join(S[k].label for k in keys)
+
+
+def _limited(n: Need) -> str:
+    return f" Limited hosts: {_hosts(n.limited_hosts)}." if n.limited_hosts else ""
+
+
+def _process_overall(n: Need) -> str:
+    if n.state is State.FULL:
+        return FULL_LINE
+    if n.state is State.UNAVAILABLE:
+        return P5
+    if not n.sysmon_seen:
+        text = P1
+    elif "sysmon_start" not in n.present:
+        text = P1_NO_STARTS
+    else:
+        text = P4 + _limited(n)
+    if n.cmdline_missing == "all":
+        text += "\n" + P2
+    elif n.cmdline_missing == "some":
+        text += "\n" + P2_SOME
+    return text
+
+
+def _network_overall(n: Need) -> str:
+    if n.state is State.FULL:
+        return FULL_LINE
+    if n.state is State.UNAVAILABLE:
+        return N1 if not n.sysmon_seen else N1_SYSMON
+    lines = []
+    if "dns" in n.missing:
+        lines.append(N2)
+    if "network" in n.missing:
+        lines.append(N3)
+    if n.no_overlap_hosts:
+        lines.append(N_OVERLAP.format(hosts=_hosts(n.no_overlap_hosts)))
+    if n.limited_hosts and not ("dns" in n.missing or "network" in n.missing):
+        lines.append(N4 + _limited(n))
+    return "\n".join(lines) or FULL_LINE
+
+
+def _section(feature: str, section: str, n: Need) -> str:
+    req = REQUIREMENTS[(feature, section)]
+    if n.state is State.FULL:
+        return FULL_LINE
+    if n.state is State.UNAVAILABLE:
+        return f"Needs {_labels(req.full + req.partial)}, not in the loaded logs."
+    absent = [h for h, s in n.per_host.items() if s is not State.FULL]
+    return f"Needs {_labels(req.full + req.partial)}, not in the loaded logs for {_hosts(absent)}."
+
+
+def _persistence(section: str, n: Need) -> str:
+    req = REQUIREMENTS[("persistence", section)]
+    if n.state is State.FULL:
+        return FULL_LINE
+    if section == "tasks":
+        if n.state is State.UNAVAILABLE:
+            return TASKS_NO_SECURITY
+        if "sec_tasks" in n.missing:
+            return TASKS_SCHEDULER_ONLY
+    if n.state is State.UNAVAILABLE:
+        return f"{req.label}: needs {_labels(req.full)}, not in the loaded logs, so this list may miss them."
+    if any(k in n.missing for k in req.full):
+        return (f"{req.label}: {_labels(req.full)} not in the loaded logs, so this list may be incomplete."
+                + _limited(n))
+    return f"{req.label}: observed for some hosts only, so this list may be incomplete." + _limited(n)
+
+
+def note(feature: str, section: str, n: Need) -> str:
+    """The coverage sentence(s) for *feature* / *section* given ``coverage.need``'s answer."""
+    if feature == "process" and section == "overall":
+        return _process_overall(n)
+    if feature == "network" and section == "overall":
+        return _network_overall(n)
+    if feature == "network" and section == "no_observed":
+        if n.state is State.FULL:
+            return FULL_LINE
+        if n.state is State.UNAVAILABLE:
+            return N_NO_OBSERVED
+        ok = [h for h, s in n.per_host.items() if s is State.FULL]
+        return f"The 'no observed' filters are available only for: {_hosts(ok)}."
+    if feature == "persistence":
+        return _persistence(section, n)
+    return _section(feature, section, n)
