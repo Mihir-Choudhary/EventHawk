@@ -513,6 +513,12 @@ class ProcessDossierWindow(QWidget):
                              self)
         self._stale.setVisible(False)
         lay.addWidget(self._stale)
+        self._notice = QLabel(self)                 # why the window shows what it shows (F-2)
+        self._notice.setTextFormat(Qt.TextFormat.PlainText)
+        self._notice.setWordWrap(True)
+        self._notice.setAccessibleName("Process Dossier notice")
+        self._notice.setVisible(False)
+        lay.addWidget(self._notice)
         self.banner = CoverageBanner(self)
         if coverage is not None:
             self.banner.set_need("process", "overall", need(coverage, "process", "overall"))
@@ -568,6 +574,9 @@ class ProcessDossierWindow(QWidget):
         self._summary.verticalHeader().setVisible(False)
         self._summary.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._summary.setWordWrap(True)
+        # Pixel scrolling: per row, the middle of a value taller than the box
+        # could never be scrolled to (Codex F-01).
+        self._summary.setVerticalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
         hh = self._summary.horizontalHeader()
         hh.setSectionResizeMode(0, hh.ResizeMode.ResizeToContents)
         hh.setStretchLastSection(True)
@@ -656,6 +665,7 @@ class ProcessDossierWindow(QWidget):
             if isinstance(t, DossierTab) and t.node.ref == ref:
                 self.tabs.setCurrentIndex(i)
                 return
+        self._notice.setVisible(False)
         tab = DossierTab(self, n, self.tabs)
         name = os.path.basename((n.image or "?").replace("\\", "/"))
         self.tabs.addTab(tab, f"{name} ({n.pid})")
@@ -667,6 +677,8 @@ class ProcessDossierWindow(QWidget):
         groups = P.search(self.index, text)
         self._results.clear()
         self._results.setVisible(True)
+        self._notice.setVisible(False)
+        self._fit_results()                         # no empty process area over the list (F-1)
         if not groups:
             QTreeWidgetItem(self._results, ["No process in the loaded logs matches that.", "", "", "", "", ""])
             return
@@ -690,6 +702,8 @@ class ProcessDossierWindow(QWidget):
                         and str(n.logon_id or "").strip().lower() == lid), key=lambda n: n.start or "")
         self._results.clear()
         self._results.setVisible(True)
+        self._notice.setVisible(False)
+        self._fit_results()                         # (F-1)
         top = QTreeWidgetItem(self._results, [f"Processes of logon session {logon_id} on {host}", "",
                                               str(len(nodes)), "", "", ""])
         if not nodes:
@@ -744,6 +758,34 @@ class ProcessDossierWindow(QWidget):
         t.resizeRowsToContents()
         self._summary_lines = lines
         self._summary.setVisible(True)
+        self._grow_summary()
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self._grow_summary)    # again once laid out: wrapped rows settle then
+
+    def show_notice(self, text: str) -> None:
+        self._notice.setText(text)
+        self._notice.setVisible(bool(text))
+
+    def _grow_summary(self) -> None:
+        """Room for the summary's rows (up to 320 px), taken from the process
+        area, then the list: it first showed ~2 of its 9 rows (F-4)."""
+        s, sp = self._summary, self._vsplit
+        if not s.isVisible():
+            return
+        need = (s.horizontalHeader().height() + 2 * s.frameWidth() + 6
+                + sum(s.rowHeight(r) for r in range(s.rowCount())))
+        want = min(need, 320)
+        sizes = sp.sizes()
+        i = sp.indexOf(s)
+        give = want - sizes[i]
+        if give <= 0:
+            return
+        for j in (sp.indexOf(self.tabs), sp.indexOf(self._results)):
+            take = min(max(0, sizes[j] - 120), give)
+            sizes[j] -= take
+            sizes[i] += take
+            give -= take
+        sp.setSizes(sizes)
 
     def summary_text(self) -> str:
         return "\n".join(self._summary_lines)
@@ -769,7 +811,13 @@ class ProcessDossierWindow(QWidget):
             if last[0] == "search":
                 self.open_search(last[1], _auto_open=False)
             elif last[0] == "all":
+                r = self._results
+                opened = {r.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 2)
+                          for i in range(r.topLevelItemCount()) if r.topLevelItem(i).isExpanded()}
                 self.open_all()
+                for i in range(r.topLevelItemCount()):          # expanded programs stay expanded (F-3)
+                    if r.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 2) in opened:
+                        r.topLevelItem(i).setExpanded(True)
             else:
                 self.open_logon(last[1], last[2])
         if getattr(self, "_summary_image", None) and self._summary.isVisibleTo(self):

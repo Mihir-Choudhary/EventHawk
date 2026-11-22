@@ -8537,24 +8537,17 @@ def _name_for_assistive_tech(w, refresh: bool = False) -> None:
         pass
 
 
-class _GridDelegate(QStyledItemDelegate):
-    """Cell lines (right and bottom) for a tree with column headers while
-    View > Grid Lines is on: a tree has no grid of its own."""
-
-    def paint(self, painter, option, index):  # noqa: N802
-        super().paint(painter, option, index)
-        if not _CalmTables.grid_on:
-            return
-        b = option.palette.color(option.palette.ColorRole.Base)
-        t = option.palette.color(option.palette.ColorRole.Text)
-        c = QColor(round(b.red() * 0.8 + t.red() * 0.2), round(b.green() * 0.8 + t.green() * 0.2),
-                   round(b.blue() * 0.8 + t.blue() * 0.2))
-        r = option.rect
-        painter.save()
-        painter.setPen(c)
-        painter.drawLine(r.left(), r.bottom(), r.right(), r.bottom())
-        painter.drawLine(r.right(), r.top(), r.right(), r.bottom())
-        painter.restore()
+def _tree_grid(view, on: bool) -> None:
+    """Cell lines for a tree with column headers: the theme's
+    QTreeView[ehGrid="true"]::item rule draws them (in C++: a Python
+    delegate doubled the repaint time of a dense tree, F-5)."""
+    if bool(view.property("ehGrid")) == bool(on):
+        return
+    view.setProperty("ehGrid", bool(on))
+    st = view.style()
+    st.unpolish(view)
+    st.polish(view)
+    view.viewport().update()
 
 
 class _CalmTables(QObject):
@@ -8587,7 +8580,8 @@ class _CalmTables(QObject):
                     obj.setAlternatingRowColors(True)
             elif (isinstance(obj, QTreeView) and not obj.isHeaderHidden()
                   and type(obj.itemDelegate()) is QStyledItemDelegate):
-                obj.setItemDelegate(_GridDelegate(obj))      # only the stock delegate is replaced
+                obj.setProperty("_eh_grid_tree", True)       # trees with their own delegate keep their look
+                _tree_grid(obj, _CalmTables.grid_on)
         return False
 
 
@@ -8597,8 +8591,8 @@ def set_grid_lines(app, on: bool) -> None:
     for w in app.allWidgets():
         if isinstance(w, QTableView):
             w.setShowGrid(_CalmTables.grid_on)
-        elif isinstance(w, QTreeView) and isinstance(w.itemDelegate(), _GridDelegate):
-            w.viewport().update()
+        elif isinstance(w, QTreeView) and w.property("_eh_grid_tree"):
+            _tree_grid(w, _CalmTables.grid_on)
 
 
 def install_calm_tables(app) -> None:
@@ -15888,6 +15882,13 @@ class MainWindow(QMainWindow):
                         win.open_ref(node.ref)
                     else:
                         self._set_status("Process Dossier: no process in the loaded logs matches this event")
+                        # Said in the window, with every program listed: it opened
+                        # blank, the reason only in this window's status bar (F-2).
+                        listed = win.tabs.count() == 0
+                        if listed:
+                            win.open_all()
+                        win.show_notice("No process in the loaded logs matches this event"
+                                        + (", so every program is listed instead." if listed else "."))
                 if search:
                     win.open_search(search)
                 if logon:

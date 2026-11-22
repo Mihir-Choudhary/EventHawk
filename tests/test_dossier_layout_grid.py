@@ -50,6 +50,8 @@ def main() -> int:
     from evtx_tool.gui import main_window as MW
     from evtx_tool.gui.process_dossier import ProcessDossierWindow
     MW.install_calm_tables(app)
+    from evtx_tool.gui import theme
+    theme.apply_theme(app, "light")   # tree grid lines come from the theme's stylesheet, as in the app
 
     print("summary box: a Field / Value table")
     win = ProcessDossierWindow(P.build(events()), None, fmt_ts=lambda t: t or "")
@@ -140,6 +142,7 @@ def main() -> int:
     t.close(); tr.close(); plain.close()
 
     print("main window: View > Grid Lines starts on")
+    MW.set_grid_lines(app, False)      # so the checks below prove MainWindow turns it on
     w = MW.MainWindow()
     check("the menu item is checked", w._act_grid.isChecked())
     check("and the switch is on", MW._CalmTables.grid_on)

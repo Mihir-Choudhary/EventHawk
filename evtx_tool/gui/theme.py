@@ -835,6 +835,11 @@ QTreeWidget::item:selected {
     background: #ddd4bc;
     color: #1e1a14;
 }
+/* View > Grid Lines on a tree with column headers (main_window._tree_grid). */
+QTreeView[ehGrid="true"]::item {
+    border-right: 1px solid #e4ddd3;
+    border-bottom: 1px solid #e4ddd3;
+}
 QTreeWidget::branch {
     background: transparent;
 }
