@@ -68,6 +68,8 @@ def main() -> int:
         print("B-04: an old dataset's late build does not end the new one")
         w._persistence_win.close()
         w._persistence_win = None
+        if getattr(w, "_session_store", None) is not None:
+            w._session_store.drop("persistence")     # this session's stored copy would open without a build
         state = {"n": 0}
 
         def staged(*a, **k):

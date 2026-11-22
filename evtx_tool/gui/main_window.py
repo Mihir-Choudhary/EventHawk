@@ -2628,10 +2628,11 @@ class _LogonSessionDialog(QDialog):
         return (u in cls._SYSTEM_USERS or u.endswith("$")
                 or u.startswith(("dwm-", "umfd-", "font driver host", "window manager")))
 
-    def __init__(self, events: list[dict], on_filter_fn, parent=None):
+    def __init__(self, events: list[dict], on_filter_fn, parent=None, sessions=None):
         super().__init__(parent)
         self._on_filter_fn   = on_filter_fn
-        self._all_sessions   = self._build_sessions(events)
+        # sessions: read back from this session's store (built earlier)
+        self._all_sessions   = sessions if sessions is not None else self._build_sessions(events)
         self._shown_sessions = list(self._all_sessions)
         self._build_ui()
         self._apply_display_filters()   # honour default checkbox state on first render
@@ -8896,6 +8897,14 @@ class MainWindow(QMainWindow):
         self._computer_norm_dlg = None
         # Which Computer names are one machine; built on first use per dataset.
         self._host_identity_cache = None
+        # Tool data of this session on disk (user 2026-11-23): deleted when
+        # EventHawk closes; a crashed session's folder goes now.
+        try:
+            from .session_store import SessionStore
+            self._session_store = SessionStore()
+        except Exception:                                          # noqa: BLE001
+            logger.exception("session store could not be created: tool data stays in memory")
+            self._session_store = None
         # JM around tabs waiting for their first load to select the anchor.
         self._around_anchor_pending: dict = {}
         self._computer_norm_jm_req_id: int = 0
@@ -15367,15 +15376,20 @@ class MainWindow(QMainWindow):
                 return
             except RuntimeError:
                 pass  # underlying C++ object was destroyed
+        stored = self._store_load("logon_sessions")
         with self._busy_wait("Please Wait — Logon Sessions",
                              "Building logon sessions…",
-                             rows=len(events), min_rows=self._LOGON_BUSY_MIN_ROWS):
+                             rows=len(events) if stored is None else 0, min_rows=self._LOGON_BUSY_MIN_ROWS):
             dlg = _LogonSessionDialog(
                 events=events,
                 on_filter_fn=self._set_session_filter,
                 parent=self,
+                sessions=stored,
             )
+        if stored is None:
+            self._store_save("logon_sessions", dlg._all_sessions)
         self._logon_sessions_dlg = dlg
+        self._own_tool_window(dlg, "_logon_sessions_dlg")
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -15595,6 +15609,55 @@ class MainWindow(QMainWindow):
         self._update_count_label()
         self._set_status(f"{label or 'Showing'}: {len(keys):,} event(s) in the grid")
 
+    # ── tool data: memory while a window shows it, disk for the session ──────
+
+    def _store_events(self):
+        return None if self._hw_model is not None else self._events
+
+    def _store_save(self, name, obj) -> None:
+        st = getattr(self, "_session_store", None)
+        if st is not None and obj is not None:
+            st.save(name, getattr(self, "_dataset_gen", 0), obj, self._store_events())
+
+    def _store_load(self, name):
+        st = getattr(self, "_session_store", None)
+        if st is None:
+            return None
+        return st.load(name, getattr(self, "_dataset_gen", 0), self._store_events())
+
+    def _store_load_index(self):
+        idx = self._store_load("process_index")
+        if idx is not None and getattr(idx, "_jm_dir", None) is not None:
+            # Juggernaut: the event -> process map was keyed by the ids of the
+            # objects of the build; read back, those ids mean nothing (and
+            # could match another object).  Rebuilt from this load's nodes.
+            idx._event_actor = {}
+            for n in idx.nodes.values():
+                for e in (n.start_ev, n.end_ev, *n.corroboration, *n.end_corroboration):
+                    if e is not None:
+                        idx._event_actor[id(e)] = n.ref
+        return idx
+
+    def _own_tool_window(self, win, attr) -> None:
+        """Closing *win* deletes it (it was only hidden: every reopen kept
+        another copy and its data alive); the reference *attr* is dropped."""
+        win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        win.destroyed.connect(lambda *_a, w=win, a=attr: self._forget_tool_window(w, a))
+
+    def _forget_tool_window(self, win, attr) -> None:
+        if attr and getattr(self, attr, None) is win:
+            setattr(self, attr, None)
+        self._v2_windows = [x for x in getattr(self, "_v2_windows", []) if x is not win]
+        QTimer.singleShot(0, self._release_tool_memory)
+
+    def _release_tool_memory(self) -> None:
+        """The process index stays in memory only while a window uses it;
+        the next open reads it from this session's folder."""
+        live = [w for w in (getattr(self, "_dossier_win", None), getattr(self, "_net_win", None))
+                if w is not None and _qt_alive(w)]
+        if not live and getattr(self, "_session_store", None) is not None:
+            self._process_index_cache = None
+
     def _v2_register(self, win) -> None:
         # The banner's Details: per host and the lost inputs (FH-06).
         try:
@@ -15767,6 +15830,11 @@ class MainWindow(QMainWindow):
         if cache is not None and cache[0] == gen:
             callback(cache[1])
             return
+        idx = self._store_load_index()               # built earlier this session: read back
+        if idx is not None:
+            self._process_index_cache = (gen, idx)
+            callback(idx)
+            return
 
         job = self._v2_job_now()
 
@@ -15774,6 +15842,7 @@ class MainWindow(QMainWindow):
             if idx is None or getattr(self, "_dataset_gen", 0) != gen:
                 return                                 # an older dataset's (its job is over too)
             self._process_index_cache = (gen, idx)     # kept even when cancelled: the next open is instant
+            self._store_save("process_index", idx)
             if self._v2_job_now() != job:
                 return
             self._set_status("")
@@ -15837,6 +15906,7 @@ class MainWindow(QMainWindow):
         win.ps_events = self._ps_events_for_node
         win.session_for = self._session_for_node
         self._dossier_win = win
+        self._own_tool_window(win, "_dossier_win")
         self._v2_register(win)
         return win
 
@@ -15995,8 +16065,13 @@ class MainWindow(QMainWindow):
 
     def _open_net_provenance(self, idx, events, cov) -> None:
         from evtx_tool.analysis.net_provenance import build, DEFAULT_WINDOW_S
+        res = self._store_load("net")
+        if res is not None:                          # built earlier this session
+            self._v2_busy_done()
+            self._show_net_provenance(res, idx, events, cov)
+            return
         self._v2_build("Network Provenance", lambda: build(idx, events, DEFAULT_WINDOW_S, coverage=cov),
-                       lambda res: self._show_net_provenance(res, idx, events, cov))
+                       lambda res: (self._store_save("net", res), self._show_net_provenance(res, idx, events, cov)))
 
     def _show_net_provenance(self, res, idx, events, cov) -> None:
         from evtx_tool.analysis.net_provenance import build
@@ -16012,6 +16087,7 @@ class MainWindow(QMainWindow):
         win.threat_intel = self._threat_intel_for
         win.add_to_case = lambda ref, snap: self.add_to_case(ref, snap)
         self._net_win = win
+        self._own_tool_window(win, "_net_win")
         self._v2_register(win)
         win.show()
         win.raise_()
@@ -16050,10 +16126,15 @@ class MainWindow(QMainWindow):
         from evtx_tool.gui.persistence_window import PersistenceWindow
 
         def _go(cov):
+            res = self._store_load("persistence")
+            if res is not None:                      # built earlier this session
+                self._v2_busy_done()
+                _show(res, cov)
+                return
             self._v2_busy("Reading the logon sessions the items name…")
             logons = self._logon_events_for(events)
             self._v2_build("Persistence", lambda: build(events, sessions=build_sessions(logons), coverage=cov),
-                           lambda res: _show(res, cov))
+                           lambda res: (self._store_save("persistence", res), _show(res, cov)))
 
         def _show(res, cov):
             old = getattr(self, "_persistence_win", None)
@@ -16064,6 +16145,7 @@ class MainWindow(QMainWindow):
             win.around = lambda ev: self._open_around_tab(ev, timedelta(minutes=5), timedelta(minutes=5), "host")
             win.add_to_case = lambda ref, snap: self.add_to_case(ref, snap)
             self._persistence_win = win
+            self._own_tool_window(win, "_persistence_win")
             self._v2_register(win)
             win.show()
             win.raise_()
@@ -16093,6 +16175,7 @@ class MainWindow(QMainWindow):
 
         dlg = SystemActivityDialog(res, parent=self, around=_around, digits=get_ts_precision(), events=events)
         self._system_activity_dlg = dlg
+        self._own_tool_window(dlg, "_system_activity_dlg")
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -16105,6 +16188,7 @@ class MainWindow(QMainWindow):
         """
         dlg = _WifiHistoryDialog(events=events, truncated=truncated, parent=self)
         self._wifi_history_dlg = dlg
+        self._own_tool_window(dlg, "_wifi_history_dlg")
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -16474,12 +16558,24 @@ class MainWindow(QMainWindow):
         idx = getattr(self, "_process_index_cache", None)
         if idx is not None and idx[0] == getattr(self, "_dataset_gen", 0):
             extra["process_index"] = idx[1]
+        else:
+            loaded = self._store_load_index()        # its window is closed: this session's copy on disk
+            if loaded is not None:
+                extra["process_index"] = loaded
         pw = getattr(self, "_persistence_win", None)
         if pw is not None and _qt_alive(pw) and not pw.out_of_date:
             extra["persistence"] = pw.result
+        else:
+            res = self._store_load("persistence")
+            if res is not None:
+                extra["persistence"] = res
         nw = getattr(self, "_net_win", None)
         if nw is not None and _qt_alive(nw) and not nw.out_of_date:
             extra["netprov"] = nw.result
+        else:
+            res = self._store_load("net")
+            if res is not None:
+                extra["netprov"] = res
         if isinstance(getattr(self, "_iocs", None), dict):
             extra["iocs"] = self._iocs
         return ResolveContext(events=[] if self._hw_model is not None else list(self._events or []), extra=extra)
@@ -17185,6 +17281,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._logon_sessions_dlg = dlg
+        self._own_tool_window(dlg, "_logon_sessions_dlg")
         if busy:
             busy.dismiss()
         dlg.show()
@@ -21106,6 +21203,9 @@ class MainWindow(QMainWindow):
             self._close_wait_timer.start()
             return
         self._remove_pending_parquet_dirs()          # every thread has ended
+        st = getattr(self, "_session_store", None)
+        if st is not None:
+            st.close()                               # this session's tool data goes with it
         event.accept()
 
     def _remove_pending_parquet_dirs(self) -> None:

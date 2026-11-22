@@ -114,6 +114,8 @@ def main() -> int:
 
         print("failures are reported (were silent)")
         w._process_index_cache = None
+        if getattr(w, "_session_store", None) is not None:
+            w._session_store.drop("process_index")   # this session's stored copy would open without a build
 
         def boom(*a, **k):
             raise RuntimeError("index-test-failure")
