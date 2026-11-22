@@ -18,7 +18,8 @@ import os
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QKeyEvent
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+                               QSplitter, QToolButton,
                                QTableWidget, QTableWidgetItem, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
@@ -54,6 +55,94 @@ _WMI_NOTE = "Sysmon WMI events (19, 20, 21) do not name a process; see the Persi
 
 _READ_FAIL = ("Could not be read: {err}. This is a read failure, not an absence of events: the events of this "
               "section are not shown.")
+
+
+def kv_table(parent, name: str) -> "QTableWidget":
+    """A read-only Field / Value table: one value per line inside a cell, rows
+    as tall as their text, scrolled by pixel (a tall value is reachable)."""
+    t = QTableWidget(0, 2, parent)
+    t.setHorizontalHeaderLabels(["Field", "Value"])
+    t.setAccessibleName(name)
+    t.verticalHeader().setVisible(False)
+    t.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+    t.setWordWrap(True)
+    t.setVerticalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+    hh = t.horizontalHeader()
+    hh.setSectionResizeMode(0, hh.ResizeMode.ResizeToContents)
+    hh.setStretchLastSection(True)
+    hh.sectionResized.connect(lambda *_a: t.resizeRowsToContents())
+    t.setMinimumHeight(60)
+    return t
+
+
+def fill_kv(t, rows) -> None:
+    t.setRowCount(0)
+    t.setRowCount(len(rows))
+    top = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+    for r, (k, v) in enumerate(rows):
+        for c, text in enumerate((k, v)):
+            it = QTableWidgetItem(str(text))
+            it.setTextAlignment(top)
+            t.setItem(r, c, it)
+    t.resizeRowsToContents()
+
+
+class Panel(QFrame):
+    """A titled box that can be collapsed to its title bar or hidden."""
+    hidden_by_user = Signal()
+
+    def __init__(self, title: str, body, parent=None):
+        super().__init__(parent)
+        self.body = body
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.header = QFrame(self)
+        self.header.setObjectName("dossierPanelHeader")
+        self.header.setStyleSheet("QFrame#dossierPanelHeader { background: palette(button); }")
+        hl = QHBoxLayout(self.header)
+        hl.setContentsMargins(4, 2, 4, 2)
+        self.btn_collapse = QToolButton(self.header)
+        self.btn_collapse.setArrowType(Qt.ArrowType.DownArrow)
+        self.btn_collapse.setAutoRaise(True)
+        self.btn_collapse.clicked.connect(lambda: self.set_collapsed(not self.collapsed))
+        hl.addWidget(self.btn_collapse)
+        self.title = QLabel(title, self.header)
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        f = self.title.font()
+        f.setBold(True)
+        self.title.setFont(f)
+        hl.addWidget(self.title, 1)
+        self.extra = QHBoxLayout()
+        hl.addLayout(self.extra)
+        self.btn_hide = QPushButton("Hide", self.header)
+        self.btn_hide.clicked.connect(self._hide_clicked)
+        hl.addWidget(self.btn_hide)
+        lay.addWidget(self.header)
+        body.setParent(self)
+        lay.addWidget(body, 1)
+        self.collapsed = False
+        self._name = title
+        self._names()
+
+    def _names(self) -> None:
+        self.btn_collapse.setAccessibleName(("Expand " if self.collapsed else "Collapse ") + self._name)
+        self.btn_collapse.setToolTip(("Expand " if self.collapsed else "Collapse ") + self._name.lower())
+        self.btn_hide.setAccessibleName("Hide " + self._name)
+
+    def set_title(self, text: str) -> None:
+        self.title.setText(text)
+
+    def set_collapsed(self, on: bool) -> None:
+        self.collapsed = bool(on)
+        self.body.setVisible(not self.collapsed)
+        self.btn_collapse.setArrowType(Qt.ArrowType.RightArrow if self.collapsed else Qt.ArrowType.DownArrow)
+        self.setMaximumHeight(self.header.sizeHint().height() if self.collapsed else 16777215)
+        self._names()
+
+    def _hide_clicked(self) -> None:
+        self.hide()
+        self.hidden_by_user.emit()
 
 
 class _PageLoader(QThread):
@@ -100,17 +189,19 @@ class DossierTab(QWidget):
             brow.addWidget(b)
         brow.addStretch()
         rl.addLayout(brow)
-        self.ident = QPlainTextEdit(right)
-        self.ident.setReadOnly(True)
-        self.ident.setAccessibleName("Process details")
-        rl.addWidget(self.ident, 2)
-        self.sections = QTabWidget(right)
+        vs = QSplitter(Qt.Orientation.Vertical, right)
+        vs.setChildrenCollapsible(False)
+        self.ident = kv_table(vs, "Process details")    # Field / Value, like the summary (user 2026-11-23)
+        self._ident_rows: list = []
+        self.sections = QTabWidget(vs)
         self.sections.setAccessibleName("Activity sections")
         self._sec_widgets: dict = {}
         for s in P.SECTIONS + ("wmi", "powershell", "session"):
             self._add_section(s)
         self.sections.currentChanged.connect(lambda i: self._ensure(self._sec_at(i)))
-        rl.addWidget(self.sections, 3)
+        vs.setStretchFactor(0, 2)
+        vs.setStretchFactor(1, 3)
+        rl.addWidget(vs, 1)
         lay.addWidget(split)
         self._build_tree()
         self._render_identity()
@@ -205,10 +296,11 @@ class DossierTab(QWidget):
 
     def _render_identity(self) -> None:
         rows = identity_pairs(self.node, self.index, self.win.fmt_ts)
-        self.ident.setPlainText("\n".join(f"{k}: {v}" for k, v in rows))
+        self._ident_rows = list(rows)
+        fill_kv(self.ident, self._ident_rows)
 
     def identity_text(self) -> str:
-        return self.ident.toPlainText()
+        return "\n".join(f"{k}: {v}" for k, v in self._ident_rows)
 
     # ── sections ─────────────────────────────────────────────────────────────
 
@@ -545,72 +637,150 @@ class ProcessDossierWindow(QWidget):
             e.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
             srow.addWidget(e)
         lay.addLayout(srow)
-        # The list, the program summary and the process tabs share one
-        # vertical splitter: each can be dragged larger (the summary was a
-        # fixed 150 px block, user 2026-11-23).
-        self._vsplit = QSplitter(Qt.Orientation.Vertical, self)
-        self._vsplit.setChildrenCollapsible(False)
-        self._vsplit.setHandleWidth(7)
-        # A visible grip: the bare handle could not be seen, so nobody knew
-        # the boxes could be resized.
-        self._vsplit.setObjectName("dossierSplit")     # scoped: the tabs' own splitters keep their look
-        self._vsplit.setStyleSheet("QSplitter#dossierSplit::handle { background: palette(mid); margin: 2px 0px;"
-                                   " border-radius: 2px; }")
-        self._results = QTreeWidget(self._vsplit)
+        self._btn_show_sum = QPushButton("Program summary", self)
+        self._btn_show_proc = QPushButton("Process details", self)
+        for btn, name in ((self._btn_show_sum, "Show the program summary"),
+                          (self._btn_show_proc, "Show the process details"))[::-1]:
+            btn.setCheckable(True)
+            btn.setChecked(True)
+            btn.setAccessibleName(name)
+            btn.setToolTip(name)
+            srow.insertWidget(2, btn)
+        self._btn_show_sum.toggled.connect(lambda on: self._want("sum", on))
+        self._btn_show_proc.toggled.connect(lambda on: self._want("proc", on))
+        # Layout (user 2026-11-23: the program summary and the process both sat
+        # under the list, at the bottom): the list on the left, always in
+        # view; on the right the program summary above the process, each a box
+        # that can be collapsed to its title or hidden.  One process at a time,
+        # Back / Forward to the ones viewed before (no second tab bar).
+        self._hsplit = QSplitter(Qt.Orientation.Horizontal, self)
+        self._hsplit.setChildrenCollapsible(False)
+        self._results = QTreeWidget(self._hsplit)
         self._results.setHeaderLabels(["Program", "Command line", "Instances", "First seen", "Last seen", "Hosts"])
         self._results.setAccessibleName("Search results")
-        self._results.setMinimumHeight(60)
-        self._results.setColumnWidth(0, 300)        # program paths were cut at ~100 px
-        self._results.setColumnWidth(1, 320)
+        self._results.setMinimumWidth(240)
+        self._results.setColumnWidth(0, 280)
+        self._results.setColumnWidth(1, 220)
         self._results.itemActivated.connect(self._on_result)
+        self._results.itemClicked.connect(self._on_result)     # one click shows it
         self._results.itemExpanded.connect(self._fill_program)
         self._programs: dict = {}                  # open_all: program key -> its instances
         self._results.setVisible(False)
-        # Field / Value, one value per line inside a cell: the plain-text
-        # block ran every value together (user 2026-11-23).
-        self._summary = QTableWidget(0, 2, self._vsplit)
-        self._summary.setHorizontalHeaderLabels(["Field", "Value"])
-        self._summary.setAccessibleName("Program summary")
-        self._summary.verticalHeader().setVisible(False)
-        self._summary.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._summary.setWordWrap(True)
-        # Pixel scrolling: per row, the middle of a value taller than the box
-        # could never be scrolled to (Codex F-01).
-        self._summary.setVerticalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
-        hh = self._summary.horizontalHeader()
-        hh.setSectionResizeMode(0, hh.ResizeMode.ResizeToContents)
-        hh.setStretchLastSection(True)
-        # Row heights follow the Value column's real width (measured while
-        # it was narrow, wrapped rows came out far too tall).
-        hh.sectionResized.connect(lambda *_a: self._summary.resizeRowsToContents())
-        self._summary.setMinimumHeight(60)
-        self._summary.setVisible(False)
+        right = QWidget(self._hsplit)
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        self._hint = QLabel(right)
+        self._hint.setTextFormat(Qt.TextFormat.PlainText)
+        self._hint.setWordWrap(True)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hint.setAccessibleName("Process Dossier hint")
+        rl.addWidget(self._hint, 1)
+        self._vsplit = QSplitter(Qt.Orientation.Vertical, right)
+        self._vsplit.setChildrenCollapsible(False)
+        rl.addWidget(self._vsplit, 1)
+        self._summary = kv_table(None, "Program summary")
         self._summary_lines: list = []
-        self.tabs = QTabWidget(self._vsplit)
-        self.tabs.setTabsClosable(True)
+        self._sum_panel = Panel("Program summary", self._summary, self._vsplit)
+        self.tabs = QTabWidget()                    # the processes viewed (history); its tab bar is hidden
+        self.tabs.tabBar().hide()
+        self.tabs.setDocumentMode(True)
         self.tabs.tabCloseRequested.connect(self._close_tab)
-        for i in range(3):
-            self._vsplit.setStretchFactor(i, (0, 0, 1)[i])
-        lay.addWidget(self._vsplit, 1)
+        self.tabs.currentChanged.connect(lambda _i: self._update_panels())
+        self._proc_panel = Panel("Process", self.tabs, self._vsplit)
+        self._btn_back = QPushButton("◀ Back", self._proc_panel.header)
+        self._btn_fwd = QPushButton("Forward ▶", self._proc_panel.header)
+        self._btn_close = QPushButton("Close", self._proc_panel.header)
+        for btn, name, slot in ((self._btn_back, "Back to the process viewed before", lambda: self._step(-1)),
+                                (self._btn_fwd, "Forward to the next process viewed", lambda: self._step(1)),
+                                (self._btn_close, "Close this process",
+                                 lambda: self._close_tab(self.tabs.currentIndex()))):
+            btn.setAccessibleName(name)
+            btn.setToolTip(name)
+            btn.clicked.connect(slot)
+            self._proc_panel.extra.addWidget(btn)
+        self._sum_panel.hidden_by_user.connect(lambda: self._btn_show_sum.setChecked(False))
+        self._proc_panel.hidden_by_user.connect(lambda: self._btn_show_proc.setChecked(False))
+        self._vsplit.setStretchFactor(0, 1)
+        self._vsplit.setStretchFactor(1, 2)
+        self._hsplit.setStretchFactor(0, 2)
+        self._hsplit.setStretchFactor(1, 3)
+        self._hsplit.setSizes([520, 780])
+        lay.addWidget(self._hsplit, 1)
+        self._update_panels()
 
-    def _fit_results(self) -> None:
-        """The list takes the window while no process is open, a strip above
-        the process once one is."""
-        has = self.tabs.count() > 0
-        self.tabs.setVisible(has)
-        if has == getattr(self, "_had_tabs", None):
-            return                                  # keep the analyst's own handle positions
-        self._had_tabs = has
-        h = max(self._vsplit.height(), 600)
-        self._vsplit.setSizes([170, 160, h] if has else [h, 160, 0])
+    HISTORY = 30                                    # processes kept for Back / Forward
+
+    def _want(self, which: str, on: bool) -> None:
+        self._update_panels()
+        if on and which == "sum":
+            self._size_summary()
+
+    def _update_panels(self) -> None:
+        """Show each box when it has something and the analyst has not hidden
+        it; with neither, say what to do (never a blank area)."""
+        has_sum = bool(getattr(self, "_summary_image", None))
+        has_proc = self.tabs.count() > 0
+        show_sum = has_sum and self._btn_show_sum.isChecked()
+        show_proc = has_proc and self._btn_show_proc.isChecked()
+        appeared = show_proc and show_sum and not (self._proc_panel.isVisibleTo(self)
+                                                   and self._sum_panel.isVisibleTo(self))
+        self._sum_panel.setVisible(show_sum)
+        self._proc_panel.setVisible(show_proc)
+        if appeared:                                # both boxes now: give the summary its rows
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self._size_summary)
+        self._btn_show_sum.setEnabled(has_sum)
+        self._btn_show_proc.setEnabled(has_proc)
+        self._vsplit.setVisible(show_sum or show_proc)
+        self._hint.setVisible(not (show_sum or show_proc))
+        if has_sum or has_proc:
+            self._hint.setText("The program summary and the process details are hidden: use the "
+                               "\"Program summary\" and \"Process details\" buttons above to show them.")
+        else:
+            self._hint.setText("Select a program in the list for its summary, or one of its instances (PID) "
+                               "for the process: its tree, details and activity.")
+        i, n = self.tabs.currentIndex(), self.tabs.count()
+        self._btn_back.setEnabled(i > 0)
+        self._btn_fwd.setEnabled(0 <= i < n - 1)
+        t = self.current()
+        if t is not None:
+            nd = t.node
+            name = os.path.basename((nd.image or "?").replace("\\", "/"))
+            self._proc_panel.set_title(f"Process: {name}  PID {nd.pid}  on {nd.host or 'Unavailable'}"
+                                       + (f"   ({i + 1} of {n} viewed)" if n > 1 else ""))
+
+    _fit_results = _update_panels                  # older name used by the list builders
+
+    def _step(self, d: int) -> None:
+        i = self.tabs.currentIndex() + d
+        if 0 <= i < self.tabs.count():
+            self.tabs.setCurrentIndex(i)
 
     def _close_tab(self, i: int) -> None:
+        if not 0 <= i < self.tabs.count():
+            return
+        w = self.tabs.widget(i)
         self.tabs.removeTab(i)
-        if self.tabs.count() == 0:
-            if self._results.isVisibleTo(self):
-                self._fit_results()
-            else:
-                self.open_all()                    # never leave the window blank
+        if w is not None:
+            w.deleteLater()
+        if self.tabs.count() == 0 and not self._results.isVisibleTo(self):
+            self.open_all()                        # never leave the window blank
+        self._update_panels()
+
+    def _size_summary(self) -> None:
+        """With the process shown too, the summary gets room for its rows (up
+        to 45 % of the height); it first showed ~2 of its 9 rows (F-4)."""
+        s, sp = self._summary, self._vsplit
+        if not (self._sum_panel.isVisibleTo(self) and self._proc_panel.isVisibleTo(self)) \
+                or self._sum_panel.collapsed:
+            return
+        need = (self._sum_panel.header.sizeHint().height() + s.horizontalHeader().height()
+                + 2 * s.frameWidth() + 6 + sum(s.rowHeight(r) for r in range(s.rowCount())))
+        total = sum(sp.sizes()) or max(sp.height(), 600)
+        want = max(120, min(need, int(total * 0.45)))
+        sizes = sp.sizes()
+        if sizes[0] < want or sizes[1] < 200:      # the process box just appeared with no height yet
+            sp.setSizes([want, max(total - want, 200)])
 
     def open_all(self) -> None:
         """Every program in the loaded logs, most instances first; its instances
@@ -660,17 +830,36 @@ class ProcessDossierWindow(QWidget):
         n = self.index.nodes.get(ref)
         if n is None:
             return
+        self._notice.setVisible(False)
         for i in range(self.tabs.count()):
             t = self.tabs.widget(i)
             if isinstance(t, DossierTab) and t.node.ref == ref:
                 self.tabs.setCurrentIndex(i)
+                self._context_summary(n)
                 return
-        self._notice.setVisible(False)
+        # Viewing a new process drops the ones ahead of it (as a browser does).
+        while self.tabs.count() > self.tabs.currentIndex() + 1:
+            self._close_quiet(self.tabs.count() - 1)
+        while self.tabs.count() >= self.HISTORY:
+            self._close_quiet(0)
         tab = DossierTab(self, n, self.tabs)
         name = os.path.basename((n.image or "?").replace("\\", "/"))
         self.tabs.addTab(tab, f"{name} ({n.pid})")
         self.tabs.setCurrentWidget(tab)
-        self._fit_results()
+        self._btn_show_proc.setChecked(True)
+        self._context_summary(n)
+        self._update_panels()
+
+    def _close_quiet(self, i: int) -> None:
+        w = self.tabs.widget(i)
+        self.tabs.removeTab(i)
+        if w is not None:
+            w.deleteLater()
+
+    def _context_summary(self, node) -> None:
+        """The program of the process shown, above it (unless hidden)."""
+        if node.image and self._btn_show_sum.isChecked() and getattr(self, "_summary_image", None) != node.image:
+            self.show_summary(node.image)
 
     def open_search(self, text: str, _auto_open: bool = True) -> None:
         self._last_list = ("search", text)
@@ -745,47 +934,19 @@ class ProcessDossierWindow(QWidget):
                 ("Users", "\n".join(users) or "Unavailable"),
                 ("Hosts", "\n".join(a.hosts) or "Unavailable"),
                 ("Activity", "\n".join(acts) or "none in the loaded logs")]
-        t = self._summary
-        t.setRowCount(0)
-        t.setRowCount(len(rows))
-        for r, (k, v) in enumerate(rows):
-            key = QTableWidgetItem(k)
-            key.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            val = QTableWidgetItem(v)
-            val.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-            t.setItem(r, 0, key)
-            t.setItem(r, 1, val)
-        t.resizeRowsToContents()
+        fill_kv(self._summary, rows)
         self._summary_lines = lines
-        self._summary.setVisible(True)
-        self._grow_summary()
+        self._sum_panel.set_title(f"Program summary: {os.path.basename((a.image or '?').replace(chr(92), '/'))}"
+                                  f"  ({a.instances:,} instance{'s' if a.instances != 1 else ''})")
+        self._btn_show_sum.setChecked(True)
+        self._update_panels()
+        self._size_summary()
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(0, self._grow_summary)    # again once laid out: wrapped rows settle then
+        QTimer.singleShot(0, self._size_summary)    # again once laid out: wrapped rows settle then
 
     def show_notice(self, text: str) -> None:
         self._notice.setText(text)
         self._notice.setVisible(bool(text))
-
-    def _grow_summary(self) -> None:
-        """Room for the summary's rows (up to 320 px), taken from the process
-        area, then the list: it first showed ~2 of its 9 rows (F-4)."""
-        s, sp = self._summary, self._vsplit
-        if not s.isVisible():
-            return
-        need = (s.horizontalHeader().height() + 2 * s.frameWidth() + 6
-                + sum(s.rowHeight(r) for r in range(s.rowCount())))
-        want = min(need, 320)
-        sizes = sp.sizes()
-        i = sp.indexOf(s)
-        give = want - sizes[i]
-        if give <= 0:
-            return
-        for j in (sp.indexOf(self.tabs), sp.indexOf(self._results)):
-            take = min(max(0, sizes[j] - 120), give)
-            sizes[j] -= take
-            sizes[i] += take
-            give -= take
-        sp.setSizes(sizes)
 
     def summary_text(self) -> str:
         return "\n".join(self._summary_lines)
@@ -820,8 +981,10 @@ class ProcessDossierWindow(QWidget):
                         r.topLevelItem(i).setExpanded(True)
             else:
                 self.open_logon(last[1], last[2])
-        if getattr(self, "_summary_image", None) and self._summary.isVisibleTo(self):
+        if getattr(self, "_summary_image", None):
+            keep = self._btn_show_sum.isChecked()
             self.show_summary(self._summary_image)
+            self._btn_show_sum.setChecked(keep)
         for i in range(self.tabs.count()):
             t = self.tabs.widget(i)
             if isinstance(t, DossierTab):

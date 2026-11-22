@@ -3,8 +3,11 @@
 * The program summary (Program, Instances, First start, ...) was one block of
   plain text capped at 150 px: it could not be enlarged and its values ran
   together.  It is a Field / Value table now (one value per line inside a
-  cell), and the list, the summary and the process tabs share one vertical
-  splitter, so each can be dragged larger.
+  cell); the process details too.
+* Layout (user 2026-11-23: summary and process both sat under the list): the
+  list on the left, the program summary above the process on the right, each
+  a box that collapses to its title or hides; one process at a time with
+  Back / Forward (no second tab bar).
 * Grid lines are on by default, for every table and for every tree that shows
   column headers (trees have no grid of their own); View > Grid Lines still
   turns them all off.  A tree without headers (a plain navigation tree) is
@@ -74,33 +77,84 @@ def main() -> int:
     check("the summary text is unchanged for exports and tests", "Instances: 3" in win.summary_text(),
           win.summary_text()[:80])
 
-    print("summary box can be enlarged")
-    sp = getattr(win, "_vsplit", None)
-    check("list, summary and process tabs share one vertical splitter",
+    print("layout: list left, program summary above the process on the right (user 2026-11-23)")
+    hs, sp = getattr(win, "_hsplit", None), getattr(win, "_vsplit", None)
+    check("the list and the details sit side by side",
+          isinstance(hs, QSplitter) and hs.orientation() == Qt.Orientation.Horizontal
+          and hs.indexOf(win._results) == 0 and hs.widget(1).isAncestorOf(win._summary))
+    check("summary and process share one vertical splitter on the right",
           isinstance(sp, QSplitter) and sp.orientation() == Qt.Orientation.Vertical
-          and sp.indexOf(win._results) >= 0 and sp.indexOf(win._summary) >= 0 and sp.indexOf(win.tabs) >= 0)
+          and sp.widget(0).isAncestorOf(win._summary) and sp.widget(1).isAncestorOf(win.tabs))
     check("the summary has no height cap", win._summary.maximumHeight() > 2000, str(win._summary.maximumHeight()))
-    check("the list has no height cap", win._results.maximumHeight() > 2000, str(win._results.maximumHeight()))
-    if isinstance(sp, QSplitter):
-        i = sp.indexOf(win._summary)
-        before = sp.sizes()[i]
-        sp.moveSplitter(sp.handle(i + 1).pos().y() + 200 if i + 1 < sp.count() else 0, i + 1)
-        app.processEvents()
-        check("dragging the handle below the summary enlarges it", sp.sizes()[i] > before,
-              f"{before} -> {sp.sizes()[i]}")
     win.open_all()
     app.processEvents()
+    check("no process open: the right side says what to do, no blank area",
+          win._results.isVisibleTo(win) and win._sum_panel.isVisibleTo(win) or win._hint.isVisibleTo(win))
+    b = win._results.topLevelItem(0)
+    b.setExpanded(True)
+    app.processEvents()
+    win._results.itemClicked.emit(b.child(0), 0)            # one click
+    app.processEvents()
+    check("one click on an instance shows its process", win.current() is not None
+          and win._proc_panel.isVisibleTo(win))
+    check("the list stays in view beside it", win._results.isVisibleTo(win) and win._results.width() > 200,
+          str(win._results.width()))
+    check("its program summary sits above the process",
+          win._sum_panel.isVisibleTo(win) and win._sum_panel.y() < win._proc_panel.y()
+          and "b.exe" in win._sum_panel.title.text(), win._sum_panel.title.text())
+    check("no second tab bar: processes are not tabs", not win.tabs.tabBar().isVisibleTo(win))
+    check("the process box names the process", "PID" in win._proc_panel.title.text(), win._proc_panel.title.text())
     if isinstance(sp, QSplitter):
-        check("no process open: the process area is hidden and the list has the room",
-              not win.tabs.isVisible() and sp.sizes()[sp.indexOf(win._results)] > 300, str(sp.sizes()))
-        b = win._results.topLevelItem(0)
-        b.setExpanded(True)
+        before = sp.sizes()[0]
+        sp.moveSplitter(sp.handle(1).pos().y() + 120, 1)
         app.processEvents()
-        win._on_result(b.child(0), 0)
-        app.processEvents()
-        check("a process opened: the process area takes most of the room",
-              win.tabs.isVisible() and sp.sizes()[sp.indexOf(win.tabs)] > sp.sizes()[sp.indexOf(win._results)],
-              str(sp.sizes()))
+        check("dragging the handle enlarges the summary", sp.sizes()[0] > before, f"{before} -> {sp.sizes()[0]}")
+
+    print("collapse, hide and show again")
+    sm = win._sum_panel
+    sm.btn_collapse.click()
+    app.processEvents()
+    check("collapse leaves only the title bar", sm.collapsed and not win._summary.isVisibleTo(win)
+          and sm.height() <= sm.header.sizeHint().height() + 4, str(sm.height()))
+    sm.btn_collapse.click()
+    app.processEvents()
+    check("expand shows it again", not sm.collapsed and win._summary.isVisibleTo(win))
+    sm.btn_hide.click()
+    app.processEvents()
+    check("hide removes the box, the button above unchecks", not sm.isVisibleTo(win)
+          and not win._btn_show_sum.isChecked())
+    win._btn_show_sum.click()
+    app.processEvents()
+    check("the button above brings it back", sm.isVisibleTo(win))
+    win._proc_panel.btn_hide.click()
+    win._sum_panel.btn_hide.click()
+    app.processEvents()
+    check("both hidden: the right side says how to show them", win._hint.isVisibleTo(win)
+          and "hidden" in win._hint.text(), win._hint.text())
+    win._btn_show_proc.click()
+    win._btn_show_sum.click()
+    app.processEvents()
+
+    print("Back / Forward over the processes viewed")
+    first = win.current().node.ref
+    win._results.itemClicked.emit(b.child(1), 0)
+    app.processEvents()
+    second = win.current().node.ref
+    win._btn_back.click()
+    app.processEvents()
+    check("Back returns to the process viewed before", win.current().node.ref == first and first != second)
+    win._btn_fwd.click()
+    app.processEvents()
+    check("Forward goes to the next one", win.current().node.ref == second)
+    win._btn_close.click()
+    app.processEvents()
+    check("Close drops the process shown, the one before is shown", win.current().node.ref == first)
+
+    print("process details: a Field / Value table")
+    d = win.current().ident
+    check("the process details are a table", isinstance(d, QTableWidget) and d.columnCount() == 2)
+    check("details text unchanged for exports and tests", win.current().identity_text().startswith("Image:")
+          or "Image: " in win.current().identity_text(), win.current().identity_text()[:60])
     win.close()
 
     print("grid lines on by default")

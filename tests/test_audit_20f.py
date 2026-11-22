@@ -61,7 +61,7 @@ def main() -> int:
 
     def part(w, x):
         sp = w._vsplit
-        return sp.sizes()[sp.indexOf(x)]
+        return next(sp.sizes()[i] for i in range(sp.count()) if sp.widget(i).isAncestorOf(x))
 
     print("F-1: a search or logon list with no process open has the room")
     for label, act in (("search", lambda w: w.open_search("b.exe")),
@@ -71,7 +71,8 @@ def main() -> int:
         act(w)
         app.processEvents()
         check(f"{label}: no empty process area, the list has the room",
-              not w.tabs.isVisibleTo(w) and part(w, w._results) > 400, str(w._vsplit.sizes()))
+              not w._proc_panel.isVisibleTo(w) and w._results.isVisibleTo(w) and w._hint.isVisibleTo(w),
+              w._hint.text()[:60])
         w.close()
 
     print("F-2: an event that matches no process")
@@ -123,14 +124,31 @@ def main() -> int:
           f"{again.isExpanded()} {again.childCount()}")
     w.close()
 
-    print("F-4: the summary first appears tall enough for its rows")
+    print("F-4: with the process shown too, the summary opens tall enough for its rows")
     w = mk()
     w.open_all()
-    w.show_summary("C:\\x\\b.exe")
+    top = w._results.topLevelItem(0)
+    top.setExpanded(True)
+    w._on_result(top.child(0), 0)
     app.processEvents()
     s = w._summary
     need = s.horizontalHeader().height() + sum(s.rowHeight(r) for r in range(s.rowCount()))
-    check("all 9 rows fit when first shown", part(w, s) >= need, f"{part(w, s)} < {need}")
+    cap = int(sum(w._vsplit.sizes()) * 0.45)
+    check("all 9 rows fit (or 45 % of the height when they need more)", part(w, s) >= min(need, cap),
+          f"{part(w, s)} < min({need}, {cap})")
+    w.close()
+    w = mk()                                    # the usual order: the program first, then one of its PIDs
+    w.open_all()
+    top = w._results.topLevelItem(0)
+    w._on_result(top, 0)
+    top.setExpanded(True)
+    app.processEvents()
+    w._on_result(top.child(0), 0)
+    app.processEvents()
+    s = w._summary
+    cap = int(sum(w._vsplit.sizes()) * 0.45)
+    check("program then PID: the summary keeps room for its rows", part(w, s) >= min(need, cap),
+          f"{part(w, s)} < min({need}, {cap})")
     w.close()
 
     print("Codex F-01: every line of a tall value can be scrolled to")

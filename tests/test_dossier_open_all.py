@@ -54,8 +54,8 @@ def main() -> int:
         names = [it.text(0) for it in tops]
         check("one row per program, most instances first", names == ["C:\\x\\b.exe", "C:\\x\\a.exe"], str(names))
         check("instance counts", [it.text(2) for it in tops] == ["3", "1"], str([it.text(2) for it in tops]))
-        check("the list is not squeezed while no process is open (process area hidden)",
-              not win.tabs.isVisibleTo(win), str(win._vsplit.sizes()))
+        check("no process open: no empty process area, the right side says what to do",
+              not win._proc_panel.isVisibleTo(win) and win._hint.isVisibleTo(win), win._hint.text()[:60])
         b = tops[0]
         b.setExpanded(True)
         app.processEvents()
@@ -65,12 +65,12 @@ def main() -> int:
         if refs and refs[0] is not None:
             win._on_result(b.child(0), 0)
             check("picking an instance opens its tree and details", win.tabs.count() == 1)
-            check("the list shrinks once a process is open", win.tabs.isVisibleTo(win)
-                  and win._vsplit.sizes()[0] <= 170, str(win._vsplit.sizes()))
-            win.tabs.tabCloseRequested.emit(0)          # the tab's close button
+            check("the process shows beside the list", win._proc_panel.isVisibleTo(win)
+                  and win._results.isVisibleTo(win))
+            win._btn_close.click()                      # the process box's Close
             app.processEvents()
-            check("closing the last process gives the list its room back", not win.tabs.isVisibleTo(win)
-                  and win._vsplit.sizes()[0] > 170, str(win._vsplit.sizes()))
+            check("closing the last process leaves no empty process area", not win._proc_panel.isVisibleTo(win)
+                  and (win._hint.isVisibleTo(win) or win._sum_panel.isVisibleTo(win)))
     win.close()
 
     print("open_all on a dataset with no process start")
