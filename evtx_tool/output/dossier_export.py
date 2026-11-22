@@ -101,7 +101,7 @@ def entry_text(section: str, e) -> str:
 
 
 def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fmt_ts=lambda t: t or "",
-                   page: int = 200, extra=(), section_notes=None) -> str:
+                   page: int = 200, extra=(), section_notes=None, zone: str = "UTC", page_error=None) -> str:
     """*extra*: [(section, summary, entries)] the dossier tab built (PowerShell,
     logon session); *section_notes*: {section: missing-input sentence}.  Both
     are exported, so a shared dossier says what it holds and what it could not
@@ -111,23 +111,38 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
     _refuse_evtx_destination(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     ident = identity_pairs(node, index, fmt_ts)
+    # Each time twice: in UTC (unambiguous offline, DST included) and as shown,
+    # in the display zone the export names (Codex B-08).
+    ident = [("Times shown in", zone)] + list(ident)
     secs = []
+    errors = dict(page_error or {})
     for s in SECTIONS:
         n = index.section_count(node.ref, s)
-        rows = [(fmt_ts(e.ts), e.direction, "inferred" if e.inferred else "", entry_text(s, e))
-                for e in index.section_page(node.ref, s, 0, page)]
+        try:
+            page_rows = index.section_page(node.ref, s, 0, page)
+        except Exception as exc:                                   # noqa: BLE001
+            page_rows = []
+            errors.setdefault(s, f"{type(exc).__name__}: {exc}")
+        rows = [(e.ts, fmt_ts(e.ts), e.direction, "inferred" if e.inferred else "", entry_text(s, e))
+                for e in page_rows]
         secs.append((s, n, rows))
     summaries = {}
     for s, summary, entries in extra or ():
-        rows = [(fmt_ts(e.ts), e.direction, "inferred" if e.inferred else "",
+        rows = [(e.ts, fmt_ts(e.ts), e.direction, "inferred" if e.inferred else "",
                  getattr(e, "what", None) or entry_text(s, e)) for e in entries]
         secs.append((s, len(entries), rows))
         summaries[s] = summary
     notes = {k: v for k, v in (section_notes or {}).items() if v}
+    for s, err in errors.items():                  # a section that could not be read says so (Codex B-05)
+        msg = f"Could not be read: {err}. This is a read failure, not an absence of events."
+        if msg not in notes.get(s, ""):
+            notes[s] = (notes[s] + "\n" + msg) if notes.get(s) else msg
     lines = list(coverage_lines or [])
     if fmt == "json":
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"coverage": lines, "identity": dict(ident),
+            json.dump({"coverage": lines, "time_zone": zone,
+                       "row_columns": ["time (UTC)", f"time ({zone})", "side", "link", "what"],
+                       "identity": dict(ident),
                        "sections": {s: dict({"count": n, "first_rows": rows},
                                             **({"summary": summaries[s]} if s in summaries else {}),
                                             **({"coverage": notes[s]} if s in notes else {}))
@@ -149,7 +164,8 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
             out.append(f"<p>Data coverage: {_esc(notes[s])}</p>")
         if rows:
             more = f"<p>First {len(rows):,} of {n:,}, newest first.</p>" if n > len(rows) else ""
-            out.append(more + "<table><tr><th>Time</th><th>Side</th><th>Link</th><th>What</th></tr>" + "".join(
+            out.append(more + f"<table><tr><th>Time (UTC)</th><th>Time ({_esc(zone)})</th><th>Side</th>"
+                       "<th>Link</th><th>What</th></tr>" + "".join(
                 "<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>" for r in rows) + "</table>")
     out.append("</body></html>")
     with open(path, "w", encoding="utf-8") as fh:

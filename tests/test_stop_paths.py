@@ -90,7 +90,7 @@ def main() -> int:
         pw.finished.connect(w._on_parse_finished)
         w._analysis_runner = ar
         w._ps_worker = ps
-        w._on_clear_files()
+        w._clear_all_inputs(ask=False)    # x with nothing selected, after 'Yes'
         pw.finished.emit(1, 2, 3, 4, 5)
         check("Clear Files stops the parse, and its result does not land", pw.stopped and landed == [], str(landed))
         check("Clear Files stops the analysis", ar.stopped)

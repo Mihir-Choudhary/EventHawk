@@ -253,7 +253,7 @@ def main() -> int:
         check(f"{tag}: carrying again does not duplicate them", main2.columnCount() == len(COLUMNS) + 2)
         w._remember_custom_columns()
         w._file_list.clear()
-        w._on_clear_files()
+        w._clear_all_inputs(ask=False)    # x with nothing selected, after 'Yes'
         check(f"{tag}: clearing the file list deliberately forgets them",
               not getattr(w, "_carry_specs", None))
         w.close(); T.pump(150)

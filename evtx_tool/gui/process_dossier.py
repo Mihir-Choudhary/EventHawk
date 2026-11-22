@@ -49,8 +49,12 @@ def unattributed_lines(index) -> list:
 _WMI_NOTE = "Sysmon WMI events (19, 20, 21) do not name a process; see the Persistence view for WMI subscriptions."
 
 
+_READ_FAIL = ("Could not be read: {err}. This is a read failure, not an absence of events: the events of this "
+              "section are not shown.")
+
+
 class _PageLoader(QThread):
-    done = Signal(object, object, object)       # (section, offset, entries)
+    done = Signal(object, object, object, object)       # (section, offset, entries, error or None)
 
     def __init__(self, index, ref, section, offset, parent=None):
         super().__init__(parent)
@@ -59,10 +63,11 @@ class _PageLoader(QThread):
     def run(self):
         index, ref, section, offset = self._a
         try:
-            rows = index.section_page(ref, section, offset, PAGE)
-        except Exception:                                          # noqa: BLE001
-            rows = []
-        self.done.emit(section, offset, rows)
+            rows, err = index.section_page(ref, section, offset, PAGE), None
+        except Exception as exc:                                   # noqa: BLE001
+            # It was 0 rows, "page 1 of 1" and an enabled Next (Codex B-05).
+            rows, err = [], f"{type(exc).__name__}: {exc}"
+        self.done.emit(section, offset, rows, err)
 
 
 class DossierTab(QWidget):
@@ -71,6 +76,7 @@ class DossierTab(QWidget):
         self.win, self.index, self.node = win, win.index, node
         self._pages: dict = {}          # section -> (offset, entries)
         self._extra: dict = {}          # powershell / session: summary line
+        self._errors: dict = {}         # section -> read failure (shown, exported)
         self._loaders: dict = {}
         lay = QHBoxLayout(self)
         split = QSplitter(Qt.Orientation.Horizontal, self)
@@ -256,7 +262,12 @@ class DossierTab(QWidget):
         return note("process", s, n) if n.state is not State.FULL else ""
 
     def section_notes(self) -> dict:
-        return {s: self._note_for(s) for s in P.SECTIONS}
+        out = {}
+        for s in P.SECTIONS:
+            parts = [x for x in (self._note_for(s),
+                                 _READ_FAIL.format(err=self._errors[s]) if s in self._errors else "") if x]
+            out[s] = "\n".join(parts)
+        return out
 
     def _set_info(self, s) -> None:
         d = self._sec_widgets[s]
@@ -270,6 +281,12 @@ class DossierTab(QWidget):
             d["info"].setText((extra or ("Loading…" if s not in self._pages else
                                          "No events of this kind for this process in the loaded logs."))
                               + (f"\n{nt}" if nt else ""))
+            return
+        if s in self._errors:
+            d["info"].setText(_READ_FAIL.format(err=self._errors[s]) + (f"\n{nt}" if nt else ""))
+            d["table"].setVisible(False)
+            for b in d["btns"].values():
+                b.setEnabled(False)
             return
         total = self.index.section_count(self.node.ref, s) if s != "wmi" else 0
         if s == "wmi" or (nt and not total):
@@ -298,7 +315,11 @@ class DossierTab(QWidget):
         if s in self._pages and self._pages[s][0] == offset:
             return
         if self.index._jm_dir is None:
-            self._on_page(s, offset, self.index.section_page(self.node.ref, s, offset, PAGE))
+            try:
+                rows, err = self.index.section_page(self.node.ref, s, offset, PAGE), None
+            except Exception as exc:                               # noqa: BLE001
+                rows, err = [], f"{type(exc).__name__}: {exc}"
+            self._on_page(s, offset, rows, err)
             return
         if s in self._loaders and self._loaders[s].isRunning():
             if wait:
@@ -318,12 +339,17 @@ class DossierTab(QWidget):
         from evtx_tool.core.evidence_ref import ref_for_event
         fmt = self.win.fmt_ts
         rows = []
+        self._errors.pop(s, None)        # this read decides; an earlier failure is not carried on
         if s == "powershell":
             from evtx_tool.analysis.ps_adapter import ps_sections
             try:
                 sec = ps_sections(self.index, self.win.ps_events(self.node)).get(self.node.ref)
-            except Exception:                                      # noqa: BLE001
+            except Exception as exc:                               # noqa: BLE001
+                # A failed read is not "no events" (Codex B-05).
                 sec = None
+                self._errors[s] = f"{type(exc).__name__}: {exc}"
+                self._extra[s] = "PowerShell events " + _READ_FAIL.format(err=self._errors[s])[0].lower() \
+                    + _READ_FAIL.format(err=self._errors[s])[1:]
             if sec is not None:
                 for e in sec.events:
                     ed = e.get("event_data") or {}
@@ -337,12 +363,16 @@ class DossierTab(QWidget):
                                   + (f"; {clash} with a fragment logged twice with different text (first shown)"
                                      if clash else ""))
         else:
-            sess = None
+            sess, failed = None, None
             try:
                 sess = self.win.session_for(self.node)
-            except Exception:                                      # noqa: BLE001
-                sess = None
-            if sess:
+            except Exception as exc:                               # noqa: BLE001
+                failed = f"{type(exc).__name__}: {exc}"
+            if failed:
+                self._errors[s] = failed
+                self._extra[s] = "The logon session " + _READ_FAIL.format(err=failed)[0].lower() \
+                    + _READ_FAIL.format(err=failed)[1:]
+            elif sess:
                 self._extra[s] = (f"Logon ID {sess.get('lid')} of {sess.get('user') or '?'}, logon type "
                                   f"{sess.get('logon_type') or '?'} {sess.get('logon_type_label') or ''}, from "
                                   f"{fmt(sess.get('start_ts'))}; duration {sess.get('duration')}")
@@ -355,7 +385,11 @@ class DossierTab(QWidget):
                                   if self.node.logon_id else "Unavailable: the process event names no Logon ID")
         self._on_page(s, 0, rows)
 
-    def _on_page(self, s, offset, rows) -> None:
+    def _on_page(self, s, offset, rows, error=None) -> None:
+        if error:
+            self._errors[s] = error
+        elif s not in ("powershell", "session"):
+            self._errors.pop(s, None)
         self._pages[s] = (offset, rows)
         t = self._sec_widgets[s]["table"]
         fmt = self.win.fmt_ts
@@ -402,6 +436,10 @@ class DossierTab(QWidget):
                 return
             entries = self.index.section_page(self.node.ref, s, 0, total)
         self.win.show_events([e.ev for e in entries], f"Process Dossier: {SECTION_TITLES.get(s, s)}")
+
+    def page_errors(self) -> dict:
+        """{section: read failure} -- the export says a section could not be read."""
+        return dict(self._errors)
 
     def extra_sections(self) -> list:
         """[(section, summary line, entries)] of the PowerShell and session sections, for the export."""
@@ -522,7 +560,8 @@ class ProcessDossierWindow(QWidget):
         self.tabs.addTab(tab, f"{name} ({n.pid})")
         self.tabs.setCurrentWidget(tab)
 
-    def open_search(self, text: str) -> None:
+    def open_search(self, text: str, _auto_open: bool = True) -> None:
+        self._last_list = ("search", text)
         groups = P.search(self.index, text)
         self._results.clear()
         self._results.setVisible(True)
@@ -537,12 +576,13 @@ class ProcessDossierWindow(QWidget):
             for n in g.instances:
                 c = QTreeWidgetItem(it, [f"PID {n.pid}", n.cmdline or "", "", self.fmt_ts(n.start), "", n.host])
                 c.setData(0, Qt.ItemDataRole.UserRole, n.ref)
-        if len(groups) == 1 and len(groups[0].instances) == 1:
+        if _auto_open and len(groups) == 1 and len(groups[0].instances) == 1:
             self.open_ref(groups[0].instances[0].ref)
 
     def open_logon(self, host: str, logon_id: str) -> list:
         """List the processes of one logon session (host + Logon ID); returns them."""
         from evtx_tool.core.host_identity import name_key
+        self._last_list = ("logon", host, logon_id)
         h, lid = name_key(host)[0], str(logon_id or "").strip().lower()
         nodes = sorted((n for n in self.index.nodes.values() if not n.placeholder and n.host == h
                         and str(n.logon_id or "").strip().lower() == lid), key=lambda n: n.start or "")
@@ -569,6 +609,7 @@ class ProcessDossierWindow(QWidget):
 
     def show_summary(self, image: str) -> None:
         """Everything one program did, over all its instances (P.aggregate)."""
+        self._summary_image = image
         a = P.aggregate(self.index, image)
         lines = [f"Program: {a.image}", f"Instances: {a.instances}",
                  f"First start: {self.fmt_ts(a.first) or 'Unavailable'}; last start: {self.fmt_ts(a.last) or 'Unavailable'}",
@@ -594,6 +635,16 @@ class ProcessDossierWindow(QWidget):
                                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
     def refresh_times(self) -> None:
+        # The search / logon list and the program summary too: they kept the
+        # old zone while the tabs changed (Codex B-09).
+        last = getattr(self, "_last_list", None)
+        if last is not None and self._results.isVisibleTo(self):
+            if last[0] == "search":
+                self.open_search(last[1], _auto_open=False)
+            else:
+                self.open_logon(last[1], last[2])
+        if getattr(self, "_summary_image", None) and self._summary.isVisibleTo(self):
+            self.show_summary(self._summary_image)
         for i in range(self.tabs.count()):
             t = self.tabs.widget(i)
             if isinstance(t, DossierTab):
@@ -614,8 +665,10 @@ class ProcessDossierWindow(QWidget):
         t = self.current()
         if t is None:
             raise ValueError("no process is open")
+        from evtx_tool.gui.models import display_zone_label
         return export_dossier(t.node, self.index, self.coverage_lines(), path, fmt, self.fmt_ts,
-                              extra=t.extra_sections(), section_notes=t.section_notes())
+                              extra=t.extra_sections(), section_notes=t.section_notes(),
+                              zone=display_zone_label(), page_error=t.page_errors())
 
     def _on_export(self, fmt) -> None:
         from PySide6.QtWidgets import QFileDialog, QMessageBox

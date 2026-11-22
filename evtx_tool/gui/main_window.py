@@ -8749,15 +8749,25 @@ def _make_wrap_name_delegate(tree):
 
 
 class _FileQueueList(QListWidget):
-    """The queued inputs: long paths elided in the middle, a hint while empty."""
+    """The queued inputs: long paths elided in the middle, a hint while empty.
+    Several can be selected; Delete removes the selected ones (user,
+    2026-11-22: the x cleared every input when only one was meant)."""
 
     _HINT = "Drop .evtx files or folders here"
+    remove_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWordWrap(False)
+        self.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selectedItems():
+            self.remove_requested.emit()
+            return
+        super().keyPressEvent(event)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         super().paintEvent(event)
@@ -9321,8 +9331,21 @@ class MainWindow(QMainWindow):
         self._file_list = _FileQueueList()
         self._file_list.setMaximumHeight(96)
         self._file_list.setSpacing(0)
-        self._file_list.setToolTip("Files and folders to parse")
+        self._file_list.setToolTip("Files and folders to parse. Select one or more and press Delete (or x) "
+                                   "to remove only those; right-click for more.")
+        self._file_list.remove_requested.connect(self._remove_selected_inputs)
+        self._file_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._file_list.customContextMenuRequested.connect(
+            lambda pos: self._file_list_menu().exec(self._file_list.viewport().mapToGlobal(pos)))
         layout.addWidget(self._file_list)
+        # Shown while the loaded results include events of a removed input, until
+        # the next parse or clear: the status bar alone is overwritten (R-2).
+        self._lbl_inputs_stale = QLabel("")
+        self._lbl_inputs_stale.setWordWrap(True)
+        self._lbl_inputs_stale.setTextFormat(Qt.TextFormat.PlainText)
+        self._lbl_inputs_stale.setStyleSheet(f"color: {COLORS['level_warning']}; font-size: 8pt;")
+        self._lbl_inputs_stale.setVisible(False)
+        layout.addWidget(self._lbl_inputs_stale)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
@@ -9335,7 +9358,9 @@ class MainWindow(QMainWindow):
         set_icon(btn_add_dir, "folder-plus")
         btn_add_dir.setToolTip("Add every .evtx file in a folder  (Ctrl+Shift+O)")
         btn_add_dir.clicked.connect(self._on_add_dir)
-        btn_clear_files = _icon_button("x", "Clear the file list and the parsed results")
+        btn_clear_files = _icon_button("x", "Remove the selected inputs; with none selected, clear every input "
+                                            "and the parsed results")
+        self._btn_clear_files = btn_clear_files
         btn_clear_files.clicked.connect(self._on_clear_files)
         btn_row.addWidget(btn_add_files, 1)
         btn_row.addWidget(btn_add_dir, 1)
@@ -15545,6 +15570,9 @@ class MainWindow(QMainWindow):
         except Exception:                                          # noqa: BLE001
             logger.exception("coverage details for a 2.0 view failed")
         self._v2_windows = [w for w in getattr(self, "_v2_windows", []) if _qt_alive(w)] + [win]
+        # Its results are in the case context now: notes that point at them can
+        # resolve (they stayed "unresolved" after a rebuild, Codex B-07).
+        self._case_reattach_soon()
 
     # ── 2.0 'Please wait' pop-up ─────────────────────────────────────────────
     # The 2.0 views work in the background in several steps (coverage, event
@@ -15556,6 +15584,14 @@ class MainWindow(QMainWindow):
 
     def _v2_job_now(self) -> int:
         return getattr(self, "_v2_job", 0)
+
+    def _v2_new_job(self) -> int:
+        """A new job: opening a 2.0 view, a new dataset, closing the window,
+        Cancel.  Every step of an older job is dropped before it can show or
+        close anything (B-03: an old count resumed with the old dataset's
+        events; B-06: a result after close opened a window)."""
+        self._v2_job = self._v2_job_now() + 1
+        return self._v2_job
 
     def _v2_busy(self, detail: str) -> None:
         """Show (after a short delay) or update the 2.0 pop-up with *detail*."""
@@ -15595,7 +15631,7 @@ class MainWindow(QMainWindow):
             t.stop()
         dlg, self._v2_busy_dlg = getattr(self, "_v2_busy_dlg", None), None
         if dlg is not None and _qt_alive(dlg):
-            dlg.close()
+            dlg.finish()                     # not close(): that is Cancel (B-04)
             dlg.deleteLater()
 
     def _v2_fail(self, title: str, text: str) -> None:
@@ -15608,7 +15644,7 @@ class MainWindow(QMainWindow):
         """Cancel in the pop-up: DuckDB queries are interrupted; a build that
         cannot be interrupted finishes in the background and its result is
         dropped (a process index is still kept for the next open)."""
-        self._v2_job = self._v2_job_now() + 1
+        self._v2_new_job()
         for w in list(getattr(self, "_v2_workers", [])) + [
                 c for c in getattr(self, "_jm_count_workers", []) if getattr(c, "_eh_tool", None) in self._V2_TOOLS]:
             stop = getattr(w, "request_stop", None)
@@ -15697,11 +15733,8 @@ class MainWindow(QMainWindow):
         job = self._v2_job_now()
 
         def _done(idx, *_a):
-            if getattr(self, "_dataset_gen", 0) != gen:
-                self._v2_busy_done()
-                return
-            if idx is None:
-                return
+            if idx is None or getattr(self, "_dataset_gen", 0) != gen:
+                return                                 # an older dataset's (its job is over too)
             self._process_index_cache = (gen, idx)     # kept even when cancelled: the next open is instant
             if self._v2_job_now() != job:
                 return
@@ -15794,7 +15827,7 @@ class MainWindow(QMainWindow):
                 "OR (lower(provider) = 'powershell' AND event_id IN (400, 403, 600, 800)))", [int(node.pid)])
         except Exception:                                          # noqa: BLE001
             logger.exception("PowerShell lookup for the dossier failed")
-            return []
+            raise                                                  # the dossier says so (Codex B-05)
         return [e for e in evs if host_of(e) == node.host]
 
     def _session_for_node(self, node):
@@ -15813,13 +15846,14 @@ class MainWindow(QMainWindow):
                     "AND lower(json_extract_string(event_data_json, '$.TargetLogonId')) = ?", [lid])
             except Exception:                                      # noqa: BLE001
                 logger.exception("logon session lookup for the dossier failed")
-                return None
+                raise                                              # the dossier says so (Codex B-05)
         return session_for(build_sessions(evs), node.host, lid, node.start)
 
     def _open_process_dossier_for(self, ev: dict = None, search: str | None = None, logon=None) -> None:
         """Open the Process Dossier at the process an event belongs to (or a search)."""
         reopen = lambda: self._open_process_dossier_for(ev, search, logon)  # noqa: E731
         self._v2_tool = "Process Dossier"
+        self._v2_new_job()
 
         def _with_cov(cov):
             def _with_idx(idx):
@@ -15853,6 +15887,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Network Provenance", "No events loaded.")
             return
         self._v2_tool = "Network Provenance"
+        self._v2_new_job()
 
         def _with_events(events):
             def _with_cov(cov):
@@ -15952,6 +15987,7 @@ class MainWindow(QMainWindow):
         from evtx_tool.gui.jm_event_fetch import PersistenceJMFetchWorker
         from evtx_tool.analysis.persistence import relevant
         self._v2_tool = "Persistence"
+        self._v2_new_job()
         if self._hw_model is not None:
             self._v2_fetch(PersistenceJMFetchWorker, "Persistence", self._on_show_persistence,
                            self._open_persistence)
@@ -16238,6 +16274,7 @@ class MainWindow(QMainWindow):
         if cache is not None and cache[0] == gen:
             callback(cache[1])
             return
+        job = None
         if busy:
             self._v2_busy("Working out what the loaded logs can show (data coverage)…")
             job, inner = self._v2_job_now(), callback
@@ -16254,7 +16291,7 @@ class MainWindow(QMainWindow):
             self._coverage_workers = self._reap_finished_workers(getattr(self, "_coverage_workers", []))
             self._coverage_workers.append(w)
             w.start()
-        waiting[1].append(callback)
+        waiting[1].append((callback, job))
 
     # ── 2.0 Case Dossier ──────────────────────────────────────────────────────
 
@@ -16437,7 +16474,8 @@ class MainWindow(QMainWindow):
             return
         self._coverage_waiting = None
         self._set_status(f"Data coverage could not be worked out: {msg}")
-        if waiting[1]:
+        # Only for a caller still waiting: not a cancelled or superseded view (B-14).
+        if any(job is None or job == self._v2_job_now() for _cb, job in waiting[1]):
             self._v2_fail("Data coverage", "Data coverage could not be worked out, so the view cannot say what the "
                                            f"loaded logs can show and was not opened:\n{msg}")
 
@@ -16447,7 +16485,7 @@ class MainWindow(QMainWindow):
         self._coverage_cache = (gen, cov)
         waiting = getattr(self, "_coverage_waiting", None)
         self._coverage_waiting = None
-        for cb in (waiting[1] if waiting and waiting[0] == gen else []):
+        for cb, _job in (waiting[1] if waiting and waiting[0] == gen else []):
             try:
                 cb(cov)
             except Exception:                        # a closed view must not break the others
@@ -19966,7 +20004,102 @@ class MainWindow(QMainWindow):
         self._exec_on_top(err_dlg)
 
     def _on_clear_files(self) -> None:
-        """✕ button — clear the file/directory list AND discard parsed results."""
+        """x button: remove the selected inputs; with none selected, clear every
+        input and the parsed results (asking first when results are loaded)."""
+        if self._file_list.selectedItems():
+            self._remove_selected_inputs()
+            return
+        self._clear_all_inputs(ask=True)
+
+    def _file_list_menu(self):
+        """Right-click on the inputs: remove the selected ones, or all."""
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self._file_list)
+        a = m.addAction("Remove selected")
+        a.setEnabled(bool(self._file_list.selectedItems()))
+        a.triggered.connect(self._remove_selected_inputs)
+        b = m.addAction("Remove all (and the parsed results)")
+        b.setEnabled(self._file_list.count() > 0 or self._results_loaded())
+        b.triggered.connect(lambda: self._clear_all_inputs(ask=True))
+        return m
+
+    def _results_loaded(self) -> bool:
+        return bool(self._events) or self._hw_model is not None
+
+    def _parse_running(self) -> bool:
+        return any(w is not None and self._thread_running(w)
+                   for w in (getattr(self, "_worker", None), getattr(self, "_hw_worker", None)))
+
+    def _loaded_source_files(self) -> set:
+        """The source files the loaded results were parsed from (normalised)."""
+        out = set()
+        if self._hw_model is not None:
+            try:
+                import pyarrow.compute as pc
+                t = getattr(self._hw_model, "_full_table", None)
+                if t is not None and "source_file" in t.schema.names:
+                    out = {str(v) for v in pc.unique(t.column("source_file")).to_pylist() if v}
+            except Exception:                                      # noqa: BLE001
+                logger.exception("reading the loaded source files failed")
+        else:
+            out = {str(e.get("source_file") or "") for e in (self._events or [])}
+        return {os.path.normcase(os.path.abspath(p)) for p in out if p}
+
+    def _covers(self, path: str, f: str) -> bool:
+        """True when input *path* (a file or a folder) covers source file *f* (normalised)."""
+        p = os.path.normcase(os.path.abspath(self._normalize_path(path)))
+        return f == p or f.startswith(p.rstrip("\\/") + os.sep)
+
+    def _remove_selected_inputs(self) -> None:
+        """Remove only the selected inputs.  Results parsed from one of them
+        are never left looking current: the analyst is asked to parse the rest
+        again, and "No" leaves a notice under the list until the next parse."""
+        items = self._file_list.selectedItems()
+        if not items:
+            return
+        if self._parse_running():
+            # The running parse would load the removed input anyway (R-1).
+            self._set_status("Inputs cannot be removed while a parse is running: stop it first.")
+            return
+        paths = [it.data(Qt.ItemDataRole.UserRole) or "" for it in items]
+        for it in items:
+            self._file_list.takeItem(self._file_list.row(it))
+        names = ", ".join(os.path.basename(p.rstrip("\\/")) or p for p in paths)
+        left = [self._file_list.item(i).data(Qt.ItemDataRole.UserRole) or "" for i in range(self._file_list.count())]
+        loaded = self._loaded_source_files() if self._results_loaded() else set()
+        # Loaded events no remaining input still covers (a file also inside a
+        # listed folder would come back with the same events: no question, R-3).
+        orphaned = {f for f in loaded if any(self._covers(p, f) for p in paths)
+                    and not any(self._covers(q, f) for q in left)}
+        if not orphaned:
+            self._set_status(f"Removed from the inputs: {names}")
+            return
+        msg = (f"The loaded results include events from {len(orphaned):,} file(s) of the removed input(s) "
+               f"({names}). ")
+        ans = QMessageBox.question(
+            self, "Remove input",
+            msg + ("Parse the remaining inputs again now, so they are no longer shown?" if left else
+                   "No input is left: clear the results now?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
+        self._lbl_inputs_stale.setText(f"The loaded results still include events from {len(orphaned):,} removed "
+                                       "file(s): parse again to drop them.")
+        self._lbl_inputs_stale.setVisible(True)
+        if ans == QMessageBox.StandardButton.Yes:
+            if left:
+                self._on_parse_clicked()        # a cancelled parse leaves the notice up
+            else:
+                self._clear_all_inputs(ask=False)
+            return
+        self._set_status(f"Removed {names} from the inputs. The loaded results still include its events: "
+                         "parse again to drop them.")
+
+    def _clear_all_inputs(self, ask: bool) -> None:
+        if ask and self._results_loaded():
+            ans = QMessageBox.question(self, "Clear inputs", "Remove every input and the parsed results?",
+                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                       QMessageBox.StandardButton.No)
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         self._file_list.clear()
         self._carry_specs = []        # a deliberate clear: nothing carries over
         self._stop_background_work()
@@ -20008,7 +20141,11 @@ class MainWindow(QMainWindow):
     def _clear_results(self) -> None:
         # Every computation started before this belongs to the old dataset
         # (custom columns: Codex PR19-6).
+        if getattr(self, "_lbl_inputs_stale", None) is not None:
+            self._lbl_inputs_stale.setVisible(False)    # the results it spoke of are gone
         self._dataset_gen = getattr(self, "_dataset_gen", 0) + 1
+        self._v2_new_job()                   # whatever a 2.0 view was working out is for the old dataset
+        self._v2_busy_done()
         # 2.0 views built on the old dataset say so instead of passing as current.
         for _v in getattr(self, "_v2_windows", []):
             try:
@@ -20880,6 +21017,8 @@ class MainWindow(QMainWindow):
                 _w.wait(5000)
         if not getattr(self, "_close_stop_requested", False):
             self._close_stop_requested = True
+            self._v2_new_job()               # a late 2.0 result opens nothing after close (B-06)
+            self._v2_busy_done()
             self._cleanup_juggernaut()
             if self._worker and self._worker.isRunning():
                 self._worker.request_stop()

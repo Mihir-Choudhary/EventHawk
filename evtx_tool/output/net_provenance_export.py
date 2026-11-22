@@ -11,6 +11,7 @@ import os
 
 COLUMNS = ["Time", "Host", "Process", "User", "Domain", "Status", "Answers", "Connections", "First", "Last", "Count",
            "Delay (s)", "Match", "No-observed filters", "Priority", "Reasons"]
+COLUMNS_SHOWN = COLUMNS
 NOTE = "A link is a time association (an address the lookup returned, inside the window), not proof."
 
 
@@ -23,14 +24,18 @@ def row_values(r, fmt_ts=lambda t: t or "") -> list:
             str(r.priority) if r.priority else "", " | ".join(r.reasons)]
 
 
-def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "", rows=None) -> str:
+def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "", rows=None,
+           zone: str = "UTC") -> str:
     from evtx_tool.output.exporters import _esc, _refuse_evtx_destination, csv_cell
     _refuse_evtx_destination(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     rows = result.rows if rows is None else rows
     head = [f"Data coverage: {ln}" for ln in (coverage_lines or [])] or ["Data coverage: not worked out."]
-    head += [f"Time window for the join: {result.window_s} s after each lookup.", NOTE]
-    vals = [row_values(r, fmt_ts) for r in rows]
+    head += [f"Time window for the join: {result.window_s} s after each lookup.", NOTE,
+             f"Times are shown in {zone}; Time (UTC) gives each row's time in UTC."]
+    # The shown time names its zone, and UTC sits beside it (Codex B-08).
+    COLUMNS = ["Time (UTC)", f"Time ({zone})"] + COLUMNS_SHOWN[1:]
+    vals = [[r.ts] + row_values(r, fmt_ts) for r in rows]
     if fmt == "csv":
         with open(path, "w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh)
@@ -42,7 +47,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
                 w.writerow([csv_cell(c) for c in v])
     elif fmt == "json":
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump({"coverage": head, "window_s": result.window_s, "columns": COLUMNS,
+            json.dump({"coverage": head, "window_s": result.window_s, "time_zone": zone, "columns": COLUMNS,
                        "rows": [dict(zip(COLUMNS, v)) for v in vals]}, fh, ensure_ascii=False, indent=1)
     elif fmt == "html":
         out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>EventHawk — Network Provenance"

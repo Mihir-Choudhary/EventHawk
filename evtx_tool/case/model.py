@@ -94,6 +94,10 @@ class Case:
         notes = d.get("notes") or []
         if not isinstance(notes, list):
             raise ValueError("the notes are malformed")
+        inputs = d.get("inputs") or []
+        # Each input is an object: [1] loaded and then broke the case pack (Codex B-12).
+        if not isinstance(inputs, list) or not all(isinstance(i, dict) for i in inputs):
+            raise ValueError("the input list is malformed")
         return cls(name=str(d.get("name") or "Untitled case"), analyst=str(d.get("analyst") or ""),
                    created=str(d.get("created") or ""), updated=str(d.get("updated") or ""),
                    eventhawk_version=str(d.get("eventhawk_version") or ""), inputs=list(d.get("inputs") or []),

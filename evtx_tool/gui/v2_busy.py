@@ -27,11 +27,10 @@ class V2BusyDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 22, 28, 18)
         root.setSpacing(10)
+        from .text_size import scale_qss
+        # Sizes in stylesheets, not QFonts: View > Text Size scales stylesheets (B-13).
         self.heading = QLabel("")
-        f = self.heading.font()
-        f.setPointSize(11)
-        f.setBold(True)
-        self.heading.setFont(f)
+        self.heading.setStyleSheet(scale_qss("font-size: 11pt; font-weight: bold;"))
         self.heading.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.heading.setTextFormat(Qt.TextFormat.PlainText)
         root.addWidget(self.heading)
@@ -47,15 +46,13 @@ class V2BusyDialog(QDialog):
         root.addWidget(bar)
         row = QHBoxLayout()
         self.elapsed = QLabel("")
-        ef = self.elapsed.font()
-        ef.setPointSize(8)
-        self.elapsed.setFont(ef)
-        self.elapsed.setStyleSheet("color: gray;")
+        self.elapsed.setStyleSheet(scale_qss("font-size: 8pt; color: gray;"))
         row.addWidget(self.elapsed, 1)
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.clicked.connect(self._cancel)
         row.addWidget(self.btn_cancel)
         root.addLayout(row)
+        self._finished = False
         self._t0 = time.monotonic()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -71,7 +68,16 @@ class V2BusyDialog(QDialog):
         self.elapsed.setText(f"Working for {s // 60}:{s % 60:02d}.  Large logs can take a few minutes.")
 
     def _cancel(self) -> None:
-        self.cancelled.emit()
+        if not self._finished:
+            self.cancelled.emit()
+
+    def finish(self) -> None:
+        """Close because the work is done -- never Cancel.  QDialog.close()
+        calls reject(), which is Cancel here: a completed build cancelled
+        itself, and another build's late completion cancelled a new one (B-04)."""
+        self._finished = True
+        self._timer.stop()
+        super().reject()                     # QDialog's own: hides it (our reject() only signals Cancel)
 
     def reject(self) -> None:                # Esc cancels the work, as the button does
         self._cancel()

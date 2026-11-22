@@ -299,7 +299,9 @@ class NetProvenanceWindow(QWidget):
 
     def export(self, path: str, fmt: str) -> str:
         from evtx_tool.output.net_provenance_export import export
-        return export(self.result, self.coverage_lines(), path, fmt, self.fmt_ts, rows=self._rows)
+        from evtx_tool.gui.models import display_zone_label
+        return export(self.result, self.coverage_lines(), path, fmt, self.fmt_ts, rows=self._rows,
+                      zone=display_zone_label())
 
     def _on_export(self, fmt) -> None:
         p, _ = QFileDialog.getSaveFileName(self, "Export network provenance", f"network-provenance.{fmt}",

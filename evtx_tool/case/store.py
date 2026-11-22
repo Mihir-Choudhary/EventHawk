@@ -8,10 +8,15 @@ damaged file, one written by a newer EventHawk, or one that is not a case
 gives CaseFileError with a readable message; nothing else is raised.
 
 CaseSaver serialises saves and drops one whose revision is older than the
-last written, so an older save can never land after a newer one.
+last written, so an older save can never land after a newer one.  It also
+remembers the file's content as last read or written: a save over a file that
+changed since (another EventHawk window on the same case) is refused with a
+readable message, the edits stay in memory and Save As still works -- two
+windows silently overwrote each other's notes (Codex B-02).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -47,10 +52,28 @@ def save(case: Case, path: str, revision: int = 0) -> None:
         raise CaseFileError(f"The case could not be saved to '{path}': {exc}") from None
 
 
-def load(path: str) -> Case:
+def signature(path: str):
+    """SHA-1 of the file's bytes, or None when there is no file."""
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+        with open(path, "rb") as fh:
+            return hashlib.sha1(fh.read()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unreadable"
+
+
+def load(path: str) -> Case:
+    return load_with_signature(path)[0]
+
+
+def load_with_signature(path: str):
+    """(Case, the signature of the bytes it was read from)."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        sig = hashlib.sha1(raw).hexdigest()
+        data = json.loads(raw.decode("utf-8"))
     except FileNotFoundError:
         raise CaseFileError(f"The case file '{path}' does not exist.") from None
     except (OSError, UnicodeDecodeError) as exc:
@@ -66,7 +89,7 @@ def load(path: str) -> Case:
         raise CaseFileError(f"The case file '{path}' was written by a newer EventHawk (case schema {ver}; this "
                             f"version reads up to {SCHEMA_VERSION}). Open it with a newer EventHawk.")
     try:
-        return Case.from_dict(data)
+        return Case.from_dict(data), sig
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         # A field of the wrong type (inputs: 1, aliases as a list) is a damaged
         # file too, not an exception for the GUI slot (FH-17).
@@ -79,13 +102,23 @@ class CaseSaver:
     def __init__(self, on_saved=None, on_failed=None):
         self._lock = threading.Lock()
         self._written = {}            # path -> last revision written
+        self._sig = {}                # path -> signature of the file as last read or written
         self._on_saved = on_saved or (lambda rev: None)
         self._on_failed = on_failed or (lambda msg: None)
+
+    def adopt(self, path: str, sig) -> None:
+        """The file at *path* as this window read it (Open)."""
+        self._sig[os.path.normcase(os.path.abspath(path))] = sig
 
     def save_now(self, case: Case, path: str, revision: int) -> bool:
         with self._lock:
             key = os.path.normcase(os.path.abspath(path))
             if revision <= self._written.get(key, -1):
+                return False
+            if key in self._sig and signature(path) != self._sig[key]:
+                self._on_failed(f"'{path}' was changed by another EventHawk window or program since this window "
+                                "read or saved it; it was not overwritten. Your edits are kept: use Save As to "
+                                "keep them in another file.")
                 return False
             try:
                 save(case, path, revision)
@@ -93,5 +126,6 @@ class CaseSaver:
                 self._on_failed(str(exc))
                 return False
             self._written[key] = revision
+            self._sig[key] = signature(path)
         self._on_saved(revision)
         return True

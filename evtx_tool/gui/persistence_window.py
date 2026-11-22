@@ -252,7 +252,12 @@ class PersistenceWindow(QWidget):
         lines = [f"{LABELS[m]}: {d['note']}" for m, d in self.coverage_rows().items()]
         lines += [x for x in (self.coverage_lines or []) if x.startswith("Inputs: ")]   # lost inputs (FH-06)
         from evtx_tool.gui.models import display_zone_label
-        return export(self.result, lines, path, fmt, self.fmt_ts, zone=display_zone_label())
+        mech, q = self._mech.currentText(), self._search.text().strip()
+        filters = ", ".join(x for x in (f"type {mech}" if self._mech.currentData() else "",
+                                        f"search '{q}'" if q else "",
+                                        "with hints only" if self._hints_only.isChecked() else "") if x)
+        return export(self.result, lines, path, fmt, self.fmt_ts, zone=display_zone_label(),
+                      items=list(self._visible()), filters=filters)
 
     def _on_export(self, fmt) -> None:
         p, _ = QFileDialog.getSaveFileName(self, "Export persistence", f"persistence.{fmt}",

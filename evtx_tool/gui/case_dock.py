@@ -149,6 +149,16 @@ class CaseDock(QDockWidget):
         self.setWidget(w)
 
     def _render(self) -> None:
+        # Tags being typed reach the note first: a background state refresh
+        # rebuilt the tree and reset the editor, dropping them (Codex B-11).
+        if self._ed_tags.isModified() and not self._loading:
+            self._ed_tags.setModified(False)
+            nid = self._current_id()
+            n = self._note(nid)
+            typed = [t.strip() for t in self._ed_tags.text().split(",") if t.strip()]
+            if n is not None and typed != n.tags:
+                n.tags, n.edited = typed, now_utc()
+                self._mark_dirty()
         self._loading = True
         try:
             who = f"  —  analyst: {self.case.analyst}" if self.case.analyst else ""
@@ -386,16 +396,20 @@ class CaseDock(QDockWidget):
         self.changed.emit()
 
     def open_case(self, path: str) -> bool:
+        # Save (or discard) the current case first, then read: opening the case
+        # already open read the file before the pending save and rolled the
+        # latest edit back (Codex B-01).
+        if not self._leave_current():
+            return False
         try:
-            case = S.load(path)
+            case, sig = S.load_with_signature(path)
         except S.CaseFileError as exc:
             self.show_message("Case", str(exc))
-            return False
-        if not self._leave_current():
             return False
         self.case, self.path, self.dirty, self._states, self._error = case, path, False, {}, ""
         self.revision = 0
         self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed)
+        self._saver.adopt(path, sig)
         self.states_ready = False
         self._render()
         self.changed.emit()

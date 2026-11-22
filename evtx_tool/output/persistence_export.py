@@ -31,13 +31,20 @@ def _row(it, fmt_ts) -> list:
             it.host, it.status, " | ".join(it.hints), ev]
 
 
-def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "", zone: str = "UTC") -> str:
+def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "", zone: str = "UTC",
+           items=None, filters: str = "") -> str:
+    """*items*: the items the view shows (its filters); all items when None."""
     from evtx_tool.analysis.coverage_text import ALWAYS_PERSISTENCE
     from evtx_tool.output.exporters import _refuse_evtx_destination, csv_cell, _esc
     _refuse_evtx_destination(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     lines = list(coverage_lines or []) + [ALWAYS_PERSISTENCE]
-    rows = [_row(it, fmt_ts) for it in result.items]
+    chosen = list(result.items) if items is None else list(items)
+    if len(chosen) != len(result.items):
+        # The export held every item whatever the filters showed (Codex B-10).
+        lines.append(f"Items exported: {len(chosen):,} of {len(result.items):,}, as the view's filters show them"
+                     + (f" ({filters})" if filters else "") + ".")
+    rows = [_row(it, fmt_ts) for it in chosen]
     COLUMNS = columns(zone)
     if fmt == "csv":
         with open(path, "w", encoding="utf-8", newline="") as fh:
