@@ -41,6 +41,8 @@ def main() -> int:
 
     idx = P.build(events())
     win = ProcessDossierWindow(idx, None, fmt_ts=lambda t: t or "")
+    win.resize(1000, 800)
+    win.show()
     print("open_all: every program listed")
     has = hasattr(win, "open_all")
     check("the window can list every program", has)
@@ -52,7 +54,8 @@ def main() -> int:
         names = [it.text(0) for it in tops]
         check("one row per program, most instances first", names == ["C:\\x\\b.exe", "C:\\x\\a.exe"], str(names))
         check("instance counts", [it.text(2) for it in tops] == ["3", "1"], str([it.text(2) for it in tops]))
-        check("the list is not squeezed while no process is open", r.maximumHeight() > 170, str(r.maximumHeight()))
+        check("the list is not squeezed while no process is open (process area hidden)",
+              not win.tabs.isVisibleTo(win), str(win._vsplit.sizes()))
         b = tops[0]
         b.setExpanded(True)
         app.processEvents()
@@ -62,11 +65,12 @@ def main() -> int:
         if refs and refs[0] is not None:
             win._on_result(b.child(0), 0)
             check("picking an instance opens its tree and details", win.tabs.count() == 1)
-            check("the list shrinks once a process is open", r.maximumHeight() <= 170, str(r.maximumHeight()))
+            check("the list shrinks once a process is open", win.tabs.isVisibleTo(win)
+                  and win._vsplit.sizes()[0] <= 170, str(win._vsplit.sizes()))
             win.tabs.tabCloseRequested.emit(0)          # the tab's close button
             app.processEvents()
-            check("closing the last process gives the list its room back", r.maximumHeight() > 170,
-                  str(r.maximumHeight()))
+            check("closing the last process gives the list its room back", not win.tabs.isVisibleTo(win)
+                  and win._vsplit.sizes()[0] > 170, str(win._vsplit.sizes()))
     win.close()
 
     print("open_all on a dataset with no process start")

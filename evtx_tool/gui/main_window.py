@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QMessageBox, QProgressBar, QProgressDialog, QPushButton, QRadioButton,
     QScrollArea,
     QSizePolicy, QSplitter, QStatusBar, QStyle, QStyleOptionComboBox,
-    QStylePainter, QTabWidget, QTableView, QTableWidget,
+    QStylePainter, QStyledItemDelegate, QTabWidget, QTableView, QTableWidget, QTreeView,
     QTableWidgetItem, QTextBrowser, QToolBar, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget, QSpinBox,
 )
@@ -8537,17 +8537,35 @@ def _name_for_assistive_tech(w, refresh: bool = False) -> None:
         pass
 
 
-class _CalmTables(QObject):
-    """App-wide: tables draw no grid lines unless View > Grid Lines is on,
-    and every item view shows the full text of a clipped cell on hover.
+class _GridDelegate(QStyledItemDelegate):
+    """Cell lines (right and bottom) for a tree with column headers while
+    View > Grid Lines is on: a tree has no grid of its own."""
 
-    The tool windows each turned the grid on, which drew a line at every
-    row AND column boundary -- the "divider lines" that made dense tables
-    hard to read.  Alternating row shading carries the eye along a row;
-    an analyst who prefers the grid turns it on for every table at once.
+    def paint(self, painter, option, index):  # noqa: N802
+        super().paint(painter, option, index)
+        if not _CalmTables.grid_on:
+            return
+        b = option.palette.color(option.palette.ColorRole.Base)
+        t = option.palette.color(option.palette.ColorRole.Text)
+        c = QColor(round(b.red() * 0.8 + t.red() * 0.2), round(b.green() * 0.8 + t.green() * 0.2),
+                   round(b.blue() * 0.8 + t.blue() * 0.2))
+        r = option.rect
+        painter.save()
+        painter.setPen(c)
+        painter.drawLine(r.left(), r.bottom(), r.right(), r.bottom())
+        painter.drawLine(r.right(), r.top(), r.right(), r.bottom())
+        painter.restore()
+
+
+class _CalmTables(QObject):
+    """App-wide: View > Grid Lines draws lines between the cells of every
+    table and of every tree with column headers (on by default: the user
+    asked for grids, 2026-11-23), and every item view shows the full text
+    of a clipped cell on hover.  A tree without headers (a navigation tree)
+    gets no lines.
     """
 
-    grid_on = False
+    grid_on = True
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -8567,6 +8585,9 @@ class _CalmTables(QObject):
                     obj.setShowGrid(_CalmTables.grid_on)
                 if not obj.alternatingRowColors():
                     obj.setAlternatingRowColors(True)
+            elif (isinstance(obj, QTreeView) and not obj.isHeaderHidden()
+                  and type(obj.itemDelegate()) is QStyledItemDelegate):
+                obj.setItemDelegate(_GridDelegate(obj))      # only the stock delegate is replaced
         return False
 
 
@@ -8576,6 +8597,8 @@ def set_grid_lines(app, on: bool) -> None:
     for w in app.allWidgets():
         if isinstance(w, QTableView):
             w.setShowGrid(_CalmTables.grid_on)
+        elif isinstance(w, QTreeView) and isinstance(w.itemDelegate(), _GridDelegate):
+            w.viewport().update()
 
 
 def install_calm_tables(app) -> None:
@@ -9153,21 +9176,21 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        # Grid lines between cells: off by default (calm), one switch for all.
+        # Grid lines between cells: on by default (user 2026-11-23), one switch
+        # for all.  A new key: the old "grid_lines" saved the former default.
         view_menu.addSeparator()
         self._act_grid = view_menu.addAction("Grid Lines")
         self._act_grid.setCheckable(True)
-        self._act_grid.setToolTip("Lines between the cells of every table")
-        _grid = False
+        self._act_grid.setToolTip("Lines between the cells of every table and list")
+        _grid = True
         if self._persist_layout_enabled():
             try:
-                _grid = gui_settings().value("grid_lines", False, type=bool)
+                _grid = gui_settings().value("grid_lines_on", True, type=bool)
             except Exception:
-                _grid = False
+                _grid = True
         self._act_grid.setChecked(bool(_grid))
         self._act_grid.toggled.connect(self._on_grid_lines)
-        if _grid:
-            QTimer.singleShot(0, lambda: self._on_grid_lines(True))
+        set_grid_lines(QApplication.instance(), bool(_grid))
 
         # ── Help ──────────────────────────────────────────────────────────
         hm = mb.addMenu("Help")
@@ -20937,7 +20960,7 @@ class MainWindow(QMainWindow):
     def _on_grid_lines(self, on: bool) -> None:
         set_grid_lines(QApplication.instance(), on)
         if self._persist_layout_enabled():
-            gui_settings().setValue("grid_lines", bool(on))
+            gui_settings().setValue("grid_lines_on", bool(on))
 
     @staticmethod
     def _persist_layout_enabled() -> bool:

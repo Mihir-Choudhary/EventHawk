@@ -3,7 +3,7 @@
   A. A clipped cell shows its full text on hover (any item view); a cell that
      fits, or has a tooltip of its own, is left alone.
   B. View > Grid Lines switches cell grid lines for every table, open now or
-     later; off by default.
+     later; on by default (user 2026-11-23).
   C. System Activity:
      - the summary groups totals per layer in reading units (exact on hover);
      - split-second periods are hidden by default, the checkbox says how many;
@@ -70,7 +70,9 @@ def main() -> int:
     check("a cell's own tooltip is kept", hover(2) in ("", "my own tip") and hover(2) != long_text, hover(2))
 
     print("\n=== B. grid lines ===")
-    check("grid lines are off by default", not t.showGrid())
+    check("grid lines are on by default", t.showGrid())
+    mw.set_grid_lines(app, False)
+    check("View > Grid Lines turns them off", not t.showGrid())
     mw.set_grid_lines(app, True)
     check("View > Grid Lines turns them on for an open table", t.showGrid())
     t2 = QTableWidget(2, 2)

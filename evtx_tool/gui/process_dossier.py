@@ -539,34 +539,61 @@ class ProcessDossierWindow(QWidget):
             e.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
             srow.addWidget(e)
         lay.addLayout(srow)
-        self._results = QTreeWidget(self)
+        # The list, the program summary and the process tabs share one
+        # vertical splitter: each can be dragged larger (the summary was a
+        # fixed 150 px block, user 2026-11-23).
+        self._vsplit = QSplitter(Qt.Orientation.Vertical, self)
+        self._vsplit.setChildrenCollapsible(False)
+        self._vsplit.setHandleWidth(7)
+        # A visible grip: the bare handle could not be seen, so nobody knew
+        # the boxes could be resized.
+        self._vsplit.setObjectName("dossierSplit")     # scoped: the tabs' own splitters keep their look
+        self._vsplit.setStyleSheet("QSplitter#dossierSplit::handle { background: palette(mid); margin: 2px 0px;"
+                                   " border-radius: 2px; }")
+        self._results = QTreeWidget(self._vsplit)
         self._results.setHeaderLabels(["Program", "Command line", "Instances", "First seen", "Last seen", "Hosts"])
         self._results.setAccessibleName("Search results")
-        self._results.setMaximumHeight(170)
+        self._results.setMinimumHeight(60)
+        self._results.setColumnWidth(0, 300)        # program paths were cut at ~100 px
+        self._results.setColumnWidth(1, 320)
         self._results.itemActivated.connect(self._on_result)
         self._results.itemExpanded.connect(self._fill_program)
         self._programs: dict = {}                  # open_all: program key -> its instances
         self._results.setVisible(False)
-        lay.addWidget(self._results)
-        self._summary = QPlainTextEdit(self)
-        self._summary.setReadOnly(True)
+        # Field / Value, one value per line inside a cell: the plain-text
+        # block ran every value together (user 2026-11-23).
+        self._summary = QTableWidget(0, 2, self._vsplit)
+        self._summary.setHorizontalHeaderLabels(["Field", "Value"])
         self._summary.setAccessibleName("Program summary")
-        self._summary.setMaximumHeight(150)
+        self._summary.verticalHeader().setVisible(False)
+        self._summary.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._summary.setWordWrap(True)
+        hh = self._summary.horizontalHeader()
+        hh.setSectionResizeMode(0, hh.ResizeMode.ResizeToContents)
+        hh.setStretchLastSection(True)
+        # Row heights follow the Value column's real width (measured while
+        # it was narrow, wrapped rows came out far too tall).
+        hh.sectionResized.connect(lambda *_a: self._summary.resizeRowsToContents())
+        self._summary.setMinimumHeight(60)
         self._summary.setVisible(False)
-        lay.addWidget(self._summary)
-        self.tabs = QTabWidget(self)
+        self._summary_lines: list = []
+        self.tabs = QTabWidget(self._vsplit)
         self.tabs.setTabsClosable(True)
         self.tabs.tabCloseRequested.connect(self._close_tab)
-        lay.addWidget(self.tabs, 1)
-        self._lay = lay
+        for i in range(3):
+            self._vsplit.setStretchFactor(i, (0, 0, 1)[i])
+        lay.addWidget(self._vsplit, 1)
 
     def _fit_results(self) -> None:
         """The list takes the window while no process is open, a strip above
         the process once one is."""
         has = self.tabs.count() > 0
         self.tabs.setVisible(has)
-        self._results.setMaximumHeight(170 if has else 16777215)
-        self._lay.setStretchFactor(self._results, 0 if has else 1)
+        if has == getattr(self, "_had_tabs", None):
+            return                                  # keep the analyst's own handle positions
+        self._had_tabs = has
+        h = max(self._vsplit.height(), 600)
+        self._vsplit.setSizes([170, 160, h] if has else [h, 160, 0])
 
     def _close_tab(self, i: int) -> None:
         self.tabs.removeTab(i)
@@ -686,19 +713,40 @@ class ProcessDossierWindow(QWidget):
         """Everything one program did, over all its instances (P.aggregate)."""
         self._summary_image = image
         a = P.aggregate(self.index, image)
+        first, last = self.fmt_ts(a.first) or "Unavailable", self.fmt_ts(a.last) or "Unavailable"
+        parents = [x for x in a.parents if x]
+        users = [x for x in a.users if x]
+        acts = [f"{SECTION_TITLES.get(s, s)} {n:,}" for s, n in a.section_totals.items()]
         lines = [f"Program: {a.image}", f"Instances: {a.instances}",
-                 f"First start: {self.fmt_ts(a.first) or 'Unavailable'}; last start: {self.fmt_ts(a.last) or 'Unavailable'}",
+                 f"First start: {first}; last start: {last}",
                  "Command lines: " + (" | ".join(a.cmdlines) or "Unavailable (not recorded)"),
-                 "Parents: " + (" | ".join(x for x in a.parents if x) or "Unavailable (not in the loaded logs)"),
-                 "Users: " + (" | ".join(x for x in a.users if x) or "Unavailable"),
+                 "Parents: " + (" | ".join(parents) or "Unavailable (not in the loaded logs)"),
+                 "Users: " + (" | ".join(users) or "Unavailable"),
                  "Hosts: " + ", ".join(a.hosts),
-                 "Activity: " + (", ".join(f"{SECTION_TITLES.get(s, s)} {n:,}" for s, n in a.section_totals.items())
-                                 or "none in the loaded logs")]
-        self._summary.setPlainText("\n".join(lines))
+                 "Activity: " + (", ".join(acts) or "none in the loaded logs")]
+        rows = [("Program", a.image), ("Instances", f"{a.instances:,}"), ("First start", first),
+                ("Last start", last),
+                ("Command lines", "\n".join(a.cmdlines) or "Unavailable (not recorded)"),
+                ("Parents", "\n".join(parents) or "Unavailable (not in the loaded logs)"),
+                ("Users", "\n".join(users) or "Unavailable"),
+                ("Hosts", "\n".join(a.hosts) or "Unavailable"),
+                ("Activity", "\n".join(acts) or "none in the loaded logs")]
+        t = self._summary
+        t.setRowCount(0)
+        t.setRowCount(len(rows))
+        for r, (k, v) in enumerate(rows):
+            key = QTableWidgetItem(k)
+            key.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            val = QTableWidgetItem(v)
+            val.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+            t.setItem(r, 0, key)
+            t.setItem(r, 1, val)
+        t.resizeRowsToContents()
+        self._summary_lines = lines
         self._summary.setVisible(True)
 
     def summary_text(self) -> str:
-        return self._summary.toPlainText()
+        return "\n".join(self._summary_lines)
 
     def unattributed_text(self) -> str:
         return self._unattr.text()
