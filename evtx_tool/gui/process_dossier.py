@@ -248,7 +248,11 @@ class DossierTab(QWidget):
         cov = self.win.coverage
         if cov is None:
             return ""
-        n = need(cov, "process", s, hosts=[h for h in cov.hosts() if h.lower() == self.node.host] or None)
+        # The process's own host, found through the index's host map; never
+        # every host (a miss used to describe the whole dataset, A-3).
+        hm = getattr(self.index, "hostmap", None)
+        hs = cov.hosts_for(hm.key, self.node.host) if hm is not None and hasattr(cov, "hosts_for") else []
+        n = need(cov, "process", s, hosts=hs or [self.node.host])
         return note("process", s, n) if n.state is not State.FULL else ""
 
     def section_notes(self) -> dict:

@@ -166,6 +166,15 @@ class HostMap:
         self._cache: dict = {}
         self._raw = {c for c, _sf in names}
 
+    @staticmethod
+    def _pick(members) -> str:
+        """The group's key: its most qualified name (most labels, then longest,
+        then first in order), so loading a log that names the machine by its
+        short name too does not change the key -- a case note's reference keeps
+        resolving (A-2; the smallest name did change)."""
+        keys = {name_key(m)[0] for m in members}
+        return sorted(keys, key=lambda k: (-k.count("."), -len(k), k))[0]
+
     def raw_names(self, key) -> tuple:
         """(Computer spellings, blank-Computer source files) that map to *key*:
         the SQL restriction of a Juggernaut page to one host."""
@@ -182,7 +191,7 @@ class HostMap:
         if k is None:
             try:
                 g = self._hi.group_of(c)
-                k = min(name_key(m)[0] for m in g.members) if g.members else full
+                k = self._pick(g.members) if g.members else full
             except Exception:                                      # noqa: BLE001
                 k = full
             self._cache[full] = k
@@ -644,6 +653,8 @@ def build(core_events, activity_events=None, names=None) -> ProcessIndex:
             idx._event_actor[id(n.end_ev)] = n.ref
         for c in n.corroboration:
             idx._event_actor[id(c)] = n.ref
+        for c in n.end_corroboration:          # the second record of an end (A-9)
+            idx._event_actor[id(c)] = n.ref
     return idx
 
 
@@ -913,10 +924,35 @@ def duration_text(n: ProcessNode) -> str:
 
 # ── resolving process references (case notes, links between views) ───────────
 
+def hosts_compatible(a, b, hostmap=None) -> bool:
+    """True when host keys *a* and *b* can name one machine: equal, joined by
+    the dataset's host map, or one the short name of the other ("ws1" and
+    "ws1.corp.example"; never "ws1.a" and "ws1.b").  A reference saved with
+    other logs loaded keeps resolving (A-2)."""
+    a, b = str(a or ""), str(b or "")
+    if a == b:
+        return True
+    if a.startswith(UNKNOWN) or b.startswith(UNKNOWN):
+        return False
+    if hostmap is not None:
+        try:
+            if hostmap.key(a, "") == b or hostmap.key(b, "") == a:
+                return True
+        except Exception:                                          # noqa: BLE001
+            pass
+    from evtx_tool.core.host_identity import is_ip_literal
+    (fa, sa), (fb, sb) = name_key(a), name_key(b)
+    if is_ip_literal(fa) or is_ip_literal(fb):
+        return False
+    return sa == sb and ("." not in fa or "." not in fb)
+
+
 def _resolve_process(ref, ctx):
     """A process ref against ctx.extra["process_index"]: the node, or -- for a
     Security 4688 process now folded into its Sysmon process -- that Sysmon
-    node (the case records the alias)."""
+    node (the case records the alias).  A ref saved while other logs were
+    loaded (the host key then named the machine differently) matches the same
+    GUID, or the same PID / start / start event, on a compatible host."""
     from evtx_tool.core.evidence_ref import Resolved
     idx = ctx.extra.get("process_index") if ctx is not None else None
     if idx is None:
@@ -924,6 +960,17 @@ def _resolve_process(ref, ctx):
     n = idx.nodes.get(ref)
     if n is not None:
         return Resolved("loaded", n, [n])
+    hm = getattr(idx, "hostmap", None)
+    if ref.kind == "process":
+        alt = [m for r, m in idx.nodes.items() if r.kind == "process" and r.key[1] == ref.key[1]
+               and hosts_compatible(ref.key[0], r.key[0], hm)]
+    else:
+        alt = [m for r, m in idx.nodes.items() if r.kind == "process-inferred" and r.key[1:] == ref.key[1:]
+               and hosts_compatible(ref.key[0], r.key[0], hm)]
+    if len(alt) == 1:
+        return Resolved("loaded", alt[0], alt)
+    if len(alt) > 1:
+        return Resolved("ambiguous", None, alt)
     if ref.kind == "process-inferred" and ref.key[3] is not None:
         hits = [m for m in idx.nodes.values() if any(ref_for_event(c) == ref.key[3] for c in m.corroboration)]
         if len(hits) == 1:

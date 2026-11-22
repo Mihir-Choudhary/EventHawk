@@ -35,6 +35,10 @@ MATCH_TEXT = {
     "process-unknown": "connected to an address this lookup returned; the process of the lookup or the connection "
                        "could not be identified (no process start in the loaded logs)",
     "dns-only": "Resolved, no observed connection",
+    "dns-weak": "Resolved; a connection to an address it returned was observed only from another or an "
+                "unidentified process (see that row)",
+    "connection-weak": "Connected; the address was returned only by another or an unidentified process's lookup "
+                       "(see that row)",
     "connection-only": "Connected, no prior lookup observed",
     "inbound": "inbound connection (not linked to lookups)",
 }
@@ -181,6 +185,7 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
 
     rows = []
     matched_conns: set = set()
+    weak_conns: set = set()          # in a weaker link only (other / unidentified process)
     by_q: dict = {}
     # Outbound connections by (host, address): each lookup looks only at its own
     # answers (comparing every lookup with every connection took 103 s for
@@ -212,6 +217,8 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
             by_q.setdefault((qi, kind, actor), []).append(ci)
             if same:
                 matched_conns.add(ci)
+            else:
+                weak_conns.add(ci)
 
     has3 = {h for h, sp in spans.items() if sp["3"]}
     has22 = {h for h, sp in spans.items() if sp["22"]}
@@ -227,6 +234,10 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
             return 0, []
 
     linked_q = {qi for (qi, kind, _r) in by_q if kind.startswith("same")}
+    # A lookup or a connection in a weaker link only keeps its own row (its
+    # process's group must show it) but is not "no observed": 433 lookups and
+    # 181 connections in the public samples read so beside the row linking them (A-4).
+    weak_q = {qi for (qi, kind, _r) in by_q if not kind.startswith("same")}
     for (qi, kind, cref), cis in by_q.items():
         q = queries[qi]
         cs = [conns[i] for i in cis]
@@ -244,16 +255,19 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
             continue
         pr, rs = score(q["name"])
         n = q["node"]
-        rows.append(Row(q["host"], q["ts"], "dns-only", q["name"], q["status"], q["status"] not in ("", "0"),
+        weak = qi in weak_q
+        rows.append(Row(q["host"], q["ts"], "dns-weak" if weak else "dns-only", q["name"], q["status"],
+                        q["status"] not in ("", "0"),
                         q["qr"].ips, q["qr"].cnames, q["qr"].unknown, proc_ref=n.ref if n else None,
                         proc_image=n.image if n else str(_get(_ed(q["ev"]), "Image") or ""),
-                        user=str(_get(_ed(q["ev"]), "User") or ""), no_observed=no_obs(q["host"], q["ts"]),
+                        user=str(_get(_ed(q["ev"]), "User") or ""),
+                        no_observed="" if weak else no_obs(q["host"], q["ts"]),
                         priority=pr, reasons=rs, query_ev=q["ev"]))
     groups: dict = {}
     for ci, c in enumerate(conns):
         if ci in matched_conns:
             continue
-        kind = "connection-only" if c["out"] else "inbound"
+        kind = ("connection-weak" if ci in weak_conns else "connection-only") if c["out"] else "inbound"
         key = (c["host"], kind, c["node"].ref if c["node"] else None, c["ip"], c["port"], c["proto"])
         groups.setdefault(key, []).append(c)
     for (h, kind, pref, ip, port, proto), cs in groups.items():
@@ -307,6 +321,11 @@ def _resolve(ref, ctx):
     if res is None:
         return Resolved("unresolved")
     hit = [r for r in res.rows if r.ref == ref]
+    if not hit:                      # saved with other logs loaded: the host named otherwise (A-2)
+        from evtx_tool.analysis.process_index import hosts_compatible
+        hit = [r for r in res.rows if r.ref.key[2:] == ref.key[2:] and hosts_compatible(ref.key[0], r.ref.key[0])]
+        if len(hit) > 1:
+            return Resolved("ambiguous", None, hit)
     return Resolved("loaded", hit[0], hit) if hit else Resolved("not-loaded")
 
 

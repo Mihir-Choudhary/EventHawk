@@ -48,7 +48,10 @@ AUTOSTART_KEYS = (
     "\\software\\microsoft\\command processor\\autorun",
     "\\environment\\userinitmprlogonscript",
 )
-SERVICE_VALUE = re.compile(r"\\currentcontrolset\\services\\([^\\]+)\\(imagepath|parameters\\servicedll)$", re.I)
+# CurrentControlSet, or the ControlSet00N it points to (kernel names, Security
+# 4657 and some Sysmon records: 3 of 227 service values in the public samples).
+SERVICE_VALUE = re.compile(
+    r"\\(?:currentcontrolset|controlset\d{3})\\services\\([^\\]+)\\(imagepath|parameters\\servicedll)$", re.I)
 STARTUP_DIR = "\\start menu\\programs\\startup\\"
 
 _IDS = {
@@ -105,7 +108,11 @@ def relevant(ev) -> bool:
     if p == SYSMON and e in (12, 13, 14):
         return _autostart(_s(ev.get("event_data"), "TargetObject"))
     if p == SECURITY and e == 4657:
-        return _autostart(_s(ev.get("event_data"), "ObjectName") + "\\")
+        # The value path, not the key alone: AppInit_DLLs, AutoRun,
+        # UserInitMprLogonScript and a service's ImagePath are values.
+        ed = ev.get("event_data")
+        return _autostart(_s(ed, "ObjectName") + "\\" + _s(ed, "ObjectValueName")) or \
+            _autostart(_s(ed, "ObjectName") + "\\")
     return True
 
 
@@ -114,17 +121,26 @@ def _sql_ids(prov, ids):
 
 
 def _like(field_name, pats):
-    return "(" + " OR ".join(f"lower(json_extract_string(event_data_json, '$.{field_name}')) LIKE '%{p}%'"
-                             for p in pats) + ")"
+    return _like_expr(f"lower(json_extract_string(event_data_json, '$.{field_name}'))", pats)
 
 
-_REG_PATS = [k.replace("\\", "\\") for k in AUTOSTART_KEYS] + ["\\currentcontrolset\\services\\"]
+def _like_expr(expr, pats):
+    return "(" + " OR ".join(f"{expr} LIKE '%{p}%'" for p in pats) + ")"
+
+
+_REG_PATS = [k.replace("\\", "\\") for k in AUTOSTART_KEYS] + ["\\currentcontrolset\\services\\",
+                                                                "\\controlset00%\\services\\"]
+# Security 4657: the key path, a backslash, the value name -- as relevant()
+# reads it (Juggernaut missed the Winlogon key: the pattern's trailing
+# backslash needs the value after it).
+_OBJ_PATH = ("lower(coalesce(json_extract_string(event_data_json, '$.ObjectName'), '') || '\\' || "
+             "coalesce(json_extract_string(event_data_json, '$.ObjectValueName'), ''))")
 RELEVANT_SQL = " OR ".join([
     _sql_ids(SCM, _IDS[SCM]), _sql_ids(SECURITY, _IDS[SECURITY] - {4657}), _sql_ids(TASKSCHED, _IDS[TASKSCHED]),
     _sql_ids(WMI, _IDS[WMI]), _sql_ids(BITS, _IDS[BITS]), _sql_ids(SYSMON, {6, 19, 20, 21}),
     f"({_sql_ids(SYSMON, {11, 23, 26})} AND {_like('TargetFilename', [STARTUP_DIR])})",
     f"({_sql_ids(SYSMON, {12, 13, 14})} AND {_like('TargetObject', _REG_PATS)})",
-    f"({_sql_ids(SECURITY, {4657})} AND {_like('ObjectName', _REG_PATS)})",
+    f"({_sql_ids(SECURITY, {4657})} AND {_like_expr(_OBJ_PATH, _REG_PATS)})",
 ])
 
 
@@ -210,6 +226,9 @@ def _classify(ev):
         path = f"{_s(ed, 'ObjectName')}\\{_s(ed, 'ObjectValueName')}"
         op = _s(ed, "OperationType")
         act = {"%%1904": "created", "%%1906": "deleted"}.get(op, "modified")
+        m = SERVICE_VALUE.search(path.lower())
+        if m:
+            return "services", (m.group(1),), m.group(1), act, _s(ed, "NewValue"), _s(ed, "SubjectUserName"), None
         return "autostart", (path.lower(),), path, act, _s(ed, "NewValue"), _s(ed, "SubjectUserName"), None
     if p == SYSMON and e in (12, 13, 14):
         path = _s(ed, "TargetObject")
@@ -317,7 +336,10 @@ def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult
     for (h, mech, key), lst in groups.items():
         segs, cur = [], []
         for x in lst:
-            if x[3] == "created" and any(y[3] == "deleted" for y in cur):
+            # After a logged deletion, a creation -- or a value set again (Sysmon
+            # 13 SetValue reads "modified") -- is the item back: a new item, so
+            # the old one's "deleted" does not stand for something in place (A-1).
+            if x[3] in ("created", "modified") and any(y[3] == "deleted" for y in cur):
                 segs.append(cur)
                 cur = []
             cur.append(x)
@@ -354,6 +376,8 @@ def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult
                 it.status = "created"
             elif "deleted" in acts:
                 it.status = "deleted"
+            elif i > 0:
+                it.status = "set again after the logged deletion"
             else:
                 it.status = "modified (creation not in the logs)"
             it.hints = _hints(it, sessions)
@@ -366,6 +390,21 @@ def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult
             it.runs = latest
             items.append(it)
             prev_ref = it.ref
+    # One service, two names (A-7): 7045 / 7040 name the display name, 4697 and
+    # Sysmon the service key, so one service can be two items.  Not merged (the
+    # logs do not prove it); each says which other item states the same command.
+    by_cmd: dict = {}
+    for it in items:
+        if it.mechanism == "services" and it.runs.strip():
+            by_cmd.setdefault((it.host, it.runs.strip().lower()), []).append(it)
+    for same in by_cmd.values():
+        names = sorted({x.name for x in same}, key=str.lower)
+        if len({n.lower() for n in names}) > 1:
+            for it in same:
+                others = [n for n in names if n.lower() != it.name.lower()]
+                it.hints.append("the same command is logged for the service named " + ", ".join(
+                    repr(n) for n in others) + " (System 7045 names the display name, Security 4697 and Sysmon the "
+                    "service key): possibly the same service")
     items.sort(key=lambda i: (i.first_created or i.last_changed or i.deleted or "", i.mechanism, i.name))
     cov = {}
     if coverage is not None:
@@ -382,6 +421,11 @@ def _resolve(ref, ctx):
     if res is None:
         return Resolved("unresolved")
     hit = [i for i in res.items if i.ref == ref]
+    if not hit:                      # saved with other logs loaded: the host named otherwise (A-2)
+        from evtx_tool.analysis.process_index import hosts_compatible
+        hit = [i for i in res.items if i.ref.key[1:] == ref.key[1:] and hosts_compatible(ref.key[0], i.ref.key[0])]
+        if len(hit) > 1:
+            return Resolved("ambiguous", None, hit)
     return Resolved("loaded", hit[0], hit) if hit else Resolved("not-loaded")
 
 

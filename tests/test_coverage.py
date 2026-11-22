@@ -144,7 +144,7 @@ def main():
     print("(d) Sysmon 1 only")
     d = cov([ev(SYS, 1, ts=t(1))])
     check("process overall: Full (starts from Sysmon)", C.need(d, "process", "overall").state is C.State.FULL)
-    for sec, ids in (("network", "3"), ("dns", "22"), ("images", "7"), ("files", "11, 15, 23 or 26")):
+    for sec, ids in (("network", "3"), ("dns", "22"), ("images", "7"), ("files", "2, 9, 11, 15, 23 or 26")):
         n = C.need(d, "process", sec)
         check(f"section {sec}: Unavailable with its line", n.state is C.State.UNAVAILABLE
               and note("process", sec, n) == f"Needs Sysmon Event ID {ids}, not in the loaded logs.",

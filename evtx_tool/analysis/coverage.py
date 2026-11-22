@@ -117,7 +117,7 @@ def _src(provider, eids, what="Sysmon"):
 S = {
     "sysmon_start": _src(SYSMON, {1}),
     "sec_start": _src(SECURITY, {4688}, "Security"),
-    "files": _src(SYSMON, {11, 15, 23, 26}),
+    "files": _src(SYSMON, {2, 9, 11, 15, 23, 26}),      # the dossier's files section (A-8)
     "registry": _src(SYSMON, {12, 13, 14}),
     "network": _src(SYSMON, {3}),
     "dns": _src(SYSMON, {22}),
@@ -240,6 +240,7 @@ class Coverage:
     def __init__(self) -> None:
         self._stats: dict = {}          # (host, provider, eid) -> [raw, unique, first, last]
         self._cmd: dict = {}            # host -> [total 4688, without command line]
+        self._members: dict = {}        # host -> {(Computer, source file)} it stands for
         self.inventory = Inventory([])
 
     # ── construction ────────────────────────────────────────────────────────
@@ -249,7 +250,9 @@ class Coverage:
         def host(computer, source_file):
             comp = str(computer or "").strip()
             if name_key(comp)[0] == UNKNOWN:
-                return f"{UNKNOWN} {os.path.basename(str(source_file or '')) or 'no file'}"
+                # The whole path, as the process index: two folders' Sysmon.evtx
+                # are two machines (A-3, as FH-03).
+                return f"{UNKNOWN} {os.path.normcase(str(source_file or '')) or 'no file'}"
             if hosts is not None and hosts.knows(comp):
                 return hosts.group_of(comp).display_name
             return comp.rstrip(".")
@@ -272,6 +275,7 @@ class Coverage:
             except (TypeError, ValueError):
                 continue
             h = host(ev.get("computer"), ev.get("source_file"))
+            self._members.setdefault(h, set()).add((ev.get("computer"), ev.get("source_file")))
             ts = iso_z(ev.get("timestamp"))
             k = (h, prov, eid)
             st = self._stats.get(k)
@@ -316,6 +320,7 @@ class Coverage:
             except (TypeError, ValueError):
                 continue
             k = (host(comp, fk), str(prov or "").strip().lower(), eid)
+            self._members.setdefault(k[0], set()).add((comp, fk))
             lo, hi = iso_z(lo), iso_z(hi)
             st = self._stats.get(k)
             if st is None:
@@ -335,6 +340,14 @@ class Coverage:
 
     def hosts(self) -> list:
         return sorted({h for h, _p, _i in self._stats}, key=str.casefold)
+
+    def hosts_for(self, key_fn, key) -> list:
+        """The coverage hosts whose names *key_fn(computer, source_file)* maps to
+        *key* -- how a view keyed otherwise (the process index's host map) finds
+        its host here (A-3: matched by lower-case name, a miss fell back to every
+        host and the note described the dataset, not the process's host)."""
+        return sorted((h for h, ms in self._members.items() if any(key_fn(c, f) == key for c, f in ms)),
+                      key=str.casefold)
 
     def keys(self) -> set:
         return {(p, i) for _h, p, i in self._stats}
