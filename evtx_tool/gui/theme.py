@@ -312,6 +312,10 @@ _SVG_CHEVRON = ('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" 
                 'fill="none" stroke="#5a4e42" stroke-width="2.5" stroke-linecap="round" '
                 'stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>')
 _SVG_CHEVRON_UP = _SVG_CHEVRON.replace('d="m6 9 6 6 6-6"', 'd="m18 15-6-6-6 6"')
+_SVG_CHEVRON_RIGHT = _SVG_CHEVRON.replace('d="m6 9 6 6 6-6"', 'd="m9 18 6-6-6-6"')
+_SVG_CLOSE = ('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" '
+              'fill="none" stroke="#67594d" stroke-width="2.5" stroke-linecap="round" '
+              'stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>')
 _SVG_CHECK = ('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" '
               'fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" '
               'stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>')
@@ -840,12 +844,18 @@ QTreeView[ehGrid="true"]::item {
     border-right: 1px solid #e4ddd3;
     border-bottom: 1px solid #e4ddd3;
 }
-QTreeWidget::branch {
+/* Expand arrows beside tree rows.  This used to say "image: none" for a
+   closed row: no arrow at all, and on the Windows 11 style no open arrow
+   either (user 2026-11-23).  Our own chevrons, in the theme's colours. */
+QTreeView::branch {
     background: transparent;
-}
-QTreeWidget::branch:closed:has-children {
     border-image: none;
-    image: none;
+}
+QTreeView::branch:closed:has-children {
+    @CHEVRON_RIGHT@
+}
+QTreeView::branch:open:has-children {
+    @CHEVRON@
 }
 
 /* ── Tab Widget ──────────────────────────────────────── */
@@ -875,15 +885,22 @@ QTabBar::tab:hover {
     background: #e9e2d8;
 }
 
-/* Default close-button slot — replaced per-tab by a custom QPushButton widget.
-   Keep at zero size so no ghost button appears if a tab is added before the
-   custom widget is set. */
+/* The x that closes a tab.  The main window's event tabs put their own
+   button in this place; every other closable tab bar uses this one.  It
+   was zero-sized, so those tabs had no visible way to close (user
+   2026-11-23). */
 QTabBar::close-button {
-    width: 0;
-    height: 0;
-    image: none;
+    @CLOSE@
+    subcontrol-position: right;
+    width: 12px;
+    height: 12px;
+    margin: 2px;
     border: none;
+    border-radius: 3px;
     background: transparent;
+}
+QTabBar::close-button:hover {
+    background: #d8d1c5;
 }
 
 /* ── Splitter ────────────────────────────────────────── */
@@ -1052,6 +1069,10 @@ def _with_images(qss: str) -> str:
     chevron = _ui_image("ui_chevron_down.svg", _SVG_CHEVRON)
     check = _ui_image("ui_check.svg", _SVG_CHECK)
     chevron_up = _ui_image("ui_chevron_up.svg", _SVG_CHEVRON_UP)
+    chevron_right = _ui_image("ui_chevron_right.svg", _SVG_CHEVRON_RIGHT)
+    close = _ui_image("ui_close.svg", _SVG_CLOSE)
+    qss = qss.replace("@CHEVRON_RIGHT@", f'image: url("{chevron_right}");' if chevron_right else "image: none;")
+    qss = qss.replace("@CLOSE@", f'image: url("{close}");' if close else "image: none;")
     qss = qss.replace("@CHEVRON@", f'image: url("{chevron}");' if chevron else "image: none;")
     qss = qss.replace("@CHEVRON_UP@", f'image: url("{chevron_up}");' if chevron_up else "image: none;")
     return qss.replace("@CHECK@", f'image: url("{check}");' if check else "image: none;")

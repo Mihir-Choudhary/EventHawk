@@ -63,6 +63,9 @@ def main() -> int:
         sp = w._vsplit
         return next(sp.sizes()[i] for i in range(sp.count()) if sp.widget(i).isAncestorOf(x))
 
+    def shelf_h(w):
+        return w._vsplit.sizes()[0]
+
     print("F-1: a search or logon list with no process open has the room")
     for label, act in (("search", lambda w: w.open_search("b.exe")),
                        ("logon list", lambda w: w.open_logon("host-a.example", "0x0")),
@@ -71,8 +74,8 @@ def main() -> int:
         act(w)
         app.processEvents()
         check(f"{label}: no empty process area, the list has the room",
-              not w._proc_panel.isVisibleTo(w) and w._results.isVisibleTo(w) and w._hint.isVisibleTo(w),
-              w._hint.text()[:60])
+              not w.tabs.isVisibleTo(w) and w._results.isVisibleTo(w) and w._hint.isVisibleTo(w)
+              and shelf_h(w) >= sum(w._vsplit.sizes()) // 2, f"{w._vsplit.sizes()} {w._hint.text()[:40]}")
         w.close()
 
     print("F-2: an event that matches no process")
@@ -124,7 +127,7 @@ def main() -> int:
           f"{again.isExpanded()} {again.childCount()}")
     w.close()
 
-    print("F-4: with the process shown too, the summary opens tall enough for its rows")
+    print("F-4 (D11): with the process shown too, the summary keeps its own full height")
     w = mk()
     w.open_all()
     top = w._results.topLevelItem(0)
@@ -133,9 +136,9 @@ def main() -> int:
     app.processEvents()
     s = w._summary
     need = s.horizontalHeader().height() + sum(s.rowHeight(r) for r in range(s.rowCount()))
-    cap = int(sum(w._vsplit.sizes()) * 0.45)
-    check("all 9 rows fit (or 45 % of the height when they need more)", part(w, s) >= min(need, cap),
-          f"{part(w, s)} < min({need}, {cap})")
+    check("the summary has the whole height below the list, beside the process",
+          w._sum_panel.height() >= w._proc_panel.height() - 2 and w._sum_panel.x() < w._proc_panel.x(),
+          f"summary {w._sum_panel.height()} vs process {w._proc_panel.height()}")
     w.close()
     w = mk()                                    # the usual order: the program first, then one of its PIDs
     w.open_all()
@@ -146,9 +149,8 @@ def main() -> int:
     w._on_result(top.child(0), 0)
     app.processEvents()
     s = w._summary
-    cap = int(sum(w._vsplit.sizes()) * 0.45)
-    check("program then PID: the summary keeps room for its rows", part(w, s) >= min(need, cap),
-          f"{part(w, s)} < min({need}, {cap})")
+    check("program then PID: the summary keeps its full height", w._sum_panel.height() >= w._proc_panel.height() - 2,
+          f"summary {w._sum_panel.height()} vs process {w._proc_panel.height()}")
     w.close()
 
     print("Codex F-01: every line of a tall value can be scrolled to")

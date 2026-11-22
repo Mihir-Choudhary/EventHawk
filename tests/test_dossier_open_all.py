@@ -53,9 +53,10 @@ def main() -> int:
         tops = [r.topLevelItem(i) for i in range(r.topLevelItemCount())]
         names = [it.text(0) for it in tops]
         check("one row per program, most instances first", names == ["C:\\x\\b.exe", "C:\\x\\a.exe"], str(names))
-        check("instance counts", [it.text(2) for it in tops] == ["3", "1"], str([it.text(2) for it in tops]))
+        check("instance counts", [it.text(1) for it in tops] == ["3", "1"], str([it.text(1) for it in tops]))
         check("no process open: no empty process area, the right side says what to do",
-              not win._proc_panel.isVisibleTo(win) and win._hint.isVisibleTo(win), win._hint.text()[:60])
+              not win.tabs.isVisibleTo(win) and win._hint.isVisibleTo(win) and "PID" in win._hint.text(),
+              win._hint.text()[:60])
         b = tops[0]
         b.setExpanded(True)
         app.processEvents()
@@ -65,12 +66,14 @@ def main() -> int:
         if refs and refs[0] is not None:
             win._on_result(b.child(0), 0)
             check("picking an instance opens its tree and details", win.tabs.count() == 1)
-            check("the process shows beside the list", win._proc_panel.isVisibleTo(win)
-                  and win._results.isVisibleTo(win))
+            check("the process shows below the list", win.tabs.isVisibleTo(win)
+                  and win._results.isVisibleTo(win)
+                  and win._results.mapTo(win, win._results.rect().topLeft()).y()
+                  < win._proc_panel.mapTo(win, win._proc_panel.rect().topLeft()).y())
             win._btn_close.click()                      # the process box's Close
             app.processEvents()
-            check("closing the last process leaves no empty process area", not win._proc_panel.isVisibleTo(win)
-                  and (win._hint.isVisibleTo(win) or win._sum_panel.isVisibleTo(win)))
+            check("closing the last process leaves no empty process area", not win.tabs.isVisibleTo(win)
+                  and win._hint.isVisibleTo(win))
     win.close()
 
     print("open_all on a dataset with no process start")
