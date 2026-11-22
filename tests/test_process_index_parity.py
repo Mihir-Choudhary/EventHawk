@@ -52,6 +52,37 @@ def dataset():
     return evs + copy
 
 
+BIG_N = 1_000_000
+BIG_VALID = BIG_N - BIG_N // 2000          # GUID number 0 is the null GUID: not attributable
+
+
+def big_dataset() -> str:
+    """A synthetic Juggernaut set of BIG_N Sysmon 11 events (2,000 processes on
+    three hosts, every event distinct), written by DuckDB straight to Parquet."""
+    import duckdb
+    import json
+    tmp = tempfile.mkdtemp(prefix="pidx_big_")
+    shard = os.path.join(tmp, "s0.parquet")
+    con = duckdb.connect()
+    try:
+        con.execute(
+            "COPY (SELECT i::BIGINT AS record_id, i::BIGINT AS event_record_id, 11 AS event_id, "
+            "TIMESTAMP '2026-01-05 10:00:00' + INTERVAL (i) MILLISECOND AS timestamp_utc, "
+            "'Microsoft-Windows-Sysmon/Operational' AS channel, 'Microsoft-Windows-Sysmon' AS provider, "
+            "'host-' || (i % 3) AS computer, 'C:/case/Sysmon.evtx' AS source_file, "
+            "'{\"ProcessGuid\":\"{' || printf('%08X', i % 2000) || '-0000-0000-0000-000000000000}\",\"ProcessId\":\"' "
+            "|| (i % 2000) || '\",\"Image\":\"C:/x.exe\",\"TargetFilename\":\"C:/f' || i || '.txt\"}' "
+            "AS event_data_json, NULL::BIGINT AS process_id, NULL::BIGINT AS thread_id, NULL::VARCHAR AS user_id, "
+            "4 AS level, NULL::BIGINT AS task, NULL::BIGINT AS opcode, NULL::VARCHAR AS keywords, "
+            "NULL::BIGINT AS version, NULL::VARCHAR AS event_source_name, NULL::VARCHAR AS correlation_id "
+            f"FROM range({BIG_N}) t(i)) TO '{shard}' (FORMAT parquet)")
+    finally:
+        con.close()
+    with open(os.path.join(tmp, "parquet_manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump([shard], fh)
+    return tmp
+
+
 def main() -> int:
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
@@ -122,6 +153,37 @@ def main() -> int:
                   (n2.section_count(rv, "files"), j2.section_count(rv, "files")))
         finally:
             shutil.rmtree(tmp2, ignore_errors=True)
+
+        print("counting in passes (user report 2026-11-22: out of memory on a 4.8 GB Sysmon set)")
+        old_rows = getattr(P, "DEDUP_ROWS_PER_PASS", None)
+        try:
+            P.DEDUP_ROWS_PER_PASS = 1                     # one pass per event: copies must still meet
+            jp = P.build_jm(tmp)
+        finally:
+            P.DEDUP_ROWS_PER_PASS = old_rows
+        pdiff = [(r, s, d) for r in nrm.nodes for s in P.SECTIONS for d in ("as_actor", "as_target")
+                 if nrm.section_count(r, s, d) != jp.section_count(r, s, d)]
+        check("counts split into many passes equal Normal mode (copies once)", not pdiff, pdiff[:3])
+        check("no DuckDB spill files in the working folder", not os.path.exists(os.path.join(os.getcwd(), ".tmp")),
+              os.getcwd())
+        big = big_dataset()
+        try:
+            import duckdb
+            con = duckdb.connect()
+            P.configure(con)
+            con.execute("SET memory_limit = '128MB'")      # the 1 GB budget scaled to a 1-million-event set
+            try:
+                jb = P.build_jm(big, con=con)
+                err = None
+            except Exception as exc:                       # noqa: BLE001
+                jb, err = None, f"{type(exc).__name__}: {str(exc)[:90]}"
+            finally:
+                con.close()
+            tot = sum(jb._jm_counts.values()) if jb is not None else None
+            check("1,000,000 activity events build inside a 128 MB budget (old query: out of memory)",
+                  err is None and tot == BIG_VALID, err or tot)
+        finally:
+            shutil.rmtree(big, ignore_errors=True)
 
         print("worker")
         got = {}

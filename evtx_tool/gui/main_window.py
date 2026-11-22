@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget, QSpinBox,
 )
 from PySide6.QtCore import QDateTime
+from .settings_store import gui_settings
 
 from .models import (
     EventTableModel, EventFilterProxyModel, COLUMNS, COL_DEFAULT_COUNT,
@@ -7924,7 +7925,7 @@ _EXPORT_FORMATS_FOR: dict[tuple[str, bool], tuple[str, ...]] = {
     ("jm", False):     ("html", "csv", "json", "xml"),
     ("jm", True):      ("csv", "json", "html", "xml"),
 }
-_EXPORT_FORMAT_KEY = "export_format"        # QSettings("EventHawk", "GUI")
+_EXPORT_FORMAT_KEY = "export_format"        # gui_settings()
 
 
 def _export_save_path(parent, title: str, fmt: str,
@@ -8150,7 +8151,7 @@ class _ExportScopeDialog(QDialog):
         fmt_lay.addWidget(self._lbl_fmt_hint)
         root.addWidget(self._fmt_box)
         try:
-            self._fmt_pref = str(QSettings("EventHawk", "GUI").value(_EXPORT_FORMAT_KEY, "html") or "html")
+            self._fmt_pref = str(gui_settings().value(_EXPORT_FORMAT_KEY, "html") or "html")
         except Exception:
             self._fmt_pref = "html"
         self._fmt_grp.idToggled.connect(self._on_fmt_toggled)
@@ -8214,7 +8215,7 @@ class _ExportScopeDialog(QDialog):
             return
         if self._fmt_picked:
             try:
-                QSettings("EventHawk", "GUI").setValue(_EXPORT_FORMAT_KEY, self.selected_format())
+                gui_settings().setValue(_EXPORT_FORMAT_KEY, self.selected_format())
             except Exception:
                 pass
         self.accept()
@@ -9063,7 +9064,7 @@ class MainWindow(QMainWindow):
             "(connect/disconnect times and WiFi session durations)"
         )
         try:
-            _saved_prec = int(QSettings("EventHawk", "GUI").value("ts_precision_digits", 0) or 0)
+            _saved_prec = int(gui_settings().value("ts_precision_digits", 0) or 0)
         except (ValueError, TypeError):
             _saved_prec = 0
         if _saved_prec not in (0, 3, 6):
@@ -9097,6 +9098,31 @@ class MainWindow(QMainWindow):
         _listener = self._on_theme_applied
         self.destroyed.connect(lambda *_a: remove_theme_listener(_listener))
 
+        # ── Text size (user, 2026-11-22): the whole interface, live, remembered ──
+        from . import text_size as _TS
+        size_menu = view_menu.addMenu("Text Size")
+        size_menu.setToolTip("Make all text in EventHawk larger or smaller")
+        self._act_text_larger = size_menu.addAction("Larger Text")
+        self._act_text_larger.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        self._act_text_larger.triggered.connect(lambda: self._on_text_size(+1))
+        self._act_text_smaller = size_menu.addAction("Smaller Text")
+        self._act_text_smaller.setShortcut(QKeySequence("Ctrl+-"))
+        self._act_text_smaller.triggered.connect(lambda: self._on_text_size(-1))
+        self._act_text_reset = size_menu.addAction("Default Size (100%)")
+        self._act_text_reset.setShortcut(QKeySequence("Ctrl+0"))
+        self._act_text_reset.triggered.connect(lambda: self._on_text_size(0))
+        size_menu.addSeparator()
+        self._text_size_group = QActionGroup(self)
+        self._text_size_group.setExclusive(True)
+        self._text_size_acts = {}
+        for _pct in _TS.LEVELS:
+            _act = size_menu.addAction(f"{_pct}%")
+            _act.setCheckable(True)
+            _act.setChecked(_pct == _TS.current())
+            self._text_size_group.addAction(_act)
+            _act.triggered.connect(lambda _checked=False, pp=_pct: self._on_text_size(None, pp))
+            self._text_size_acts[_pct] = _act
+
         # ── Keyboard shortcuts with no menu item of their own ─────────────
         for _keys, _slot in (("Ctrl+Shift+F", self._on_advanced_filter_clicked),
                              ("Ctrl+B", self._shortcut_bookmark),
@@ -9114,7 +9140,7 @@ class MainWindow(QMainWindow):
         self._act_analysis_panel.toggled.connect(self._set_analysis_panel_visible)
         if self._persist_layout_enabled():
             try:
-                if not QSettings("EventHawk", "GUI").value("analysis_panel_visible", True, type=bool):
+                if not gui_settings().value("analysis_panel_visible", True, type=bool):
                     QTimer.singleShot(0, lambda: self._set_analysis_panel_visible(False))
             except Exception:
                 pass
@@ -9127,7 +9153,7 @@ class MainWindow(QMainWindow):
         _grid = False
         if self._persist_layout_enabled():
             try:
-                _grid = QSettings("EventHawk", "GUI").value("grid_lines", False, type=bool)
+                _grid = gui_settings().value("grid_lines", False, type=bool)
             except Exception:
                 _grid = False
         self._act_grid.setChecked(bool(_grid))
@@ -11054,7 +11080,7 @@ class MainWindow(QMainWindow):
 
     def _recent_inputs(self) -> list[str]:
         try:
-            v = QSettings("EventHawk", "GUI").value(self._RECENT_KEY, []) or []
+            v = gui_settings().value(self._RECENT_KEY, []) or []
         except Exception:
             return []
         if isinstance(v, str):
@@ -11067,7 +11093,7 @@ class MainWindow(QMainWindow):
         norm = os.path.normcase(os.path.abspath(path))
         items = [x for x in self._recent_inputs() if os.path.normcase(os.path.abspath(x)) != norm]
         items.insert(0, path)
-        QSettings("EventHawk", "GUI").setValue(self._RECENT_KEY, items[: self._RECENT_MAX])
+        gui_settings().setValue(self._RECENT_KEY, items[: self._RECENT_MAX])
 
     def _populate_recent_menu(self) -> None:
         m = self._recent_menu
@@ -11084,12 +11110,12 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _c=False, pp=path: self._open_recent(pp))
         m.addSeparator()
         m.addAction("Clear Recent").triggered.connect(
-            lambda: QSettings("EventHawk", "GUI").remove(self._RECENT_KEY))
+            lambda: gui_settings().remove(self._RECENT_KEY))
 
     def _open_recent(self, path: str) -> None:
         if not os.path.exists(path):
             items = [x for x in self._recent_inputs() if x != path]
-            QSettings("EventHawk", "GUI").setValue(self._RECENT_KEY, items)
+            gui_settings().setValue(self._RECENT_KEY, items)
             self._set_status(f"Not found, removed from Open Recent: {path}")
             return
         self._add_path(path)
@@ -11124,7 +11150,7 @@ class MainWindow(QMainWindow):
                 ctl.setChecked(on)
                 ctl.blockSignals(False)
         if self._persist_layout_enabled():
-            QSettings("EventHawk", "GUI").setValue("analysis_panel_visible", on)
+            gui_settings().setValue("analysis_panel_visible", on)
 
     def _shortcut_bookmark(self) -> None:
         if self._btn_bookmark_event.isEnabled():
@@ -11521,7 +11547,8 @@ class MainWindow(QMainWindow):
         )
         # Window-modal: blocks this window only (other open dialogs still work)
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
-        dlg.setFixedSize(440, 155)
+        # Not fixed: at a larger View > Text Size the text needs the room.
+        dlg.setMinimumSize(440, 155)
 
         root = QVBoxLayout(dlg)
         root.setContentsMargins(28, 22, 28, 22)
@@ -11563,6 +11590,7 @@ class MainWindow(QMainWindow):
         parent_geo = self.frameGeometry()
         dlg.move(parent_geo.center() - dlg.rect().center())
 
+        dlg.adjustSize()
         self._hw_loading_dlg = dlg
         self._hw_loading_lbl = detail_lbl
         self._hw_loading_bar = bar
@@ -15301,11 +15329,17 @@ class MainWindow(QMainWindow):
             self._jm_count_req = {}
         req = object()
         self._jm_count_req[tool] = req
+        v2 = tool in self._V2_TOOLS
+        job = self._v2_job_now()
 
         def _go(n: int) -> None:
             if self._jm_count_req.get(tool) is not req:
                 return                       # superseded by a newer request
+            if v2 and self._v2_job_now() != job:
+                return                       # cancelled in the 2.0 pop-up
             if n > JM_LOAD_CONFIRM_ROWS:
+                if v2:
+                    self._v2_busy_done()     # the question must not sit behind the pop-up
                 ans = QMessageBox.question(self, tool, _jm_load_question(tool, n),
                                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                            QMessageBox.StandardButton.No)
@@ -15316,6 +15350,9 @@ class MainWindow(QMainWindow):
             reopen()
 
         cw = worker_cls(parquet_dir, parent=self, count_only=True)
+        cw._eh_tool = tool
+        if v2:
+            self._v2_busy(f"Counting the events {'the process index' if tool == 'Process index' else tool} needs…")
         cw.counted.connect(_go)
         cw.finished.connect(lambda events, _t: _go(len(events)))   # empty dataset
         # A failed count must not hide the tool: load, and let the load report.
@@ -15509,29 +15546,110 @@ class MainWindow(QMainWindow):
             logger.exception("coverage details for a 2.0 view failed")
         self._v2_windows = [w for w in getattr(self, "_v2_windows", []) if _qt_alive(w)] + [win]
 
+    # ── 2.0 'Please wait' pop-up ─────────────────────────────────────────────
+    # The 2.0 views work in the background in several steps (coverage, event
+    # fetch, process index, the view's build); only the status bar said so, and
+    # an analyst who did not look there could not tell anything was happening
+    # (user, 2026-11-22).  Each step names itself in a pop-up with Cancel.
+    _V2_TOOLS = ("Process index", "Network Provenance", "Persistence")
+    _V2_BUSY_DELAY_MS = 250           # quick steps (cached results) do not flash it
+
+    def _v2_job_now(self) -> int:
+        return getattr(self, "_v2_job", 0)
+
+    def _v2_busy(self, detail: str) -> None:
+        """Show (after a short delay) or update the 2.0 pop-up with *detail*."""
+        tool = getattr(self, "_v2_tool", "") or "EventHawk"
+        self._v2_busy_text = (f"Please Wait — {tool}", detail)
+        self._v2_busy_gen = getattr(self, "_dataset_gen", 0)
+        dlg = getattr(self, "_v2_busy_dlg", None)
+        if dlg is not None and _qt_alive(dlg):
+            dlg.set_text(*self._v2_busy_text)
+            return
+        t = getattr(self, "_v2_busy_timer", None)
+        if t is None:
+            t = self._v2_busy_timer = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(self._v2_busy_show)
+        if not t.isActive():
+            t.start(self._V2_BUSY_DELAY_MS)
+
+    def _v2_busy_show(self) -> None:
+        if getattr(self, "_v2_busy_text", None) is None:
+            return
+        from .v2_busy import V2BusyDialog
+        dlg = V2BusyDialog(self)
+        dlg.set_text(*self._v2_busy_text)
+        dlg.cancelled.connect(self._v2_cancel)
+        # A new dataset ends whatever was being worked out for the old one.
+        dlg._timer.timeout.connect(
+            lambda: self._v2_busy_done() if getattr(self, "_dataset_gen", 0) != self._v2_busy_gen else None)
+        self._v2_busy_dlg = dlg
+        dlg.show()
+        dlg.move(self.frameGeometry().center() - dlg.rect().center())
+
+    def _v2_busy_done(self) -> None:
+        self._v2_busy_text = None
+        t = getattr(self, "_v2_busy_timer", None)
+        if t is not None:
+            t.stop()
+        dlg, self._v2_busy_dlg = getattr(self, "_v2_busy_dlg", None), None
+        if dlg is not None and _qt_alive(dlg):
+            dlg.close()
+            dlg.deleteLater()
+
+    def _v2_fail(self, title: str, text: str) -> None:
+        """Close the pop-up, then say what failed (never a silent dead end)."""
+        self._v2_busy_done()
+        self._set_status("")
+        self._warn_blocking(title, text)
+
+    def _v2_cancel(self) -> None:
+        """Cancel in the pop-up: DuckDB queries are interrupted; a build that
+        cannot be interrupted finishes in the background and its result is
+        dropped (a process index is still kept for the next open)."""
+        self._v2_job = self._v2_job_now() + 1
+        for w in list(getattr(self, "_v2_workers", [])) + [
+                c for c in getattr(self, "_jm_count_workers", []) if getattr(c, "_eh_tool", None) in self._V2_TOOLS]:
+            stop = getattr(w, "request_stop", None)
+            if stop is not None:
+                try:
+                    if w.isRunning():
+                        stop()
+                except RuntimeError:
+                    pass
+        tool = getattr(self, "_v2_tool", "") or "The view"
+        self._v2_busy_done()
+        self._set_status(f"{tool}: cancelled.")
+
     def _v2_fetch(self, worker_cls, tool: str, reopen, ready) -> None:
         """Juggernaut: ask first when large, fetch with *worker_cls*, call ready(events)."""
         parquet_dir = getattr(self, "_hw_db_path", None)
         if not parquet_dir:
+            self._v2_busy_done()
             QMessageBox.information(self, tool, "No Juggernaut dataset loaded.")
             return
         if not self._jm_confirm_load(worker_cls, tool, parquet_dir, reopen):
             return
         self._set_status(f"{tool}: loading events…")
+        self._v2_busy(f"Loading the events {tool} needs…")
         attr = f"_v2_req_{tool}"
         setattr(self, attr, getattr(self, attr, 0) + 1)
-        req, gen = getattr(self, attr), getattr(self, "_dataset_gen", 0)
+        req, gen, job = getattr(self, attr), getattr(self, "_dataset_gen", 0), self._v2_job_now()
         worker = worker_cls(parquet_dir, parent=self)
 
         def _ok(events, _t):
+            if self._v2_job_now() != job:
+                return                                   # cancelled
             if getattr(self, attr, None) == req and getattr(self, "_dataset_gen", 0) == gen:
                 self._set_status("")
                 ready(events)
+            elif getattr(self, "_dataset_gen", 0) != gen:
+                self._v2_busy_done()
 
         def _err(kind, msg):
-            if getattr(self, attr, None) == req:
-                self._set_status("")
-                self._warn_blocking(tool, msg)
+            if getattr(self, attr, None) == req and self._v2_job_now() == job:
+                self._v2_fail(tool, msg)
         worker.finished.connect(_ok)
         worker.fetch_error.connect(_err)
         self._v2_workers = self._reap_finished_workers(getattr(self, "_v2_workers", []))
@@ -15576,17 +15694,29 @@ class MainWindow(QMainWindow):
             callback(cache[1])
             return
 
+        job = self._v2_job_now()
+
         def _done(idx, *_a):
-            if idx is None or getattr(self, "_dataset_gen", 0) != gen:
+            if getattr(self, "_dataset_gen", 0) != gen:
+                self._v2_busy_done()
                 return
-            self._process_index_cache = (gen, idx)
+            if idx is None:
+                return
+            self._process_index_cache = (gen, idx)     # kept even when cancelled: the next open is instant
+            if self._v2_job_now() != job:
+                return
             self._set_status("")
             callback(idx)
+
+        def _fail(msg):
+            if self._v2_job_now() == job and getattr(self, "_dataset_gen", 0) == gen:
+                self._v2_fail("Process Dossier", f"The process index could not be built:\n{msg}")
 
         if self._hw_model is not None:
             from .process_index_worker import ProcessIndexWorker
             parquet_dir = getattr(self, "_hw_db_path", None)
             if not parquet_dir:
+                self._v2_busy_done()         # never behind (or after) the message
                 QMessageBox.information(self, "Process Dossier", "No Juggernaut dataset loaded.")
                 return
             # Resume at this step, not at the caller: a caller that itself asked
@@ -15597,23 +15727,27 @@ class MainWindow(QMainWindow):
                 return
             w = ProcessIndexWorker(parquet_dir, parent=self)
             w.finished.connect(_done)
-            w.fetch_error.connect(lambda k, m: self._warn_blocking("Process Dossier", m))
+            w.fetch_error.connect(lambda k, m: _fail(m))
         else:
             events = list(self._events or [])
 
             class _B(QThread):
                 finished_idx = Signal(object)
+                failed_idx = Signal(str)
 
                 def run(self_b):
                     from evtx_tool.analysis.process_index import build
                     try:
                         self_b.finished_idx.emit(build(events))
-                    except Exception:                              # noqa: BLE001
+                    except Exception as exc:                       # noqa: BLE001
+                        # It was only logged: the view never opened and nothing said why.
                         logger.exception("process index build failed")
-                        self_b.finished_idx.emit(None)
+                        self_b.failed_idx.emit(f"{type(exc).__name__}: {exc}")
             w = _B(self)
             w.finished_idx.connect(_done)
+            w.failed_idx.connect(_fail)
         self._set_status("Process Dossier: building the process index…")
+        self._v2_busy("Building the process index (every process start, end and its activity)…")
         self._v2_workers = self._reap_finished_workers(getattr(self, "_v2_workers", []))
         self._v2_workers.append(w)
         w.start()
@@ -15685,9 +15819,11 @@ class MainWindow(QMainWindow):
     def _open_process_dossier_for(self, ev: dict = None, search: str | None = None, logon=None) -> None:
         """Open the Process Dossier at the process an event belongs to (or a search)."""
         reopen = lambda: self._open_process_dossier_for(ev, search, logon)  # noqa: E731
+        self._v2_tool = "Process Dossier"
 
         def _with_cov(cov):
             def _with_idx(idx):
+                self._v2_busy_done()
                 win = self._dossier_window(idx, cov)
                 win.show()
                 win.raise_()
@@ -15702,7 +15838,7 @@ class MainWindow(QMainWindow):
                 if logon:
                     win.open_logon(*logon)
             self._with_process_index(_with_idx, reopen)
-        self.current_coverage(_with_cov)
+        self.current_coverage(_with_cov, busy=True)
 
     def _on_show_process_dossier(self) -> None:
         if not self._events and self._hw_model is None:
@@ -15716,13 +15852,14 @@ class MainWindow(QMainWindow):
         if not self._events and self._hw_model is None:
             QMessageBox.information(self, "Network Provenance", "No events loaded.")
             return
+        self._v2_tool = "Network Provenance"
 
         def _with_events(events):
             def _with_cov(cov):
                 def _with_idx(idx):
                     self._open_net_provenance(idx, events, cov)
                 self._with_process_index(_with_idx, self._on_show_net_provenance)
-            self.current_coverage(_with_cov)
+            self.current_coverage(_with_cov, busy=True)
         if self._hw_model is not None:
             self._v2_fetch(NetProvenanceJMFetchWorker, "Network Provenance", self._on_show_net_provenance,
                            _with_events)
@@ -15733,7 +15870,7 @@ class MainWindow(QMainWindow):
         """Run a 2.0 view's build *fn()* off the GUI thread, then *done(result)*
         on it (FH-07: a large build froze the window, Stop and Esc included).
         A result for a dataset that has since changed is dropped."""
-        gen = getattr(self, "_dataset_gen", 0)
+        gen, job = getattr(self, "_dataset_gen", 0), self._v2_job_now()
 
         class _B(QThread):
             ok = Signal(object)
@@ -15749,12 +15886,29 @@ class MainWindow(QMainWindow):
         def _current():
             return gen == getattr(self, "_dataset_gen", 0) and not getattr(self, "_close_stop_requested", False)
 
+        def _ok(r):
+            if self._v2_job_now() != job:
+                return                                   # cancelled: the pop-up is already gone
+            self._v2_busy_done()
+            if _current():
+                self._set_status("")
+                done(r)
+
+        def _bad(m):
+            if self._v2_job_now() != job:
+                return
+            if _current():
+                self._v2_fail(label, f"The analysis failed:\n{m}")
+            else:
+                self._v2_busy_done()
+
         w = _B(self)
-        w.ok.connect(lambda r: (self._set_status(""), done(r)) if _current() else None)
-        w.bad.connect(lambda m: self._warn_blocking(label, f"The analysis failed:\n{m}") if _current() else None)
+        w.ok.connect(_ok)
+        w.bad.connect(_bad)
         self._v2_builders = self._reap_finished_workers(getattr(self, "_v2_builders", []))
         self._v2_builders.append(w)
         self._set_status(f"{label}: working out the view in the background…")
+        self._v2_busy(f"Working out {label}…")
         w.start()
 
     def _open_net_provenance(self, idx, events, cov) -> None:
@@ -15797,6 +15951,7 @@ class MainWindow(QMainWindow):
     def _on_show_persistence(self) -> None:
         from evtx_tool.gui.jm_event_fetch import PersistenceJMFetchWorker
         from evtx_tool.analysis.persistence import relevant
+        self._v2_tool = "Persistence"
         if self._hw_model is not None:
             self._v2_fetch(PersistenceJMFetchWorker, "Persistence", self._on_show_persistence,
                            self._open_persistence)
@@ -15812,6 +15967,7 @@ class MainWindow(QMainWindow):
         from evtx_tool.gui.persistence_window import PersistenceWindow
 
         def _go(cov):
+            self._v2_busy("Reading the logon sessions the items name…")
             logons = self._logon_events_for(events)
             self._v2_build("Persistence", lambda: build(events, sessions=build_sessions(logons), coverage=cov),
                            lambda res: _show(res, cov))
@@ -15828,7 +15984,7 @@ class MainWindow(QMainWindow):
             self._v2_register(win)
             win.show()
             win.raise_()
-        self.current_coverage(_go)
+        self.current_coverage(_go, busy=True)
 
     def _open_system_activity(self, events: list) -> None:
         from evtx_tool.analysis.system_activity import build
@@ -16069,7 +16225,7 @@ class MainWindow(QMainWindow):
             return inventory_from_jm_stats(getattr(getattr(self, "_hw_worker", None), "parse_stats", {}) or {})
         return inventory_from_outcomes(getattr(getattr(self, "_worker", None), "parse_file_outcomes", []) or [])
 
-    def current_coverage(self, callback) -> None:
+    def current_coverage(self, callback, busy: bool = False) -> None:
         """Call *callback(Coverage)* with the loaded dataset's coverage.
 
         Computed once per dataset generation in a background worker (Normal: the
@@ -16082,6 +16238,10 @@ class MainWindow(QMainWindow):
         if cache is not None and cache[0] == gen:
             callback(cache[1])
             return
+        if busy:
+            self._v2_busy("Working out what the loaded logs can show (data coverage)…")
+            job, inner = self._v2_job_now(), callback
+            callback = lambda cov: inner(cov) if self._v2_job_now() == job else None  # noqa: E731
         waiting = getattr(self, "_coverage_waiting", None)
         if waiting is None or waiting[0] != gen:
             waiting = self._coverage_waiting = (gen, [])
@@ -16090,7 +16250,7 @@ class MainWindow(QMainWindow):
                                inventory=self._coverage_inventory(),
                                hosts=getattr(self, "_host_identity_cache", None), parent=self)
             w.done.connect(self._on_coverage_done)
-            w.failed.connect(lambda msg: self._set_status(f"Data coverage could not be worked out: {msg}"))
+            w.failed.connect(lambda msg, g=gen: self._on_coverage_failed(msg, g))
             self._coverage_workers = self._reap_finished_workers(getattr(self, "_coverage_workers", []))
             self._coverage_workers.append(w)
             w.start()
@@ -16268,6 +16428,18 @@ class MainWindow(QMainWindow):
         self._case_workers = self._reap_finished_workers(getattr(self, "_case_workers", []))
         self._case_workers.append(w)
         w.start()
+
+    def _on_coverage_failed(self, msg: str, gen) -> None:
+        """The views waiting for coverage were left waiting for ever: the view
+        never opened and only the status bar said why.  Say it, and stop."""
+        waiting = getattr(self, "_coverage_waiting", None)
+        if waiting is None or waiting[0] != gen:
+            return
+        self._coverage_waiting = None
+        self._set_status(f"Data coverage could not be worked out: {msg}")
+        if waiting[1]:
+            self._v2_fail("Data coverage", "Data coverage could not be worked out, so the view cannot say what the "
+                                           f"loaded logs can show and was not opened:\n{msg}")
 
     def _on_coverage_done(self, cov, gen) -> None:
         if gen != getattr(self, "_dataset_gen", 0):
@@ -19595,7 +19767,7 @@ class MainWindow(QMainWindow):
         self._panel_anim = anim  # keep reference alive (prevent GC)
 
         if persist:
-            QSettings("EventHawk", "GUI").setValue(
+            gui_settings().setValue(
                 "left_panel_open", self._panel_open
             )
 
@@ -19612,7 +19784,7 @@ class MainWindow(QMainWindow):
             total = sum(rs.sizes()) or rs.height()
             bottom = min(320, max(200, int(total * 0.38)))
             rs.setSizes([total - bottom, bottom])
-        was_open = QSettings("EventHawk", "GUI").value(
+        was_open = gui_settings().value(
             "left_panel_open", True, type=bool
         )
         if not was_open:
@@ -20241,7 +20413,7 @@ class MainWindow(QMainWindow):
         """
         set_ts_precision(digits)
         try:
-            QSettings("EventHawk", "GUI").setValue("ts_precision_digits", int(digits))
+            gui_settings().setValue("ts_precision_digits", int(digits))
         except Exception:
             pass
         self._refresh_bookmarks_tab()
@@ -20602,10 +20774,26 @@ class MainWindow(QMainWindow):
     # CLOSE
     # =========================================================================
 
+    def _on_text_size(self, direction, pct=None) -> None:
+        """View > Text Size: one step larger (+1) / smaller (-1), the default (0),
+        or the level *pct*.  Applies to every open window at once."""
+        from . import text_size as TS
+        app = QApplication.instance()
+        if pct is not None:
+            new = TS.apply(app, pct)
+        elif direction == 0:
+            new = TS.apply(app, TS.DEFAULT)
+        else:
+            new = TS.step(app, direction)
+        act = getattr(self, "_text_size_acts", {}).get(new)
+        if act is not None:
+            act.setChecked(True)
+        self._set_status(f"Text size: {new}%")
+
     def _on_grid_lines(self, on: bool) -> None:
         set_grid_lines(QApplication.instance(), on)
         if self._persist_layout_enabled():
-            QSettings("EventHawk", "GUI").setValue("grid_lines", bool(on))
+            gui_settings().setValue("grid_lines", bool(on))
 
     @staticmethod
     def _persist_layout_enabled() -> bool:
@@ -20616,7 +20804,7 @@ class MainWindow(QMainWindow):
     def _save_layout(self) -> None:
         if not self._persist_layout_enabled():
             return
-        st = QSettings("EventHawk", "GUI")
+        st = gui_settings()
         st.setValue("main_geometry", self.saveGeometry())
         rs = getattr(self, "_right_splitter", None)
         if rs is not None:
@@ -20630,7 +20818,7 @@ class MainWindow(QMainWindow):
         True when a saved geometry was applied."""
         if not self._persist_layout_enabled():
             return False
-        st = QSettings("EventHawk", "GUI")
+        st = gui_settings()
 
         def _saved(key):
             # Only what Qt itself saved (bytes).  A value of another type (a

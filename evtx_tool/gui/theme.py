@@ -33,6 +33,7 @@ sources, so translating is idempotent and reversible — switching back to
 Light restores every colour exactly.
 """
 
+from .settings_store import gui_settings
 import hashlib
 import os
 import re
@@ -1061,7 +1062,7 @@ def saved_theme() -> str:
     """Theme stored in QSettings, or ``"light"`` if none/invalid."""
     try:
         from PySide6.QtCore import QSettings
-        name = str(QSettings("EventHawk", "GUI").value(_SETTINGS_KEY, "light") or "light")
+        name = str(gui_settings().value(_SETTINGS_KEY, "light") or "light")
     except Exception:
         return "light"
     return name if name in THEMES else "light"
@@ -1069,7 +1070,7 @@ def saved_theme() -> str:
 
 def save_theme(name: str) -> None:
     from PySide6.QtCore import QSettings
-    QSettings("EventHawk", "GUI").setValue(_SETTINGS_KEY, name)
+    gui_settings().setValue(_SETTINGS_KEY, name)
 
 
 # ── Change listeners ───────────────────────────────────────────────────────────
@@ -1403,11 +1404,16 @@ def apply_theme(app, theme: str | None = None) -> None:
         app.removeEventFilter(_remapper)
         _remapper = None
 
-    app.setStyleSheet(DARK_QSS if dark else LIGHT_QSS)
+    # The View > Text Size setting scales the stylesheet's font sizes and the
+    # application font, so a theme switch keeps the analyst's text size.
+    from .text_size import app_font_pt, scale_qss
+    app.setStyleSheet(scale_qss(DARK_QSS if dark else LIGHT_QSS))
     app.setPalette(_build_palette())
 
     if first:
-        app.setFont(QFont("Segoe UI", 9))
+        _f = QFont("Segoe UI")
+        _f.setPointSizeF(app_font_pt())
+        app.setFont(_f)
         _applied = True
     else:
         _retheme_existing(app, dark)

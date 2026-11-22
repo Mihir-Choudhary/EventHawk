@@ -24,6 +24,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+# The user's real settings (HKCU\Software\EventHawk\GUI) must stay untouched: every GUI
+# setting goes to a temporary INI folder (evtx_tool.gui.settings_store honours it).
+import tempfile as _tf                                   # noqa: E402
+from PySide6.QtCore import QSettings as _QS              # noqa: E402
+_QS.setDefaultFormat(_QS.Format.IniFormat)
+_QS.setPath(_QS.Format.IniFormat, _QS.Scope.UserScope, _tf.mkdtemp(prefix="eh_settings_"))
+
+
 HEX = re.compile(r"#[0-9a-fA-F]{6}\b")
 
 # Colours intentionally identical in both themes (see theme._DARK_MAP).
@@ -111,7 +119,7 @@ def main() -> int:
 
     # ── 3. Persistence round-trip (restores the user's real setting) ─────────
     from PySide6.QtCore import QSettings
-    s = QSettings("EventHawk", "GUI")
+    s = __import__("evtx_tool.gui.settings_store", fromlist=["gui_settings"]).gui_settings()
     had = s.contains(theme._SETTINGS_KEY)
     prev = s.value(theme._SETTINGS_KEY)
     try:

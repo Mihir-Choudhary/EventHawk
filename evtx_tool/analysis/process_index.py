@@ -710,10 +710,28 @@ def _jm_query(parquet_dir, sql, params=None, con=None):
             con.close()
 
 
+_SPILL_DIR: str | None = None
+
+
+def spill_dir() -> str:
+    """A private folder for DuckDB's spill files, removed at exit.  DuckDB's
+    default is ".tmp" in the current folder (wherever the app was started)."""
+    global _SPILL_DIR
+    if _SPILL_DIR is None or not os.path.isdir(_SPILL_DIR):
+        import atexit
+        import shutil
+        import tempfile
+        _SPILL_DIR = tempfile.mkdtemp(prefix="eventhawk_pidx_")
+        atexit.register(shutil.rmtree, _SPILL_DIR, True)
+    return _SPILL_DIR
+
+
 def configure(con) -> None:
     """Bound DuckDB's memory for the index scans (every Sysmon row's JSON is
-    read): without it one 2 GB log took 2.3 GB; above the cap it spills."""
-    for stmt in ("SET threads = 2", "SET memory_limit = '1GB'", "SET preserve_insertion_order = false"):
+    read): without it one 2 GB log took 2.3 GB; above the cap it spills to a
+    private temp folder."""
+    for stmt in ("SET threads = 2", "SET memory_limit = '1GB'", "SET preserve_insertion_order = false",
+                 "SET temp_directory = '" + spill_dir().replace("'", "''") + "'"):
         try:
             con.execute(stmt)
         except Exception:                                   # noqa: BLE001
@@ -778,6 +796,77 @@ def _fallback_rows(parquet_dir, con=None, count_only=False):
     return out
 
 
+# Distinct events one counting pass groups at most (about 40 bytes each in
+# DuckDB's hash table): passes split the events by their hash, so memory stays
+# inside configure()'s 1 GB whatever the dataset's size.
+DEDUP_ROWS_PER_PASS = 2_000_000
+
+
+def _jm_side_counts(parquet_dir, side, ids, should_stop=lambda: False, con=None):
+    """[(computer, file key, event ID, GUID, distinct events, image, PID)] for
+    one side's activity, copies of a record counted once -- or None if stopped.
+
+    Copies count once: distinct 64-bit hashes of identity + event data.  Not
+    count(DISTINCT h) over text keys: DuckDB keeps a DISTINCT aggregate's hash
+    sets in memory, and a 4.8 GB Sysmon set (4.5 million events) ran out of
+    its 1 GB budget (user report 2026-11-22).  One scan stores two integers
+    per event -- the process key k and the content hash h -- in a temporary
+    table (16 bytes an event, which DuckDB can move to disk); it is grouped in
+    passes split by h, so copies (equal h) always meet in one pass.  The text
+    of each key comes from one query grouped per process."""
+    import duckdb
+    from evtx_tool.core.heavyweight.sql_paths import sql_path_list
+    g = _gnorm(_case_sql(side, "guid"))
+    sf = "CASE WHEN trim(coalesce(computer, '')) = '' THEN source_file ELSE '' END"
+    where = f"WHERE lower(provider) = '{SYSMON}' AND event_id IN ({ids})"
+    shards = _shards(parquet_dir)
+    if not shards:
+        return []
+    own = con is None
+    if own:
+        con = duckdb.connect()
+        configure(con)
+    src = f"parquet_scan({sql_path_list(shards)})"
+    table = f"pidx_kh_{'a' if side == 'as_actor' else 't'}"
+    try:
+        meta = con.execute(
+            f"SELECT hash(computer, sf, event_id, g), computer, sf, event_id, g, any_value(img), any_value(pid) "
+            f"FROM (SELECT computer, {sf} AS sf, event_id, {g} AS g, {_case_sql(side, 'image')} AS img, "
+            f"{_case_sql(side, 'pid')} AS pid FROM {src} {where}) WHERE {_valid_guid_sql('g')} "
+            f"GROUP BY computer, sf, event_id, g").fetchall()
+        keys = {}
+        for k, *rest in meta:
+            if k in keys:      # two processes with one 64-bit key: their counts would merge
+                raise RuntimeError("process index: two processes share a 64-bit key; counts cannot be kept apart")
+            keys[k] = rest
+        if should_stop():
+            return None
+        con.execute(f"CREATE OR REPLACE TEMP TABLE {table} AS SELECT k, h FROM ("
+                    f"SELECT hash(computer, {sf}, event_id, {g}) AS k, {g} AS g, hash({_IDENT_SQL}) AS h "
+                    f"FROM {src} {where}) WHERE {_valid_guid_sql('g')}")
+        total = con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        passes = max(1, -(-int(total) // DEDUP_ROWS_PER_PASS))
+        counts: dict = {}
+        for i in range(passes):
+            if should_stop():
+                return None
+            part = f" WHERE h % {passes} = {i}" if passes > 1 else ""
+            for k, n in con.execute(f"SELECT k, count(*) FROM (SELECT k, h FROM {table}{part} GROUP BY k, h) "
+                                    f"GROUP BY k").fetchall():
+                counts[k] = counts.get(k, 0) + int(n)
+    finally:
+        try:
+            con.execute(f"DROP TABLE IF EXISTS {table}")
+        except Exception:                                          # noqa: BLE001
+            pass
+        if own:
+            con.close()
+    missing = set(counts) - set(keys)
+    if missing:
+        raise RuntimeError(f"process index: {len(missing):,} counted key(s) have no process row")
+    return [(c, f, e, gg, counts.get(k, 0), img, pid) for k, (c, f, e, gg, img, pid) in keys.items()]
+
+
 def build_jm(parquet_dir, should_stop=lambda: False, con=None) -> ProcessIndex | None:
     """The same index from a Juggernaut dataset.  Returns None when stopped."""
     core = [_row_event(r) for r in _jm_query(parquet_dir, f"SELECT {_JM_COLS} FROM {{src}} WHERE {CORE_SQL}",
@@ -797,15 +886,9 @@ def build_jm(parquet_dir, should_stop=lambda: False, con=None) -> ProcessIndex |
     for side, ids in (("as_actor", _ACT_IDS), ("as_target", _TGT_IDS)):
         if should_stop():
             return None
-        g = _gnorm(_case_sql(side, "guid"))
-        # Copies count once: distinct 64-bit hashes of identity + event data.
-        rows = _jm_query(parquet_dir, (
-            f"SELECT computer, sf, event_id, g, count(DISTINCT h), any_value(img), any_value(pid) FROM ("
-            f"SELECT computer, CASE WHEN trim(coalesce(computer, '')) = '' THEN source_file ELSE '' END AS sf, "
-            f"event_id, {g} AS g, hash({_IDENT_SQL}) AS h, {_case_sql(side, 'image')} AS img, "
-            f"{_case_sql(side, 'pid')} AS pid FROM {{src}} "
-            f"WHERE lower(provider) = '{SYSMON}' AND event_id IN ({ids})) WHERE {_valid_guid_sql('g')} "
-            f"GROUP BY computer, sf, event_id, g"), con=con)
+        rows = _jm_side_counts(parquet_dir, side, ids, should_stop, con)
+        if rows is None:
+            return None
         for comp, sf, eid, guid, n, image, pid in rows:
             h = host_of({"computer": comp, "source_file": sf}, idx)
             ref = ref_for_process(h, guid=guid)

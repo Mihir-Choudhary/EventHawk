@@ -17,6 +17,14 @@ import tempfile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# The user's real settings (HKCU\Software\EventHawk\GUI) must stay untouched: every GUI
+# setting goes to a temporary INI folder (evtx_tool.gui.settings_store honours it).
+import tempfile as _tf                                   # noqa: E402
+from PySide6.QtCore import QSettings as _QS              # noqa: E402
+_QS.setDefaultFormat(_QS.Format.IniFormat)
+_QS.setPath(_QS.Format.IniFormat, _QS.Scope.UserScope, _tf.mkdtemp(prefix="eh_settings_"))
+
 CHECKS = []
 
 
@@ -38,7 +46,7 @@ def main() -> int:
     try:
         for key in ("main_geometry", "main_right_split", "main_bottom_split"):
             for label, bad in (("text", "not a layout"), ("a number", 12345), ("garbage bytes", QByteArray(b"\x00\x01garbage"))):
-                st = QSettings("EventHawk", "GUI")
+                st = __import__("evtx_tool.gui.settings_store", fromlist=["gui_settings"]).gui_settings()
                 st.clear()
                 st.setValue(key, bad)
                 st.sync()

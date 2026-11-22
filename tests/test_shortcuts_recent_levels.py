@@ -23,6 +23,14 @@ from datetime import timedelta
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# The user's real settings (HKCU\Software\EventHawk\GUI) must stay untouched: every GUI
+# setting goes to a temporary INI folder (evtx_tool.gui.settings_store honours it).
+import tempfile as _tf                                   # noqa: E402
+from PySide6.QtCore import QSettings as _QS              # noqa: E402
+_QS.setDefaultFormat(_QS.Format.IniFormat)
+_QS.setPath(_QS.Format.IniFormat, _QS.Scope.UserScope, _tf.mkdtemp(prefix="eh_settings_"))
+
 sys.stdout.reconfigure(errors="backslashreplace")
 
 import test_around_pivot as T                                       # noqa: E402
@@ -171,7 +179,7 @@ def main() -> int:
     check("Ctrl+B again removes the bookmark", len(w._bookmarked_keys) == before)
 
     print("\n=== C/D. Open Recent and saved layout ===")
-    st = QSettings("EventHawk", "GUI")
+    st = __import__("evtx_tool.gui.settings_store", fromlist=["gui_settings"]).gui_settings()
     saved_recent, had_recent = st.value(w._RECENT_KEY), st.contains(w._RECENT_KEY)
     saved_geo, had_geo = st.value("main_geometry"), st.contains("main_geometry")
     tmp = tempfile.mkdtemp(prefix="recent_")

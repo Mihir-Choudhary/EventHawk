@@ -26,6 +26,14 @@ from datetime import timedelta
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# The user's real settings (HKCU\Software\EventHawk\GUI) must stay untouched: every GUI
+# setting goes to a temporary INI folder (evtx_tool.gui.settings_store honours it).
+import tempfile as _tf                                   # noqa: E402
+from PySide6.QtCore import QSettings as _QS              # noqa: E402
+_QS.setDefaultFormat(_QS.Format.IniFormat)
+_QS.setPath(_QS.Format.IniFormat, _QS.Scope.UserScope, _tf.mkdtemp(prefix="eh_settings_"))
+
 sys.stdout.reconfigure(errors="backslashreplace")
 
 import test_around_pivot as T                                       # noqa: E402
@@ -54,7 +62,7 @@ def main() -> int:
     check("the stylesheet has no QTableView::item rule (it hides cell backgrounds)",
           not re.search(r"QTableView::item\s*\{", theme.LIGHT_QSS))
 
-    st = QSettings("EventHawk", "GUI")
+    st = __import__("evtx_tool.gui.settings_store", fromlist=["gui_settings"]).gui_settings()
     had, prev = st.contains(theme._SETTINGS_KEY), st.value(theme._SETTINGS_KEY)
     evs = [T.ev(SEC, i + 1, "HOST", T.T0 + timedelta(seconds=i), 4624) for i in range(8)]
     try:

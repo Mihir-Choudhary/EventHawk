@@ -397,6 +397,8 @@ def launch(initial_paths: list[str] | None = None) -> None:
     # Apply the saved colour theme (Light by default; the Theme menu switches it)
     from .theme import apply_theme
     apply_theme(app)
+    from .text_size import install_at_start
+    install_at_start(app)              # View > Text Size, remembered between runs
 
     from .main_window import MainWindow
     window = MainWindow(initial_paths=initial_paths or [])
