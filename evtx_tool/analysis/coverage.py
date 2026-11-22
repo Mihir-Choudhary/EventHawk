@@ -217,6 +217,10 @@ def jm_rows(parquet_dir: str):
     src = sql_path_list(shards)
     con = duckdb.connect()
     try:
+        # Spill (under memory pressure) to a private temp folder, never ".tmp"
+        # in the folder EventHawk was started from -- possibly beside the evidence (C-2).
+        from evtx_tool.analysis.process_index import spill_dir
+        con.execute("SET temp_directory = '" + spill_dir().replace("'", "''") + "'")
         return (con.execute(COVERAGE_SQL.format(src=src)).fetchall(),
                 con.execute(CMDLINE_SQL.format(src=src)).fetchall())
     finally:

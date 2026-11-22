@@ -637,10 +637,10 @@ class ColumnFilterPopup(QDialog):
         # Sort buttons
         sort_row = QHBoxLayout()
         btn_sort_asc = QPushButton("▲ Sort A→Z")
-        btn_sort_asc.setFixedHeight(22)
+        btn_sort_asc.setMinimumHeight(22)      # minimum, not fixed: larger text needs more (D-04)
         btn_sort_asc.clicked.connect(lambda: self._emit_sort(Qt.SortOrder.AscendingOrder))
         btn_sort_desc = QPushButton("▼ Sort Z→A")
-        btn_sort_desc.setFixedHeight(22)
+        btn_sort_desc.setMinimumHeight(22)
         btn_sort_desc.clicked.connect(lambda: self._emit_sort(Qt.SortOrder.DescendingOrder))
         sort_row.addWidget(btn_sort_asc)
         sort_row.addWidget(btn_sort_desc)
@@ -649,10 +649,10 @@ class ColumnFilterPopup(QDialog):
         # Select All / None
         btn_row = QHBoxLayout()
         btn_all = QPushButton("All")
-        btn_all.setFixedHeight(22)
+        btn_all.setMinimumHeight(22)
         btn_all.clicked.connect(self._check_all)
         btn_none = QPushButton("None")
-        btn_none.setFixedHeight(22)
+        btn_none.setMinimumHeight(22)
         btn_none.clicked.connect(self._check_none)
         btn_row.addWidget(btn_all)
         btn_row.addWidget(btn_none)
@@ -692,12 +692,10 @@ class ColumnFilterPopup(QDialog):
         btn_row2 = QHBoxLayout()
         btn_row2.addStretch()
         btn_ok = QPushButton("OK")
-        btn_ok.setFixedWidth(60)
-        btn_ok.setFixedHeight(24)
+        btn_ok.setMinimumSize(60, 24)
         btn_ok.clicked.connect(self._apply)
         btn_cancel = QPushButton("Cancel")
-        btn_cancel.setFixedWidth(60)
-        btn_cancel.setFixedHeight(24)
+        btn_cancel.setMinimumSize(60, 24)
         btn_cancel.clicked.connect(self.reject)
         btn_row2.addWidget(btn_ok)
         btn_row2.addWidget(btn_cancel)
@@ -16447,6 +16445,10 @@ class MainWindow(QMainWindow):
         gen = getattr(self, "_dataset_gen", 0)
         ctx = self._case_context()
         case = dock.case
+        # Only the newest request may set the states: an older one (a context
+        # from before a view was built) finishing last made loaded notes read
+        # unresolved (Codex D-02).
+        self._case_attach_seq = seq = getattr(self, "_case_attach_seq", 0) + 1
 
         class _W(QThread):
             done = Signal(object, object)
@@ -16461,7 +16463,7 @@ class MainWindow(QMainWindow):
 
         w = _W(self)
         w.done.connect(lambda states, g: dock.set_states(states) if g == getattr(self, "_dataset_gen", 0)
-                       and dock.case is case else None)
+                       and dock.case is case and seq == self._case_attach_seq else None)
         self._case_workers = self._reap_finished_workers(getattr(self, "_case_workers", []))
         self._case_workers.append(w)
         w.start()
@@ -20081,7 +20083,10 @@ class MainWindow(QMainWindow):
             msg + ("Parse the remaining inputs again now, so they are no longer shown?" if left else
                    "No input is left: clear the results now?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
-        self._lbl_inputs_stale.setText(f"The loaded results still include events from {len(orphaned):,} removed "
+        # Every loaded file no listed input covers, from this and earlier
+        # removals: the notice replaced the earlier count (Codex D-05).
+        stale = {f for f in loaded if not any(self._covers(q, f) for q in left)}
+        self._lbl_inputs_stale.setText(f"The loaded results still include events from {len(stale):,} removed "
                                        "file(s): parse again to drop them.")
         self._lbl_inputs_stale.setVisible(True)
         if ans == QMessageBox.StandardButton.Yes:

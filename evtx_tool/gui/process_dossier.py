@@ -13,6 +13,7 @@ PID or GUID.  Nothing from the logs is ever rendered as markup.
 """
 from __future__ import annotations
 
+import logging
 import os
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -26,6 +27,8 @@ from evtx_tool.analysis.coverage import State, need
 from evtx_tool.analysis.coverage_text import note
 from evtx_tool.gui.coverage_banner import CoverageBanner
 from evtx_tool.output.dossier_export import SECTION_TITLES, entry_text, export_dossier, identity_pairs
+
+logger = logging.getLogger(__name__)
 
 PAGE = 200
 GRID_ASK = 50_000           # "Show all in grid" asks first above this many events (FH-07)
@@ -429,12 +432,23 @@ class DossierTab(QWidget):
             self._ensure(s)
             entries = self._pages.get(s, (0, []))[1]
         else:
-            total = self.index.section_count(self.node.ref, s)
-            if total > GRID_ASK and not self.win.confirm(
-                    f"Show all {total:,} {SECTION_TITLES.get(s, s)} events of this process in the grid? Loading "
-                    f"them can take a while and a lot of memory."):
+            try:
+                total = self.index.section_count(self.node.ref, s)
+                if total > GRID_ASK and not self.win.confirm(
+                        f"Show all {total:,} {SECTION_TITLES.get(s, s)} events of this process in the grid? Loading "
+                        f"them can take a while and a lot of memory."):
+                    return
+                entries = self.index.section_page(self.node.ref, s, 0, total)
+            except Exception as exc:                               # noqa: BLE001
+                # Said, not raised out of the button: the click did nothing and
+                # the failure went to the console only (Codex D-03).
+                logger.exception("dossier: full section read failed")
+                self._errors[s] = f"{type(exc).__name__}: {exc}"
+                self._set_info(s)
+                self.win.warn(f"The {SECTION_TITLES.get(s, s)} events of this process could not be read, so "
+                              f"they were not shown in the grid: {self._errors[s]}. This is a read failure, not "
+                              "an absence of events.")
                 return
-            entries = self.index.section_page(self.node.ref, s, 0, total)
         self.win.show_events([e.ev for e in entries], f"Process Dossier: {SECTION_TITLES.get(s, s)}")
 
     def page_errors(self) -> dict:
@@ -491,6 +505,7 @@ class ProcessDossierWindow(QWidget):
         self.add_to_case = lambda ref, snap: None
         self.ps_events = lambda node: []          # PowerShell events on the node's host and PID
         self.confirm = self._ask_yes_no            # ask before a large load (tests replace it)
+        self.warn = self._warn_box                 # a failure the analyst must see (tests replace it)
         self.session_for = lambda node: None      # the logon session of the node's Logon ID
         self.out_of_date = False
         lay = QVBoxLayout(self)
@@ -627,6 +642,10 @@ class ProcessDossierWindow(QWidget):
 
     def unattributed_text(self) -> str:
         return self._unattr.text()
+
+    def _warn_box(self, text: str) -> None:
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(self, "Process Dossier", text)
 
     def _ask_yes_no(self, text: str) -> bool:
         from PySide6.QtWidgets import QMessageBox

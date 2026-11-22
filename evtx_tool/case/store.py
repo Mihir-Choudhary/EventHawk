@@ -12,7 +12,9 @@ last written, so an older save can never land after a newer one.  It also
 remembers the file's content as last read or written: a save over a file that
 changed since (another EventHawk window on the same case) is refused with a
 readable message, the edits stay in memory and Save As still works -- two
-windows silently overwrote each other's notes (Codex B-02).
+windows silently overwrote each other's notes (Codex B-02).  The check and
+the replace hold a lock on a file beside the case (".<name>.lock"), so two
+EventHawk processes saving at one moment cannot both pass the check (D-01).
 """
 from __future__ import annotations
 
@@ -20,6 +22,8 @@ import hashlib
 import json
 import os
 import threading
+import time
+from contextlib import contextmanager
 
 from evtx_tool.case.model import SCHEMA, SCHEMA_VERSION, Case
 
@@ -96,6 +100,56 @@ def load_with_signature(path: str):
         raise CaseFileError(f"The case file '{path}' is damaged: {type(exc).__name__}: {exc}") from None
 
 
+LOCK_WAIT_S = 10.0
+
+
+@contextmanager
+def file_lock(path: str, wait_s: float = LOCK_WAIT_S):
+    """An exclusive lock between processes on *path*'s lock file, held for the
+    block; CaseFileError when another holder keeps it longer than *wait_s*."""
+    folder = os.path.dirname(os.path.abspath(path)) or "."
+    lock = os.path.join(folder, f".{os.path.basename(path)}.lock")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        fh = open(lock, "a+b")
+    except OSError as exc:
+        raise CaseFileError(f"The case could not be saved to '{path}': its lock file could not be opened: "
+                            f"{exc}") from None
+    try:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise CaseFileError(f"'{path}' is being saved by another EventHawk window; it was not "
+                                        "overwritten. Your edits are kept: save again in a moment, or use "
+                                        "Save As.") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        fh.close()
+
+
 class CaseSaver:
     """One save at a time; an older revision than the last written is dropped."""
 
@@ -115,17 +169,19 @@ class CaseSaver:
             key = os.path.normcase(os.path.abspath(path))
             if revision <= self._written.get(key, -1):
                 return False
-            if key in self._sig and signature(path) != self._sig[key]:
-                self._on_failed(f"'{path}' was changed by another EventHawk window or program since this window "
-                                "read or saved it; it was not overwritten. Your edits are kept: use Save As to "
-                                "keep them in another file.")
-                return False
             try:
-                save(case, path, revision)
+                with file_lock(path):
+                    if key in self._sig and signature(path) != self._sig[key]:
+                        self._on_failed(f"'{path}' was changed by another EventHawk window or program since this "
+                                        "window read or saved it; it was not overwritten. Your edits are kept: use "
+                                        "Save As to keep them in another file.")
+                        return False
+                    save(case, path, revision)
+                    sig = signature(path)          # still under the lock: this window's own bytes
             except CaseFileError as exc:
                 self._on_failed(str(exc))
                 return False
             self._written[key] = revision
-            self._sig[key] = signature(path)
+            self._sig[key] = sig
         self._on_saved(revision)
         return True

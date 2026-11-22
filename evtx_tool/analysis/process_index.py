@@ -171,9 +171,11 @@ class HostMap:
         """The group's key: its most qualified name (most labels, then longest,
         then first in order), so loading a log that names the machine by its
         short name too does not change the key -- a case note's reference keeps
-        resolving (A-2; the smallest name did change)."""
+        resolving (A-2; the smallest name did change).  An IP literal (three
+        dots) comes after every name (C-3)."""
+        from evtx_tool.core.host_identity import is_ip_literal
         keys = {name_key(m)[0] for m in members}
-        return sorted(keys, key=lambda k: (-k.count("."), -len(k), k))[0]
+        return sorted(keys, key=lambda k: (is_ip_literal(k), -k.count("."), -len(k), k))[0]
 
     def raw_names(self, key) -> tuple:
         """(Computer spellings, blank-Computer source files) that map to *key*:

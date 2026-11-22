@@ -128,8 +128,11 @@ def _like_expr(expr, pats):
     return "(" + " OR ".join(f"{expr} LIKE '%{p}%'" for p in pats) + ")"
 
 
+# ControlSet001 .. ControlSet999 as SERVICE_VALUE reads them: "controlset00%"
+# missed ControlSet010 and higher in Juggernaut only (C-1).  A pre-filter:
+# relevant() re-checks every row.
 _REG_PATS = [k.replace("\\", "\\") for k in AUTOSTART_KEYS] + ["\\currentcontrolset\\services\\",
-                                                                "\\controlset00%\\services\\"]
+                                                                "\\controlset%\\services\\"]
 # Security 4657: the key path, a backslash, the value name -- as relevant()
 # reads it (Juggernaut missed the Winlogon key: the pattern's trailing
 # backslash needs the value after it).
