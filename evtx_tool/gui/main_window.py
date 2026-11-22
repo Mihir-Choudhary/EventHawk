@@ -15869,6 +15869,8 @@ class MainWindow(QMainWindow):
                     win.open_search(search)
                 if logon:
                     win.open_logon(*logon)
+                if ev is None and not search and not logon and win.tabs.count() == 0:
+                    win.open_all()                 # from the menu: never a blank window
             self._with_process_index(_with_idx, reopen)
         self.current_coverage(_with_cov, busy=True)
 

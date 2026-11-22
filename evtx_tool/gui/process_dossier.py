@@ -544,6 +544,8 @@ class ProcessDossierWindow(QWidget):
         self._results.setAccessibleName("Search results")
         self._results.setMaximumHeight(170)
         self._results.itemActivated.connect(self._on_result)
+        self._results.itemExpanded.connect(self._fill_program)
+        self._programs: dict = {}                  # open_all: program key -> its instances
         self._results.setVisible(False)
         lay.addWidget(self._results)
         self._summary = QPlainTextEdit(self)
@@ -554,8 +556,65 @@ class ProcessDossierWindow(QWidget):
         lay.addWidget(self._summary)
         self.tabs = QTabWidget(self)
         self.tabs.setTabsClosable(True)
-        self.tabs.tabCloseRequested.connect(lambda i: self.tabs.removeTab(i))
+        self.tabs.tabCloseRequested.connect(self._close_tab)
         lay.addWidget(self.tabs, 1)
+        self._lay = lay
+
+    def _fit_results(self) -> None:
+        """The list takes the window while no process is open, a strip above
+        the process once one is."""
+        has = self.tabs.count() > 0
+        self.tabs.setVisible(has)
+        self._results.setMaximumHeight(170 if has else 16777215)
+        self._lay.setStretchFactor(self._results, 0 if has else 1)
+
+    def _close_tab(self, i: int) -> None:
+        self.tabs.removeTab(i)
+        if self.tabs.count() == 0:
+            if self._results.isVisibleTo(self):
+                self._fit_results()
+            else:
+                self.open_all()                    # never leave the window blank
+
+    def open_all(self) -> None:
+        """Every program in the loaded logs, most instances first; its instances
+        are listed when expanded.  The menu opens here: with no event, search
+        or logon session the window showed an empty area (user report)."""
+        self._last_list = ("all",)
+        progs: dict = {}
+        for n in self.index.nodes.values():
+            if not n.placeholder:
+                progs.setdefault((n.image or "").lower(), []).append(n)
+        self._results.clear()
+        self._programs = {}
+        self._results.setVisible(True)
+        if not progs:
+            QTreeWidgetItem(self._results, ["No process start in the loaded logs.", "", "", "", "", ""])
+        for key, nodes in sorted(progs.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            nodes.sort(key=lambda n: n.start or "")
+            starts = [n.start for n in nodes if n.start]
+            cmds = {n.cmdline for n in nodes if n.cmdline}
+            cmd = (next(iter(cmds)) if len(cmds) == 1 else f"{len(cmds):,} different command lines" if cmds
+                   else "Unavailable (not recorded)")
+            it = QTreeWidgetItem(self._results, [nodes[0].image or "Unavailable (image not recorded)", cmd,
+                                                 str(len(nodes)), self.fmt_ts(min(starts)) if starts else "",
+                                                 self.fmt_ts(max(starts)) if starts else "",
+                                                 ", ".join(sorted({n.host for n in nodes if n.host}))])
+            if nodes[0].image:
+                it.setData(0, Qt.ItemDataRole.UserRole + 1, nodes[0].image)    # the program summary
+            it.setData(0, Qt.ItemDataRole.UserRole + 2, key)
+            it.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
+            self._programs[key] = nodes
+        self._fit_results()
+
+    def _fill_program(self, item) -> None:
+        key = item.data(0, Qt.ItemDataRole.UserRole + 2)
+        if key is None or item.childCount() or key not in self._programs:
+            return
+        for n in self._programs[key]:
+            c = QTreeWidgetItem(item, [f"PID {n.pid}", n.cmdline or "Unavailable (not recorded)", "",
+                                       self.fmt_ts(n.start), "", n.host])
+            c.setData(0, Qt.ItemDataRole.UserRole, n.ref)
 
     def current(self):
         w = self.tabs.currentWidget()
@@ -574,6 +633,7 @@ class ProcessDossierWindow(QWidget):
         name = os.path.basename((n.image or "?").replace("\\", "/"))
         self.tabs.addTab(tab, f"{name} ({n.pid})")
         self.tabs.setCurrentWidget(tab)
+        self._fit_results()
 
     def open_search(self, text: str, _auto_open: bool = True) -> None:
         self._last_list = ("search", text)
@@ -660,6 +720,8 @@ class ProcessDossierWindow(QWidget):
         if last is not None and self._results.isVisibleTo(self):
             if last[0] == "search":
                 self.open_search(last[1], _auto_open=False)
+            elif last[0] == "all":
+                self.open_all()
             else:
                 self.open_logon(last[1], last[2])
         if getattr(self, "_summary_image", None) and self._summary.isVisibleTo(self):
