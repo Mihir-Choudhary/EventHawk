@@ -611,6 +611,10 @@ _ARROW_COLS = [
 ]
 
 
+# A string column larger than this is loaded as large_string (see load_arrow_table).
+WIDE_STRING_BYTES = 1 << 30
+
+
 def load_arrow_table(parquet_dir: str) -> "pa.Table":
     """
     Read all Parquet shards into a single in-memory Apache Arrow table.
@@ -675,6 +679,16 @@ def load_arrow_table(parquet_dir: str) -> "pa.Table":
         arr = combined.column(idx)
         if pa.types.is_string(arr.type) or pa.types.is_large_string(arr.type):
             combined = combined.set_column(idx, name, arr.dictionary_encode())
+
+    # A plain string column holds at most 2 GiB in one array (32-bit offsets).
+    # The grid's take() -- every filter, sort and popup -- joins the chunks of
+    # each column: three large Sysmon logs (4.56 million rows) put 2.16 GiB in
+    # ed_values, every take() failed with "offset overflow", and each filter
+    # fell back to showing ALL rows.  Such a column becomes large_string
+    # (64-bit offsets; the other columns keep the smaller type).
+    for i, field in enumerate(combined.schema):
+        if pa.types.is_string(field.type) and combined.column(i).nbytes > WIDE_STRING_BYTES:
+            combined = combined.set_column(i, field.name, combined.column(i).cast(pa.large_string()))
 
     # Add 0-based row_id column used for display row numbers.
     # uint32 is sufficient (max ~4.3B rows) and halves memory vs int64.
