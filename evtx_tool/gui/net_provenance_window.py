@@ -130,6 +130,8 @@ class NetProvenanceWindow(QWidget):
         self._tree.setAccessibleName("Network provenance rows")
         self._tree.setRootIsDecorated(False)
         lay.addWidget(self._tree, 1)
+        from evtx_tool.gui.tool_filters import attach
+        attach(self._tree, "rows")                 # quick column filters (user 2026-11-23)
         self._empty = QLabel(self)
         self._empty.setTextFormat(Qt.TextFormat.PlainText)
         self._empty.setWordWrap(True)
@@ -316,18 +318,37 @@ class NetProvenanceWindow(QWidget):
         return [note("network", "overall", self.result.coverage)] + (
             inventory_lines(self.coverage) if self.coverage is not None else [])
 
-    def export(self, path: str, fmt: str) -> str:
+    def shown_rows(self) -> list:
+        """The rows the column filters leave (all when none is set)."""
+        cf = self._tree._col_filters
+        if not cf.filters:
+            return list(self._rows)
+        ids = set()
+
+        def walk(it):
+            if it.childCount() == 0 and cf.shown(it):
+                ids.add(it.data(0, Qt.ItemDataRole.UserRole))
+            for i in range(it.childCount()):
+                walk(it.child(i))
+        for i in range(self._tree.topLevelItemCount()):
+            walk(self._tree.topLevelItem(i))
+        return [r for r in self._rows if id(r) in ids]
+
+    def export(self, path: str, fmt: str, only_shown: bool = False) -> str:
         from evtx_tool.output.net_provenance_export import export
         from evtx_tool.gui.models import display_zone_label
-        return export(self.result, self.coverage_lines(), path, fmt, self.fmt_ts, rows=self._rows,
-                      zone=display_zone_label())
+        return export(self.result, self.coverage_lines(), path, fmt, self.fmt_ts,
+                      rows=self.shown_rows() if only_shown else self._rows, zone=display_zone_label())
 
     def _on_export(self, fmt) -> None:
+        scope = self._tree._col_filters.export_scope(self)
+        if scope == "cancel":
+            return
         p, _ = QFileDialog.getSaveFileName(self, "Export network provenance", f"network-provenance.{fmt}",
                                            f"{fmt.upper()} (*.{fmt})")
         if p:
             try:
-                self.export(p, fmt)
+                self.export(p, fmt, only_shown=scope is True)
             except Exception as exc:                               # noqa: BLE001
                 from PySide6.QtWidgets import QMessageBox
                 QMessageBox.warning(self, "Network Provenance", f"The export failed: {exc}")

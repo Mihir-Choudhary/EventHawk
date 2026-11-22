@@ -180,9 +180,10 @@ class SystemActivityDialog(QDialog):
         for t in (self._tbl, self._tbl_pts):
             t.horizontalHeader().setStretchLastSection(True)
             t.itemSelectionChanged.connect(lambda tt=t: self._show_details(tt))
-        self._tabs.addTab(self._tbl, "Timeline")
-        self._tabs.addTab(self._tbl_pts, "Moments")
-        self._tabs.currentChanged.connect(lambda _i: self._show_details(self._tabs.currentWidget()))
+        from evtx_tool.gui.tool_filters import wrap
+        self._tabs.addTab(wrap(self._tbl, "periods"), "Timeline")       # quick column filters (user 2026-11-23)
+        self._tabs.addTab(wrap(self._tbl_pts, "moments"), "Moments")
+        self._tabs.currentChanged.connect(lambda _i: self._show_details(self._current_table()))
         root.addWidget(self._tabs, 1)
 
         self._lbl_details = QLabel()
@@ -214,6 +215,10 @@ class SystemActivityDialog(QDialog):
         b.clicked.connect(self.close)
         btns.addWidget(b)
         root.addLayout(btns)
+
+    def _current_table(self):
+        """The table of the tab shown (each tab holds its filter line and its table)."""
+        return (self._tbl, self._tbl_pts)[max(0, self._tabs.currentIndex())] if self._tabs.count() else self._tbl
 
     def _table(self, headers, widths):
         t = QTableWidget(0, len(headers))
@@ -271,7 +276,7 @@ class SystemActivityDialog(QDialog):
         self._fill(self._tbl_pts, pts, self.point_cells, lambda p: (p["time"], None, None), lambda p: None)
         self._shown_rows, self._shown_points = rows, pts
         if hasattr(self, "_lbl_details"):
-            self._show_details(self._tabs.currentWidget())
+            self._show_details(self._current_table())
         self._tabs.setTabText(0, f"Timeline ({len(rows):,})")
         self._tabs.setTabText(1, f"Moments ({len(pts):,})")
         self._summary(host)

@@ -875,6 +875,11 @@ class ProcessDossierWindow(QWidget):
         self._results.itemExpanded.connect(self._fill_program)
         self._programs: dict = {}                  # open_all: program key -> its instances
         self._shelf = Panel("Programs and instances", self._results, self._vsplit, collapsible=False)
+        from evtx_tool.gui.tool_filters import attach
+        # Quick column filters (user 2026-11-23): a program row stands for its
+        # instances, so its Command line values are their real command lines
+        # (not "N different command lines"), its hosts and start dates theirs.
+        attach(self._results, "programs", values_for=self._list_values)
         self._shelf.setVisible(False)
         self._hsplit = QSplitter(Qt.Orientation.Horizontal, self._vsplit)
         self._hsplit.setChildrenCollapsible(False)
@@ -1085,6 +1090,33 @@ class ProcessDossierWindow(QWidget):
             it.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
             self._programs[key] = nodes
         self._fit_results()
+
+    def _list_values(self, item, col):
+        """The values a list row has in a column, for the column filters."""
+        role = Qt.ItemDataRole.UserRole
+        parent = item.parent()
+        if parent is None and item.data(0, role + 2) in self._programs:
+            nodes = self._programs[item.data(0, role + 2)]
+            if col in (2, 3):
+                return [self.fmt_ts(n.start) for n in nodes if n.start] or [""]
+            if col == 4:
+                return [n.host or "" for n in nodes]
+            if col == 5:
+                return [n.cmdline or "Unavailable (not recorded)" for n in nodes]
+            return [item.text(col)]
+        if parent is not None and parent.data(0, role + 2) in self._programs:
+            n = self.index.nodes.get(item.data(0, role))
+            if col in (0, 1):
+                return [parent.text(col)]
+            if n is None:
+                return [item.text(col)]
+            if col in (2, 3):
+                return [self.fmt_ts(n.start) if n.start else ""]
+            if col == 4:
+                return [n.host or ""]
+            if col == 5:
+                return [n.cmdline or "Unavailable (not recorded)"]
+        return None
 
     def _fill_program(self, item) -> None:
         key = item.data(0, Qt.ItemDataRole.UserRole + 2)

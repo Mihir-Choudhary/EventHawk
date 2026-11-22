@@ -553,7 +553,7 @@ class ColumnFilterPopup(QDialog):
     }
 
     def __init__(self, col_index: int, values: dict, parent=None,
-                 search_provider=None, hour_provider=None):
+                 search_provider=None, hour_provider=None, date_tree=None):
         """
         Parameters
         ----------
@@ -583,7 +583,10 @@ class ColumnFilterPopup(QDialog):
         # instead of one flat row per date.  Every other column keeps the flat
         # checkbox list (whose search/check semantics carry field-reported bug
         # fixes that must not be disturbed).
-        self._is_date_tree = self.FILTERABLE.get(col_index) == "timestamp_date"
+        # date_tree: a tool window's date column (tool_filters) asks for the
+        # Year > Month > Day tree itself; the main grid goes by its column.
+        self._is_date_tree = (bool(date_tree) if date_tree is not None
+                              else self.FILTERABLE.get(col_index) == "timestamp_date")
         self._tree: QTreeWidget | None = None
         self._year_items: dict[str, QTreeWidgetItem] = {}
         self._month_items: dict[tuple[str, str], QTreeWidgetItem] = {}
@@ -2766,6 +2769,8 @@ class _LogonSessionDialog(QDialog):
         self._tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tbl.customContextMenuRequested.connect(self._on_context_menu)
         root.addWidget(self._tbl)
+        from evtx_tool.gui.tool_filters import attach
+        attach(self._tbl, "sessions")          # quick column filters (user 2026-11-23)
 
         # ── Active filter badge ───────────────────────────────────────────
         self._filter_badge = QLabel()
@@ -2893,6 +2898,9 @@ class _LogonSessionDialog(QDialog):
     def _on_export_csv(self) -> None:
         """Write the table exactly as shown: its columns and text, the order
         the analyst sorted it in, only the rows the display filters leave."""
+        scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
+        if scope == "cancel":
+            return
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Logon Sessions", "logon_sessions.csv",
             "CSV files (*.csv);;All files (*)"
@@ -2905,7 +2913,7 @@ class _LogonSessionDialog(QDialog):
                 writer = _safe_csv_writer(f)
                 writer.writerow(self._HEADERS)
                 for r in range(self._tbl.rowCount()):
-                    if self._tbl.isRowHidden(r):
+                    if scope is not False and self._tbl.isRowHidden(r):
                         continue
                     writer.writerow([
                         (self._tbl.item(r, c).text() if self._tbl.item(r, c) else "")
@@ -4129,6 +4137,8 @@ class _WifiHistoryDialog(QDialog):
         self._tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tbl.customContextMenuRequested.connect(self._on_context_menu)
         root.addWidget(self._tbl)
+        from evtx_tool.gui.tool_filters import attach
+        attach(self._tbl, "sessions")          # quick column filters (user 2026-11-23)
 
         # ── Buttons ───────────────────────────────────────────────────────
         btn_row = QHBoxLayout()
@@ -4324,6 +4334,9 @@ class _WifiHistoryDialog(QDialog):
 
     def _on_export_csv(self) -> None:
         import csv
+        scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
+        if scope == "cancel":
+            return
         path, _ = QFileDialog.getSaveFileName(
             self, "Export WiFi History", "wifi_history.csv",
             "CSV files (*.csv);;All files (*)"
@@ -4339,12 +4352,12 @@ class _WifiHistoryDialog(QDialog):
                 ordered: list[dict] = []
                 for vis_row in range(self._tbl.rowCount()):
                     cell = self._tbl.item(vis_row, 0)
-                    if cell is None:
+                    if cell is None or (scope is True and self._tbl.isRowHidden(vis_row)):
                         continue
                     orig = cell.data(Qt.ItemDataRole.UserRole)
                     if orig is not None and 0 <= orig < len(self._shown_sessions):
                         ordered.append(self._shown_sessions[orig])
-                if not ordered:
+                if not ordered and scope is not True:      # filtered to nothing: write nothing
                     ordered = self._shown_sessions
                 digits = get_ts_precision()
                 for s in ordered:
@@ -5884,6 +5897,8 @@ class _RemoteAssistanceDialog(QDialog):
         self._tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tbl.customContextMenuRequested.connect(self._on_context_menu)
         root.addWidget(self._tbl, 1)
+        from evtx_tool.gui.tool_filters import attach
+        attach(self._tbl, "sessions")          # quick column filters (user 2026-11-23)
 
         # ── Summary bar ────────────────────────────────────────────────────
         self._lbl_summary = QLabel("")
@@ -6138,6 +6153,9 @@ class _RemoteAssistanceDialog(QDialog):
 
     def _on_export_csv(self) -> None:
         import csv
+        scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
+        if scope == "cancel":
+            return
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Remote Assistance Sessions",
             "ra_sessions.csv", "CSV files (*.csv);;All files (*)"
@@ -6149,12 +6167,12 @@ class _RemoteAssistanceDialog(QDialog):
             ordered: list[dict] = []
             for vis_row in range(self._tbl.rowCount()):
                 cell = self._tbl.item(vis_row, 0)
-                if cell is None:
+                if cell is None or (scope is True and self._tbl.isRowHidden(vis_row)):
                     continue
                 orig = cell.data(Qt.ItemDataRole.UserRole)
                 if orig is not None and 0 <= orig < len(self._shown_sessions):
                     ordered.append(self._shown_sessions[orig])
-            if not ordered:
+            if not ordered and scope is not True:          # filtered to nothing: write nothing
                 ordered = list(self._shown_sessions)
 
             with _export_open(path, newline="", encoding="utf-8-sig") as f:
@@ -7204,6 +7222,8 @@ class _ComputerNormalisationDialog(QDialog):
         self._tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tbl.customContextMenuRequested.connect(self._on_context_menu)
         root.addWidget(self._tbl, 1)
+        from evtx_tool.gui.tool_filters import attach
+        attach(self._tbl, "names")          # quick column filters (user 2026-11-23)
 
         # ── Summary bar ────────────────────────────────────────────────────
         self._lbl_summary = QLabel("")
@@ -7463,6 +7483,9 @@ class _ComputerNormalisationDialog(QDialog):
 
     def _on_export_csv(self) -> None:
         import csv
+        scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
+        if scope == "cancel":
+            return
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Computer Normalisation",
             "computer_normalisation.csv", "CSV files (*.csv);;All files (*)"
@@ -7474,12 +7497,12 @@ class _ComputerNormalisationDialog(QDialog):
             ordered: list[dict] = []
             for vis in range(self._tbl.rowCount()):
                 cell = self._tbl.item(vis, 0)
-                if cell is None:
+                if cell is None or (scope is True and self._tbl.isRowHidden(vis)):
                     continue
                 orig = cell.data(Qt.ItemDataRole.UserRole)
                 if orig is not None and 0 <= orig < len(self._shown_rows):
                     ordered.append(self._shown_rows[orig])
-            if not ordered:
+            if not ordered and scope is not True:          # filtered to nothing: write nothing
                 ordered = list(self._shown_rows)
 
             with _export_open(path, newline="", encoding="utf-8-sig") as f:

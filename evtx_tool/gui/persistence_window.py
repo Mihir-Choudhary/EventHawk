@@ -86,6 +86,8 @@ class PersistenceWindow(QWidget):
         self._items.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._items.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._items.itemSelectionChanged.connect(self._fill_evidence)
+        from evtx_tool.gui.tool_filters import attach
+        attach(self._items, "items")               # quick column filters (user 2026-11-23)
         ev_box = QWidget(split)
         el = QVBoxLayout(ev_box)
         el.setContentsMargins(0, 0, 0, 0)
@@ -97,6 +99,7 @@ class PersistenceWindow(QWidget):
         self._ev.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._ev.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         el.addWidget(self._ev)
+        attach(self._ev, "evidence events")
         brow = QHBoxLayout()
         for text, slot, name in (("Open in grid", self.open_evidence_in_grid, "Open the evidence in the event grid"),
                                  ("Around this event", self.around_selected, "Open an Around tab at the evidence"),
@@ -164,8 +167,10 @@ class PersistenceWindow(QWidget):
             yield it
 
     def _fill_items(self) -> None:
+        keep = self._selected() if self._rows else None
         self._rows = list(self._visible())
         t = self._items
+        t.blockSignals(True)
         t.setRowCount(len(self._rows))
         for r, it in enumerate(self._rows):
             vals = [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs, it.account,
@@ -173,12 +178,35 @@ class PersistenceWindow(QWidget):
                     self.fmt_ts(it.last_changed) if it.last_changed else "",
                     self.fmt_ts(it.deleted) if it.deleted else "", it.host, it.status, " | ".join(it.hints)]
             for c, v in enumerate(vals):
-                t.setItem(r, c, QTableWidgetItem(str(v)))
+                cell = QTableWidgetItem(str(v))
+                if c == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, r)      # the item, wherever a sort puts the row
+                t.setItem(r, c, cell)
+        t.blockSignals(False)
+        if keep is not None and keep in self._rows:
+            self._select_row_of(keep)
         self._fill_evidence()
 
+    def _index_at(self, view_row):
+        cell = self._items.item(view_row, 0) if view_row >= 0 else None
+        i = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None
+        return i if isinstance(i, int) and 0 <= i < len(self._rows) else None
+
+    def _view_row_of(self, item):
+        for vr in range(self._items.rowCount()):
+            i = self._index_at(vr)
+            if i is not None and self._rows[i] is item:
+                return vr
+        return -1
+
+    def _select_row_of(self, item) -> None:
+        vr = self._view_row_of(item)
+        if vr >= 0:
+            self._items.selectRow(vr)
+
     def _selected(self):
-        r = self._items.currentRow()
-        return self._rows[r] if 0 <= r < len(self._rows) else None
+        i = self._index_at(self._items.currentRow())
+        return self._rows[i] if i is not None else None
 
     def _fill_evidence(self) -> None:
         import os
@@ -189,15 +217,15 @@ class PersistenceWindow(QWidget):
             vals = [self.fmt_ts(e.ts), f"{e.ev.get('provider', '')} {e.ev.get('event_id', '')}", e.action,
                     os.path.basename(str(e.ev.get("source_file") or "")), str(e.ev.get("record_id", ""))]
             for c, v in enumerate(vals):
-                self._ev.setItem(r, c, QTableWidgetItem(v))
+                cell = QTableWidgetItem(v)
+                if c == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, r)      # the evidence event, whatever the sort
+                self._ev.setItem(r, c, cell)
         if evs:
             self._ev.selectRow(0)
 
     def refresh_times(self) -> None:
-        cur = self._items.currentRow()
-        self._fill_items()
-        if cur >= 0:
-            self._items.selectRow(cur)
+        self._fill_items()                          # keeps the selected item selected
 
     def mark_out_of_date(self) -> None:
         self.out_of_date = True
@@ -212,23 +240,25 @@ class PersistenceWindow(QWidget):
         return next((it.hints for it in self.result.items if it.name == name), [])
 
     def select_item(self, name) -> None:
-        for r, it in enumerate(self._rows):
+        for it in self._rows:
             if it.name == name:
-                self._items.selectRow(r)
+                self._select_row_of(it)
                 return
 
     def time_text(self, name) -> str:
-        for r, it in enumerate(self._rows):
+        for it in self._rows:
             if it.name == name:
-                return self._items.item(r, 4).text()
+                vr = self._view_row_of(it)
+                return self._items.item(vr, 4).text() if vr >= 0 else ""
         return ""
 
     def _selected_evidence(self):
         it = self._selected()
         if it is None or not it.evidence:
             return None
-        r = self._ev.currentRow()
-        return it.evidence[r if 0 <= r < len(it.evidence) else 0]
+        cell = self._ev.item(self._ev.currentRow(), 0) if self._ev.currentRow() >= 0 else None
+        r = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None
+        return it.evidence[r if isinstance(r, int) and 0 <= r < len(it.evidence) else 0]
 
     def open_evidence_in_grid(self) -> None:
         it = self._selected()
@@ -246,25 +276,34 @@ class PersistenceWindow(QWidget):
             self.add_to_case(it.ref, {"mechanism": LABELS.get(it.mechanism, it.mechanism), "name": it.name,
                                       "status": it.status, "host": it.host})
 
-    def export(self, path: str, fmt: str) -> str:
+    def export(self, path: str, fmt: str, only_shown: bool = False) -> str:
         from evtx_tool.output.persistence_export import export
         from evtx_tool.analysis.coverage_text import note
         lines = [f"{LABELS[m]}: {d['note']}" for m, d in self.coverage_rows().items()]
         lines += [x for x in (self.coverage_lines or []) if x.startswith("Inputs: ")]   # lost inputs (FH-06)
         from evtx_tool.gui.models import display_zone_label
         mech, q = self._mech.currentText(), self._search.text().strip()
+        cf = self._items._col_filters
+        items = list(self._visible())
+        col = ""
+        if only_shown and cf.filters:
+            items = [it for it in items if it in self._rows and cf.shown(self._view_row_of(it))]
+            col = "column filters " + ", ".join(f"{cf.column_title(c)}" for c in sorted(cf.filters))
         filters = ", ".join(x for x in (f"type {mech}" if self._mech.currentData() else "",
                                         f"search '{q}'" if q else "",
-                                        "with hints only" if self._hints_only.isChecked() else "") if x)
+                                        "with hints only" if self._hints_only.isChecked() else "", col) if x)
         return export(self.result, lines, path, fmt, self.fmt_ts, zone=display_zone_label(),
-                      items=list(self._visible()), filters=filters)
+                      items=items, filters=filters)
 
     def _on_export(self, fmt) -> None:
+        scope = self._items._col_filters.export_scope(self)
+        if scope == "cancel":
+            return
         p, _ = QFileDialog.getSaveFileName(self, "Export persistence", f"persistence.{fmt}",
                                            f"{fmt.upper()} (*.{fmt})")
         if p:
             try:
-                self.export(p, fmt)
+                self.export(p, fmt, only_shown=scope is True)
             except Exception as exc:                               # noqa: BLE001
                 from PySide6.QtWidgets import QMessageBox
                 QMessageBox.warning(self, "Persistence", f"The export failed: {exc}")
