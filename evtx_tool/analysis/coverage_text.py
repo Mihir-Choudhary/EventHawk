@@ -23,10 +23,13 @@ P1 = ("No Sysmon events were found in the loaded logs. This view normally uses S
 P1_NO_STARTS = ("Sysmon events were found, but no Sysmon process starts (Event ID 1) in the loaded logs. Process "
                 "starts are shown from Security 4688 instead, so this picture is incomplete: no hashes, and parent "
                 "links are less reliable.")
-P2 = ("Security 4688 events here carry no command line. Recording it is a separate Windows audit setting (Include "
-      "command line in process creation events), so command lines are Unavailable, not empty.")
-P2_SOME = ("Some Security 4688 events here carry no command line. Recording it is a separate Windows audit setting "
-           "(Include command line in process creation events), so those command lines are Unavailable, not empty.")
+P2 = ("Security 4688 events here have no command line because Windows was not set to record it (the audit "
+      "setting \"Include command line in process creation events\" was off). Those command lines show as "
+      "\"Unavailable\": they were never recorded, which does not mean the process ran without one.")
+P2_SOME = ("Some Security 4688 events here have no command line because Windows was not set to record it "
+           "(the audit setting \"Include command line in process creation events\" was off). Those command "
+           "lines show as \"Unavailable\": they were never recorded, which does not mean the process ran "
+           "without one.")
 P4 = ("Sysmon events were found for some hosts only (listed under Details). Processes on the other hosts are shown "
       "from Security 4688 and marked limited.")
 P5 = ("No process start events (Sysmon 1 or Security 4688) were found in the loaded logs, so this view cannot be "

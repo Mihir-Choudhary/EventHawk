@@ -127,8 +127,8 @@ def main():
     b2 = cov([ev(SEC, 4688, ts=t(1), CommandLine=""), ev(SEC, 4688, ts=t(2))])
     n = C.need(b2, "process", "overall")
     check("cmdline missing flagged", n.cmdline_missing, n)
-    P2 = ("Security 4688 events here carry no command line. Recording it is a separate Windows audit setting "
-          "(Include command line in process creation events), so command lines are Unavailable, not empty.")
+    from evtx_tool.analysis.coverage_text import P2       # wording: user 2026-11-23 (was "Unavailable, not empty")
+    check("P2 says the value was never recorded", "never recorded" in P2 and "does not mean" in P2, P2)
     check("P1 then P2", note("process", "overall", n) == P1 + "\n" + P2, note("process", "overall", n))
     check("command lines present: no P2", not C.need(b, "process", "overall").cmdline_missing)
 

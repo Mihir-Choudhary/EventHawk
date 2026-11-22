@@ -257,7 +257,7 @@ class DossierTab(QWidget):
         lay.addWidget(self.body_split, 1)
         self._build_tree()
         self._render_identity()
-        self.show_page(P.SECTIONS[0])
+        self.show_page("tree")                     # a process opens on its tree (user 2026-11-23)
 
     # ── pages ────────────────────────────────────────────────────────────────
 
@@ -384,6 +384,7 @@ class DossierTab(QWidget):
         b.clicked.connect(dlg.accept)
         dl.addWidget(b, 0, Qt.AlignmentFlag.AlignRight)
         dlg.resize(720, 360)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)    # one per click, gone when closed (G-5)
         self._cmd_dialog = dlg                      # tests read it
         dlg.open()
 
@@ -507,6 +508,9 @@ class DossierTab(QWidget):
         tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         tbl.horizontalHeader().setStretchLastSection(True)
+        # Rows as tall as the text needs: the native style's 30 px rows left
+        # 7 visible at 1300 x 820 (Codex G-04).
+        tbl.verticalHeader().setDefaultSectionSize(tbl.fontMetrics().height() + 8)
         lay.addWidget(tbl)
         row = QHBoxLayout()
         btns = {}
@@ -824,6 +828,7 @@ class ProcessDossierWindow(QWidget):
         srow.addWidget(b)
         for fmt in ("html", "json"):
             e = QPushButton(f"Export {fmt.upper()}…", self)
+            self._export_btns = getattr(self, "_export_btns", []) + [e]
             e.setAccessibleName(f"Export this dossier as {fmt.upper()}")
             e.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
             srow.addWidget(e)
@@ -931,7 +936,7 @@ class ProcessDossierWindow(QWidget):
         self._update_panels()
 
     HISTORY = 30                                    # processes kept for Back / Forward
-    SHELF_WITH_PROCESS = 190                        # list height once a process is shown (rows of the list)
+    SHELF_WITH_PROCESS = 150                        # list height once a process is shown (rows of the list)
 
     def _set_focus(self, on: bool) -> None:
         """Focus: the whole window for the process; Restore puts back what was shown."""
@@ -986,7 +991,8 @@ class ProcessDossierWindow(QWidget):
         self.tabs.setVisible(show_proc)
         self._hint.setVisible(not show_proc)
         if pend is not None:
-            n = len([x for x in self.index.nodes.values() if not x.placeholder and x.image == pend])
+            pl = pend.lower()                        # one program whatever the case (G-1), as list and summary
+            n = len([x for x in self.index.nodes.values() if not x.placeholder and (x.image or "").lower() == pl])
             self._hint.setText(f"Choose one of {os.path.basename(pend.replace(chr(92), '/'))}'s {n:,} instance"
                                f"{'s' if n != 1 else ''} (PID rows) in the list above to see that process. "
                                "Back returns to the process shown before.")
@@ -996,8 +1002,8 @@ class ProcessDossierWindow(QWidget):
         i, n = self.tabs.currentIndex(), self.tabs.count()
         self._btn_back.setEnabled(i > 0 or (pend is not None and has_proc))
         self._btn_fwd.setEnabled(pend is None and 0 <= i < n - 1)
-        for btn in (self._btn_close, self._btn_case, self._btn_around):
-            btn.setEnabled(show_proc)
+        for btn in (self._btn_close, self._btn_case, self._btn_around, *getattr(self, "_export_btns", [])):
+            btn.setEnabled(show_proc)               # nothing acts on a process that is not on screen (G-4)
         t = self.current()
         if show_proc and t is not None:
             nd = t.node
@@ -1020,6 +1026,8 @@ class ProcessDossierWindow(QWidget):
         self._shelf_set = True
 
     def _step(self, d: int) -> None:
+        if self._pending_program is not None and d > 0:
+            return                                  # Forward is disabled here; Alt+Right too (G-3)
         if self._pending_program is not None and d < 0 and self.tabs.count():
             self._pending_program = None            # Back from "choose an instance": the process shown before
             t = self.current()
@@ -1095,6 +1103,8 @@ class ProcessDossierWindow(QWidget):
         n = self.index.nodes.get(ref)
         if n is None:
             return
+        if not getattr(self, "_last_list", None):
+            self.open_all()                         # opened for an event: the programs are listed too (G-2)
         self._notice.setVisible(False)
         self._pending_program = None
         for i in range(self.tabs.count()):
@@ -1103,6 +1113,7 @@ class ProcessDossierWindow(QWidget):
                 self.tabs.setCurrentIndex(i)
                 self._context_summary(n)
                 self._update_panels()
+                self._select_in_list(ref)
                 return
         # Viewing a new process drops the ones ahead of it (as a browser does).
         while self.tabs.count() > self.tabs.currentIndex() + 1:
@@ -1116,6 +1127,29 @@ class ProcessDossierWindow(QWidget):
         self._context_summary(n)
         self._update_panels()
         self._shelf_for_process()
+        self._select_in_list(ref)
+
+    def _select_in_list(self, ref) -> None:
+        """Select (and scroll to) the list row of the process shown."""
+        r = self._results
+        for i in range(r.topLevelItemCount()):
+            top = r.topLevelItem(i)
+            if top.data(0, Qt.ItemDataRole.UserRole) == ref:
+                r.setCurrentItem(top)
+                r.scrollToItem(top)
+                return
+            key = top.data(0, Qt.ItemDataRole.UserRole + 2)
+            n = self.index.nodes.get(ref)
+            if key is not None and n is not None and key != (n.image or "").lower():
+                continue
+            if key is not None:
+                top.setExpanded(True)               # its instances are listed on expand
+            for j in range(top.childCount()):
+                c = top.child(j)
+                if c.data(0, Qt.ItemDataRole.UserRole) == ref:
+                    r.setCurrentItem(c)
+                    r.scrollToItem(c)
+                    return
 
     def _close_quiet(self, i: int) -> None:
         w = self.tabs.widget(i)
@@ -1125,7 +1159,7 @@ class ProcessDossierWindow(QWidget):
 
     def _context_summary(self, node) -> None:
         """The program of the process shown, above it (unless hidden)."""
-        if node.image and getattr(self, "_summary_image", None) != node.image:
+        if node.image and (getattr(self, "_summary_image", None) or "").lower() != node.image.lower():
             self.show_summary(node.image, _from_process=True)
 
     def open_search(self, text: str, _auto_open: bool = True) -> None:
@@ -1185,7 +1219,8 @@ class ProcessDossierWindow(QWidget):
         self._summary_image = image
         cur = self.current()
         if not _from_process:
-            self._pending_program = image if cur is not None and cur.node.image != image else None
+            same = cur is not None and (cur.node.image or "").lower() == (image or "").lower()
+            self._pending_program = image if cur is not None and not same else None
         a = P.aggregate(self.index, image)
         first, last = self.fmt_ts(a.first) or "Unavailable", self.fmt_ts(a.last) or "Unavailable"
         parents = [x for x in a.parents if x]
@@ -1280,8 +1315,8 @@ class ProcessDossierWindow(QWidget):
 
     def _on_export(self, fmt) -> None:
         from PySide6.QtWidgets import QFileDialog, QMessageBox
-        if self.current() is None:
-            return
+        if self.current() is None or self._pending_program is not None:
+            return                                  # the process is not on screen: nothing to export (G-4)
         p, _ = QFileDialog.getSaveFileName(self, "Export dossier", f"process-dossier.{fmt}", f"{fmt.upper()} (*.{fmt})")
         if p:
             try:

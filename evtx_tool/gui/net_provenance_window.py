@@ -73,6 +73,17 @@ class NetProvenanceWindow(QWidget):
         self._spans.setTextFormat(Qt.TextFormat.PlainText)
         self._spans.setWordWrap(True)
         lay.addWidget(self._spans)
+        # One host per row, each span in its own column: the old lines ran
+        # host, both kinds and the overlap together (user 2026-11-23).
+        from PySide6.QtWidgets import QTableWidget
+        self._spans_table = QTableWidget(0, 4, self)
+        self._spans_table.setHorizontalHeaderLabels(["Host", "Connections seen (Sysmon 3)",
+                                                     "DNS lookups seen (Sysmon 22)", "Both seen"])
+        self._spans_table.setAccessibleName("Observed times on each host")
+        self._spans_table.verticalHeader().setVisible(False)
+        self._spans_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._spans_table.horizontalHeader().setStretchLastSection(True)
+        lay.addWidget(self._spans_table)
         row = QHBoxLayout()
         row.addWidget(QLabel("Window (s):", self))
         self._win = QSpinBox(self)
@@ -151,12 +162,20 @@ class NetProvenanceWindow(QWidget):
         st = result.coverage.state if result.coverage is not None else None
         if result.coverage is not None:
             self.banner.set_note(note("network", "overall", result.coverage), st)
-        spans = []
-        for h, sp in sorted(result.spans.items()):
-            f = lambda p: f"{self.fmt_ts(p[0])} to {self.fmt_ts(p[1])}" if p else "none"  # noqa: E731
-            spans.append(f"{h}: connections {f(sp['3'])}; lookups {f(sp['22'])}; both {f(sp['overlap'])}")
-        self._spans.setText("Observed on each host (activity outside these times is not visible):\n" + "\n".join(spans)
-                            if spans else "")
+        from PySide6.QtWidgets import QTableWidgetItem
+        rows = sorted(result.spans.items())
+        f = lambda p: f"{self.fmt_ts(p[0])}  to  {self.fmt_ts(p[1])}" if p else "none"  # noqa: E731
+        t = self._spans_table
+        t.setRowCount(len(rows))
+        for r, (h, sp) in enumerate(rows):
+            for c, v in enumerate((h, f(sp['3']), f(sp['22']), f(sp['overlap']))):
+                t.setItem(r, c, QTableWidgetItem(v))
+        t.resizeColumnsToContents()
+        t.setFixedHeight(t.horizontalHeader().height() + sum(t.rowHeight(r) for r in range(min(len(rows), 6)))
+                         + 2 * t.frameWidth() + 2)
+        t.setVisible(bool(rows))
+        self._spans.setText("Observed on each host (activity outside these times is not visible):" if rows else "")
+        self._spans.setVisible(bool(rows))
         self._fill()
 
     def table_visible(self) -> bool:

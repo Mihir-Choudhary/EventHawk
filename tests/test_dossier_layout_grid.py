@@ -120,11 +120,15 @@ def main() -> int:
     check("no second tab bar: processes are not tabs", not win.tabs.tabBar().isVisibleTo(win))
     check("the process box names the process", "PID" in win._proc_panel.title.text(), win._proc_panel.title.text())
     t = win.current()
+    check("a process opens on its tree page (user 2026-11-23)", t.current_page() == "tree", t.current_page())
+    t.show_page("files")
     tbl = t._sec_widgets["files"]["table"]
     tbl.setVisible(True)                    # the synthetic process has no file events; measure the room it gets
     app.processEvents()
-    check("the activity page is large: room for well over 10 rows at 1300 x 820",
-          tbl.viewport().height() >= 10 * 24 and tbl.width() >= 500, f"{tbl.width()}x{tbl.viewport().height()}")
+    rh = tbl.verticalHeader().defaultSectionSize()
+    check("the activity page is large: room for 10+ rows of its real height at 1300 x 820 (Codex G-04)",
+          tbl.viewport().height() // max(1, rh) >= 10 and tbl.width() >= 500,
+          f"{tbl.width()}x{tbl.viewport().height()} px, rows {rh} px")
     t._set_info("files")
 
     print("process header and pages")
