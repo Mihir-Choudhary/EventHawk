@@ -151,6 +151,23 @@ class Panel(QFrame):
         self.hidden_by_user.emit()
 
 
+_LIVE_LOADERS: set = set()      # loaders without a parent, kept until they end
+
+
+def _alive(obj) -> bool:
+    try:
+        import shiboken6
+        return obj is not None and shiboken6.isValid(obj)
+    except Exception:                                              # noqa: BLE001
+        return obj is not None
+
+
+def _reap_loader(ld) -> None:
+    _LIVE_LOADERS.discard(ld)
+    if _alive(ld):
+        ld.deleteLater()
+
+
 class _PageLoader(QThread):
     done = Signal(object, object, object, object)       # (section, offset, entries, error or None)
 
@@ -605,13 +622,22 @@ class DossierTab(QWidget):
                 rows, err = [], f"{type(exc).__name__}: {exc}"
             self._on_page(s, offset, rows, err)
             return
-        if s in self._loaders and self._loaders[s].isRunning():
+        run = self._loaders.get(s)
+        if _alive(run) and run.isRunning():
             if wait:
-                self._loaders[s].wait()
+                run.wait()
                 QApplication.processEvents()
             return
-        ld = _PageLoader(self.index, self.node.ref, s, offset, self)
+        # Not a child of this tab: the Dossier window is deleted when closed,
+        # and Qt aborts EventHawk when a running thread is deleted with its
+        # owner (audit 2.0h H-1).  The main window owns it (its close waits for
+        # its threads); its result is dropped when this tab is gone.
+        owner = self.win.parent() if self.win is not None else None
+        ld = _PageLoader(self.index, self.node.ref, s, offset, owner)
+        if owner is None:
+            _LIVE_LOADERS.add(ld)
         ld.done.connect(self._on_page)
+        ld.finished.connect(lambda ld=ld: _reap_loader(ld))
         self._loaders[s] = ld
         ld.start()
         if wait:
@@ -670,6 +696,8 @@ class DossierTab(QWidget):
         self._on_page(s, 0, rows)
 
     def _on_page(self, s, offset, rows, error=None) -> None:
+        if not _alive(self):              # a page that ended after its tab closed
+            return
         if error:
             self._errors[s] = error
         elif s not in ("powershell", "session"):

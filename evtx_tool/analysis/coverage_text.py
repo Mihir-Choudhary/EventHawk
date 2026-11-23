@@ -23,13 +23,16 @@ P1 = ("No Sysmon events were found in the loaded logs. This view normally uses S
 P1_NO_STARTS = ("Sysmon events were found, but no Sysmon process starts (Event ID 1) in the loaded logs. Process "
                 "starts are shown from Security 4688 instead, so this picture is incomplete: no hashes, and parent "
                 "links are less reliable.")
-P2 = ("Security 4688 events here have no command line because Windows was not set to record it (the audit "
-      "setting \"Include command line in process creation events\" was off). Those command lines show as "
-      "\"Unavailable\": they were never recorded, which does not mean the process ran without one.")
-P2_SOME = ("Some Security 4688 events here have no command line because Windows was not set to record it "
-           "(the audit setting \"Include command line in process creation events\" was off). Those command "
-           "lines show as \"Unavailable\": they were never recorded, which does not mean the process ran "
-           "without one.")
+# Only what the log shows: the value is missing.  The audit setting is the
+# usual reason, but the events do not prove its state (Codex H-07).
+P2 = ("Security 4688 events here have no command line. Windows writes it only when the audit setting \"Include "
+      "command line in process creation events\" is on, and it is off by default, so that is the usual reason. "
+      "Those command lines show as \"Unavailable\": they are not recorded in these events, which does not mean "
+      "the process ran without one.")
+P2_SOME = ("Some Security 4688 events here have no command line. Windows writes it only when the audit setting "
+           "\"Include command line in process creation events\" is on, and it is off by default, so that is the "
+           "usual reason. Those command lines show as \"Unavailable\": they are not recorded in these events, "
+           "which does not mean the process ran without one.")
 P4 = ("Sysmon events were found for some hosts only (listed under Details). Processes on the other hosts are shown "
       "from Security 4688 and marked limited.")
 P5 = ("No process start events (Sysmon 1 or Security 4688) were found in the loaded logs, so this view cannot be "

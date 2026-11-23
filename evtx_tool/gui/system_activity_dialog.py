@@ -422,10 +422,14 @@ class SystemActivityDialog(QDialog):
             self._around(ev, td, at)
 
     # ── export ──────────────────────────────────────────────────────────────
-    def visible_order(self, tbl):
+    def visible_order(self, tbl, only_shown: bool = False):
+        """The table's items in its order; *only_shown*: without the rows the
+        column filters hide."""
         src = self._shown_rows if tbl is self._tbl else self._shown_points
         out = []
         for r in range(tbl.rowCount()):
+            if only_shown and tbl.isRowHidden(r):
+                continue
             cell = tbl.item(r, 0)
             i = cell.data(Qt.ItemDataRole.UserRole) if cell else None
             if i is not None and 0 <= i < len(src):
@@ -435,16 +439,21 @@ class SystemActivityDialog(QDialog):
     def _export(self, timeline: bool):
         from evtx_tool.output.exporters import safe_csv_writer
         name = "system_activity_timeline.csv" if timeline else "system_activity_moments.csv"
+        tbl = self._tbl if timeline else self._tbl_pts
+        cf = getattr(tbl, "_col_filters", None)
+        # Column filters on: ask, never write hidden rows unasked (Codex H-01).
+        scope = cf.export_scope(self) if cf is not None else None
+        if scope == "cancel":
+            return
         path, _ = QFileDialog.getSaveFileName(self, "Export System Activity", name, "CSV files (*.csv)")
         if not path:
             return
-        tbl = self._tbl if timeline else self._tbl_pts
         try:
-            self.write_csv(path, timeline)
+            n = self.write_csv(path, timeline, only_shown=scope is True)
         except Exception as exc:                                   # noqa: BLE001
             QMessageBox.critical(self, "Export Failed", f"Could not write CSV:\n{exc}")
             return
-        QMessageBox.information(self, "Export Complete", f"Saved {tbl.rowCount():,} row(s) to:\n{path}")
+        QMessageBox.information(self, "Export Complete", f"Saved {n:,} row(s) to:\n{path}")
 
     def _export_html(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export System Activity Report", "system_activity_report.html",
@@ -476,14 +485,18 @@ class SystemActivityDialog(QDialog):
         from evtx_tool.output.system_activity_report import write_html_report
         return write_html_report(path, self._res, self._events, digits=self._digits)
 
-    def write_csv(self, path, timeline: bool):
+    def write_csv(self, path, timeline: bool, only_shown: bool = False) -> int:
+        """Write the table's rows (*only_shown*: those the column filters
+        leave); returns how many."""
         from evtx_tool.output.exporters import export_open, safe_csv_writer
         tbl = self._tbl if timeline else self._tbl_pts
+        items = self.visible_order(tbl, only_shown)
         with export_open(path, newline="", encoding="utf-8-sig") as f:
             w = safe_csv_writer(f)
             w.writerow(TIMELINE_HEADERS if timeline else MOMENT_HEADERS)
-            for it in self.visible_order(tbl):
+            for it in items:
                 w.writerow(self.row_cells(it) if timeline else self.point_cells(it))
+        return len(items)
 
 
 class SystemActivityJMFetchWorker(QThread):

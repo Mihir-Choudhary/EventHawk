@@ -52,4 +52,8 @@ The built-in grid has 23 columns; the initial visible set is the first nine: row
 
 The current theme uses a light cream palette. Screenshots under `screenshots/` show earlier UI versions and may differ from the current layout.
 
+## Tool windows and temporary data
+
+Closing a tool window (Process Dossier, Network Provenance, Persistence, Logon Sessions, Wi-Fi history, System Activity) frees its memory. What the Process Dossier, Network Provenance, Persistence and Logon Sessions built is kept for the session in a temporary folder, `eventhawk_session_<process id>_...` in the Windows temp folder, and read back when the tool reopens. The folder holds copies of analysis results, including event data. It is deleted when EventHawk closes; if EventHawk cannot delete it (a file in it is open in another program) it says so. A folder left by a crash or a power loss stays until EventHawk next starts, which deletes it. Case notes are saved separately and are not in this folder.
+
 See [detail](05-event-detail-panel.md), [columns](08-column-filters.md), [analysis](09-analysis-tabs.md), and [exports](11-exporting.md).

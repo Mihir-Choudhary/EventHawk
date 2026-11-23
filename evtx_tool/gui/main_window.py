@@ -15617,7 +15617,9 @@ class MainWindow(QMainWindow):
     def _store_save(self, name, obj) -> None:
         st = getattr(self, "_session_store", None)
         if st is not None and obj is not None:
-            st.save(name, getattr(self, "_dataset_gen", 0), obj, self._store_events())
+            # In the background: a large Normal-mode index takes seconds to
+            # write (audit 2.0h H-3); a load of it waits for the write.
+            st.save_async(name, getattr(self, "_dataset_gen", 0), obj, self._store_events())
 
     def _store_load(self, name):
         st = getattr(self, "_session_store", None)
@@ -16079,8 +16081,15 @@ class MainWindow(QMainWindow):
         old = getattr(self, "_net_win", None)
         if old is not None and _qt_alive(old):
             old.close()
-        win = NetProvenanceWindow(res, cov, parent=self, fmt_ts=apply_tz,
-                                  rebuild=lambda s: build(idx, events, s, coverage=cov))
+        def rebuild(s):
+            # The window chosen is this session's result: stored, so after the
+            # tool closes case references to its rows still resolve and a
+            # reopen shows it (it went back to 300 s, Codex H-03).
+            r = build(idx, events, s, coverage=cov)
+            if r is not None:
+                self._store_save("net", r)
+            return r
+        win = NetProvenanceWindow(res, cov, parent=self, fmt_ts=apply_tz, rebuild=rebuild)
         win.open_dossier = lambda ref: (self._dossier_window(idx, cov).show(),
                                         self._dossier_window(idx, cov).open_ref(ref))
         win.around = lambda ev: self._open_around_tab(ev, timedelta(minutes=5), timedelta(minutes=5), "host")
@@ -21204,8 +21213,13 @@ class MainWindow(QMainWindow):
             return
         self._remove_pending_parquet_dirs()          # every thread has ended
         st = getattr(self, "_session_store", None)
-        if st is not None:
-            st.close()                               # this session's tool data goes with it
+        if st is not None and st.close() is False:   # this session's tool data goes with it
+            # Never silently (Codex H-08): a file held open elsewhere kept it.
+            QMessageBox.warning(
+                self, "Temporary files left",
+                "EventHawk could not delete this session's temporary tool data (a file in it is in use by "
+                f"another program):\n{st.dir}\n\nIt holds copies of analysis results; it is deleted the next "
+                "time EventHawk starts, or you can delete the folder yourself.")
         event.accept()
 
     def _remove_pending_parquet_dirs(self) -> None:

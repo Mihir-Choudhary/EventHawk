@@ -256,7 +256,14 @@ class PersistenceWindow(QWidget):
         it = self._selected()
         if it is None or not it.evidence:
             return None
-        cell = self._ev.item(self._ev.currentRow(), 0) if self._ev.currentRow() >= 0 else None
+        row = self._ev.currentRow()
+        if row < 0 or self._ev.isRowHidden(row):
+            # No row chosen: the first one on screen; none when the column
+            # filters hide every row (it acted on a hidden one, Codex H-06).
+            row = next((k for k in range(self._ev.rowCount()) if not self._ev.isRowHidden(k)), -1)
+            if row < 0:
+                return None
+        cell = self._ev.item(row, 0)
         r = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None
         return it.evidence[r if isinstance(r, int) and 0 <= r < len(it.evidence) else 0]
 

@@ -15,6 +15,13 @@ is closed, that database should be deleted."
 * load(name, gen, events) returns the object, or None when the file is for an
   older dataset (another *gen*), missing or unreadable (the caller rebuilds,
   as before; a failure is logged, never shown as data).
+* save_async() writes in a background thread (a Normal-mode process index of
+  ~450k events takes seconds to write: it froze the window right after the
+  build, audit 2.0h H-3); has() / load() / drop() / close() wait for a
+  pending write of that name first.
+* close() returns False when the folder could not be deleted (a file held
+  open by another program): the caller says so (Codex H-08); a folder left
+  behind is deleted at the next start.
 * Case items are not here: the case is saved by its own store.
 """
 from __future__ import annotations
@@ -25,6 +32,8 @@ import pickle
 import re
 import shutil
 import tempfile
+import threading
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +81,7 @@ class SessionStore:
         self.clean_stale(root)
         self.dir = tempfile.mkdtemp(prefix=f"{PREFIX}{os.getpid()}_", dir=root)
         self._gen: dict = {}
+        self._pending: dict = {}         # name -> writing thread
 
     @staticmethod
     def clean_stale(root: str) -> list:
@@ -95,8 +105,25 @@ class SessionStore:
     def _path(self, name: str) -> str:
         return os.path.join(self.dir, re.sub(r"[^\w.-]", "_", name) + ".pickle")
 
+    def _wait(self, name=None) -> None:
+        names = [name] if name is not None else list(self._pending)
+        for n in names:
+            t = self._pending.pop(n, None)
+            if t is not None and t is not threading.current_thread():
+                t.join()
+
     def has(self, name: str) -> bool:
+        self._wait(name)
         return os.path.exists(self._path(name))
+
+    def save_async(self, name: str, gen, obj, events=None) -> None:
+        """save() in a background thread; a later has/load/drop/close of
+        *name* waits for it."""
+        self._wait(name)
+        t = threading.Thread(target=self.save, args=(name, gen, obj, list(events) if events else None),
+                             name=f"session-store-{name}", daemon=True)
+        self._pending[name] = t
+        t.start()
 
     def save(self, name: str, gen, obj, events=None) -> bool:
         if not os.path.isdir(self.dir):
@@ -121,6 +148,7 @@ class SessionStore:
             return False
 
     def load(self, name: str, gen, events=None):
+        self._wait(name)
         path = self._path(name)
         if not os.path.exists(path):
             return None
@@ -140,10 +168,21 @@ class SessionStore:
             return None
 
     def drop(self, name: str) -> None:
+        self._wait(name)
         try:
             os.remove(self._path(name))
         except OSError:
             pass
 
-    def close(self) -> None:
-        shutil.rmtree(self.dir, ignore_errors=True)
+    def close(self) -> bool:
+        """Delete the folder; False when it could not be (a file held open
+        elsewhere): tried three times, then left for the next start."""
+        self._wait()
+        for attempt in range(3):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            if not os.path.exists(self.dir):
+                return True
+            time.sleep(0.2)
+        logger.warning("session store: could not delete %s (a file in it is in use); it is deleted at the "
+                       "next start", self.dir)
+        return False

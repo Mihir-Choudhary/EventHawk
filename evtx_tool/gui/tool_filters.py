@@ -15,7 +15,13 @@ replaced by the popup's Sort buttons, as in the main grid.
   command lines, hosts and start dates).  Dates filter on their date part.
 * A tree row with children and no ``values_for`` answer is shown when any of
   its children is; a child's empty cell inherits its parent's value.
-* The filters re-apply by themselves when the tool refills its table.
+* The filters re-apply by themselves when the tool refills its table, also
+  with the same number of rows (Codex H-05).
+* A filter that hides the selected row clears the selection, so the window
+  never acts on (or shows the evidence of) a row that is not on screen
+  (audit 2.0h H-2 / H-06).
+* Counts are of the rows that carry values: a tree's child rows, not its
+  groups (Codex H-02).
 * Exports: ``export_scope()`` asks, when filters hide rows, whether to save
   only the rows shown or all of them, and says how many each would be.
 """
@@ -65,7 +71,7 @@ class ColumnFilters(QObject):
         self._timer.setInterval(0)
         self._timer.timeout.connect(self.apply)
         m = view.model()
-        for sig in (m.rowsInserted, m.rowsRemoved, m.modelReset, m.layoutChanged):
+        for sig in (m.rowsInserted, m.rowsRemoved, m.modelReset, m.layoutChanged, m.dataChanged):
             sig.connect(self._schedule)
         if self.is_tree:
             view.itemExpanded.connect(lambda *_a: self._schedule())
@@ -187,10 +193,39 @@ class ColumnFilters(QObject):
                 it.setHidden(not ok)
                 return ok
             for i in range(v.topLevelItemCount()):
+                visit(v.topLevelItem(i))
+            for u in self._units():
                 total += 1
-                shown += visit(v.topLevelItem(i))
+                shown += not _hidden_in_tree(u)
         self._shown, self._total = shown, total
+        self._drop_hidden_selection()
         self._decorate()
+
+    def _drop_hidden_selection(self) -> None:
+        """Deselect the rows the filters hide; a hidden current row stops
+        being current (the window's details follow it)."""
+        v = self.view
+        sm = v.selectionModel()
+        if sm is None:
+            return
+        # The current row first: a window that refills its details on a
+        # selection change reads the current row (Persistence showed the
+        # hidden item's evidence).
+        if self.is_tree:
+            cur = v.currentItem()
+            if cur is not None and _hidden_in_tree(cur):
+                sm.clearCurrentIndex()
+            for it in v.selectedItems():
+                if _hidden_in_tree(it):
+                    it.setSelected(False)
+            return
+        from PySide6.QtCore import QItemSelectionModel
+        r = v.currentRow()
+        if r >= 0 and v.isRowHidden(r):
+            sm.clearCurrentIndex()
+        for r in sorted({ix.row() for ix in sm.selectedIndexes() if v.isRowHidden(ix.row())}):
+            sm.select(v.model().index(r, 0), QItemSelectionModel.SelectionFlag.Deselect
+                      | QItemSelectionModel.SelectionFlag.Rows)
 
     def _decorate(self) -> None:
         from evtx_tool.gui.icons import icon
@@ -235,9 +270,10 @@ class ColumnFilters(QObject):
         return self._own_ok(row)
 
     def hidden_count(self) -> tuple:
-        """(rows shown, rows in total) at the top level."""
+        """(rows shown, rows in total): table rows; a tree's value rows (its
+        child rows, not the groups above them)."""
         if not self.filters:
-            n = self.view.topLevelItemCount() if self.is_tree else self.view.rowCount()
+            n = sum(1 for _u in self._units()) if self.is_tree else self.view.rowCount()
             return n, n
         self.apply()
         return self._shown, self._total
@@ -280,6 +316,12 @@ class ColumnFilters(QObject):
         from evtx_tool.gui.main_window import ColumnFilterPopup
         allv = self.counts(col)
         top = dict(sorted(allv.items(), key=lambda kv: (-kv[1], kv[0]))[:POPUP_CAP])
+        if col in self.filters:
+            # A chosen value past the first 1,000 is listed too, or reopening
+            # the popup showed it unticked and OK dropped it (Codex H-04).
+            for x in self.filters[col][1]:
+                if x not in top:
+                    top[x] = allv.get(x, 0)
 
         def search(term, deliver, allv=allv):
             t = term.lower()
@@ -318,6 +360,14 @@ class ColumnFilters(QObject):
     def sort(self, col, order) -> None:
         self.view.sortItems(col, order)
         self._schedule()
+
+
+def _hidden_in_tree(it) -> bool:
+    while it is not None:
+        if it.isHidden():
+            return True
+        it = it.parent()
+    return False
 
 
 def _no_icon():
