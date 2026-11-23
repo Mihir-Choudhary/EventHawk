@@ -125,7 +125,21 @@ class SessionStore:
         self._pending[name] = t
         t.start()
 
+    def pending(self) -> bool:
+        """Whether a background write is still running."""
+        return any(t.is_alive() for t in self._pending.values())
+
     def save(self, name: str, gen, obj, events=None) -> bool:
+        # The window may still use the object while it is written (a lazily
+        # filled cache): "changed size during iteration" -> try again (I-2).
+        for attempt in range(3):
+            ok = self._save(name, gen, obj, events, last=attempt == 2)
+            if ok is not None:
+                return ok
+            time.sleep(0.05)
+        return False
+
+    def _save(self, name: str, gen, obj, events, last: bool):
         if not os.path.isdir(self.dir):
             return False
         ids = {id(e): i for i, e in enumerate(events)} if events else None
@@ -138,6 +152,20 @@ class SessionStore:
                 _Pickler(f, ids).dump(obj)
             os.replace(tmp, path)
             return True
+        except RuntimeError:
+            if not last:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                return None
+            logger.exception("session store: could not save %s (the tool rebuilds it on the next open)", name)
+            for p in (tmp, path):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            return False
         except Exception:                                          # noqa: BLE001
             logger.exception("session store: could not save %s (the tool rebuilds it on the next open)", name)
             for p in (tmp, path):

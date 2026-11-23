@@ -166,6 +166,13 @@ class HostMap:
         self._cache: dict = {}
         self._raw = {c for c, _sf in names}
 
+    def __getstate__(self):
+        # The lookup cache is filled while a window uses the index; it is not
+        # written with it (a background write raced it, audit 2.0i I-2).
+        d = dict(self.__dict__)
+        d["_cache"] = {}
+        return d
+
     @staticmethod
     def _pick(members) -> str:
         """The group's key: its most qualified name (most labels, then longest,

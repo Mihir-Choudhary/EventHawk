@@ -63,7 +63,22 @@ _IDS = {
     SYSMON: {6, 11, 12, 13, 14, 19, 20, 21, 23, 26},
     BITS: {3, 4, 5, 59, 60, 61, 16403},
 }
-_DRIVER_TYPES = ("kernel", "file system", "0x1", "0x2")
+_DRIVER_TYPES = ("kernel", "file system")
+
+
+def _is_driver(typ: str) -> bool:
+    """A kernel / file-system driver (SERVICE_KERNEL_DRIVER 0x1, FILE_SYSTEM
+    0x2, ADAPTER 0x4, RECOGNIZER 0x8), not a Win32 service (0x10, 0x20, 0x50,
+    0x60 ...).  Numbers by value: a substring test read 0x10 / 0x20 as 0x1 /
+    0x2 (audit 2.0i I-02)."""
+    t = (typ or "").strip().lower()
+    if not t:
+        return False
+    try:
+        v = int(t, 16) if t.startswith("0x") else int(t)
+    except ValueError:
+        return any(x in t for x in _DRIVER_TYPES)
+    return bool(v & 0x0F) and not v & 0xF0
 
 
 def _prov(ev):
@@ -199,7 +214,7 @@ def _classify(ev):
     if p == SCM and e == 7045 or p == SECURITY and e == 4697:
         name = _s(ed, "ServiceName")
         typ = _s(ed, "ServiceType").lower()
-        mech = "driver_services" if any(t in typ for t in _DRIVER_TYPES) else "services"
+        mech = "driver_services" if _is_driver(typ) else "services"
         runs = _s(ed, "ImagePath") or _s(ed, "ServiceFileName")
         acct = _s(ed, "AccountName") or _s(ed, "ServiceAccount") or _s(ed, "SubjectUserName")
         return mech, (name.lower(),), name, "created", runs, acct, None

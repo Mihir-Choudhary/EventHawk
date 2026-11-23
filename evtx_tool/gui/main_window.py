@@ -15614,8 +15614,13 @@ class MainWindow(QMainWindow):
     def _store_events(self):
         return None if self._hw_model is not None else self._events
 
-    def _store_save(self, name, obj) -> None:
+    def _store_save(self, name, obj, gen=None) -> None:
+        """Keep *obj* for this session.  *gen*: the dataset generation it was
+        built from; a result of an older dataset is never stored as the
+        current one's (a stale Network window's rebuild was, audit 2.0i I-01)."""
         st = getattr(self, "_session_store", None)
+        if gen is not None and gen != getattr(self, "_dataset_gen", 0):
+            return
         if st is not None and obj is not None:
             # In the background: a large Normal-mode index takes seconds to
             # write (audit 2.0h H-3); a load of it waits for the write.
@@ -16081,13 +16086,16 @@ class MainWindow(QMainWindow):
         old = getattr(self, "_net_win", None)
         if old is not None and _qt_alive(old):
             old.close()
+        gen = getattr(self, "_dataset_gen", 0)
+
         def rebuild(s):
             # The window chosen is this session's result: stored, so after the
             # tool closes case references to its rows still resolve and a
-            # reopen shows it (it went back to 300 s, Codex H-03).
+            # reopen shows it (it went back to 300 s, Codex H-03) -- only while
+            # the window's dataset is still the loaded one (I-01).
             r = build(idx, events, s, coverage=cov)
             if r is not None:
-                self._store_save("net", r)
+                self._store_save("net", r, gen=gen)
             return r
         win = NetProvenanceWindow(res, cov, parent=self, fmt_ts=apply_tz, rebuild=rebuild)
         win.open_dossier = lambda ref: (self._dossier_window(idx, cov).show(),
@@ -21213,6 +21221,10 @@ class MainWindow(QMainWindow):
             return
         self._remove_pending_parquet_dirs()          # every thread has ended
         st = getattr(self, "_session_store", None)
+        if st is not None and st.pending():
+            # A large result is still being written: say why closing waits (I-3).
+            self._set_status("Closing — finishing the temporary tool data before deleting it…")
+            QApplication.processEvents()
         if st is not None and st.close() is False:   # this session's tool data goes with it
             # Never silently (Codex H-08): a file held open elsewhere kept it.
             QMessageBox.warning(

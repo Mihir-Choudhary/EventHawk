@@ -215,7 +215,7 @@ def _few(hs, most: int = 6) -> str:
     return f"{len(hs)} hosts: {_hosts(hs[:5])} and {len(hs) - 5} more (all under Details)"
 
 
-def persistence_mechanism_note(section: str, n: Need) -> str:
+def persistence_mechanism_note(section: str, n: Need, found: int = 0) -> str:
     """The Persistence banner when one mechanism is chosen (user 2026-11-23):
     covered / partly covered / not covered, the logs it needs, which hosts
     have them; then the period every list here is limited to."""
@@ -233,6 +233,11 @@ def persistence_mechanism_note(section: str, n: Need) -> str:
         where = f" for every host ({_few(ok)})" if ok else ""
         head = (f"{label}: covered. It needs {need}, and the loaded logs hold it{where}. The list shows what those "
                 "logs recorded; it does not prove nothing else was set up.")
+    elif n.state is State.UNAVAILABLE and found:
+        # Never deny evidence that is on screen (audit 2.0i I-03).
+        head = (f"{label}: not fully covered. The loaded logs hold {found} item{'s' if found != 1 else ''} for it "
+                f"(listed below), but not {need}, the events that would show it in full, so other items may be "
+                "missing.")
     elif n.state is State.UNAVAILABLE:
         head = f"{label}: not covered. {why} Nothing can be said either way about this mechanism."
     else:

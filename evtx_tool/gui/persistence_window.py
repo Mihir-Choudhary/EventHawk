@@ -152,8 +152,22 @@ class PersistenceWindow(QWidget):
         cap_l.setWordWrap(True)
         cap.addWidget(cap_l, 1)
         lay.addLayout(cap)
-        lay.addWidget(chips_box)
+        # The chips sit above a divider: in a small window the analyst drags
+        # it to give the list the height (audit 2.0i I-4).
+        from PySide6.QtWidgets import QScrollArea
+        self._chips_scroll = QScrollArea(self)
+        self._chips_scroll.setAccessibleName("Mechanisms")
+        self._chips_scroll.setWidgetResizable(True)
+        self._chips_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._chips_scroll.setWidget(chips_box)
+        self._chips_scroll.setMinimumHeight(28)       # it scrolls; the divider can shrink it
         self._chips_box = chips_box
+        self._outer = QSplitter(Qt.Orientation.Vertical, self)
+        self._outer.setChildrenCollapsible(False)
+        self._outer.addWidget(self._chips_scroll)
+        lower = QWidget(self._outer)
+        lower_l = QVBoxLayout(lower)
+        lower_l.setContentsMargins(0, 0, 0, 0)
 
         frow = QHBoxLayout()
         self._search = QLineEdit(self)
@@ -169,7 +183,7 @@ class PersistenceWindow(QWidget):
             b.setAccessibleName(f"Export as {fmt.upper()}")
             b.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
             frow.addWidget(b)
-        lay.addLayout(frow)
+        lower_l.addLayout(frow)
 
         # ── items | details + evidence ───────────────────────────────────
         self._hsplit = QSplitter(Qt.Orientation.Horizontal, self)
@@ -241,10 +255,25 @@ class PersistenceWindow(QWidget):
         rl.addWidget(self._vsplit, 1)
         self._hsplit.setSizes([790, 390])
         self._vsplit.setSizes([300, 260])
-        lay.addWidget(self._hsplit, 1)
+        lower_l.addWidget(self._hsplit, 1)
+        self._outer.addWidget(lower)
+        self._outer.setStretchFactor(1, 1)
+        lay.addWidget(self._outer, 1)
+        self._items._col_filters.applied.connect(self._update_caption)
+        self._sized = False
         self._fill_coverage()
         self.set_mechanism("")
         self.ready = True
+
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        if not self._sized:
+            # The buttons get the height they need; the list the rest.
+            self._sized = True
+            need = self._chips_box.layout().heightForWidth(max(200, self._chips_scroll.viewport().width(),
+                                                                    self.width() - 24)) + 4
+            total = sum(self._outer.sizes()) or self.height()
+            self._outer.setSizes([need, max(100, total - need)])
 
     # ── content ──────────────────────────────────────────────────────────────
 
@@ -318,7 +347,7 @@ class PersistenceWindow(QWidget):
         n = self.result.coverage.get(key)
         if n is None:
             return f"{LABELS[key]}: coverage not worked out, so nothing can be said either way.", State.UNAVAILABLE
-        return persistence_mechanism_note(key, n), n.state
+        return persistence_mechanism_note(key, n, self._count(key)), n.state
 
     def set_mechanism(self, key: str) -> None:
         """Show only *key*'s items ("" = every mechanism); the banner says its coverage."""
@@ -372,9 +401,12 @@ class PersistenceWindow(QWidget):
         key = self._mech_key
         found = self._count(key) if key else len(self.result.items)
         what = LABELS[key] if key else "all mechanisms"
-        self._items_cap.setText(f"Items ({what}): {len(self._rows):,} shown of {found:,} found")
+        shown = sum(1 for r in range(self._items.rowCount()) if not self._items.isRowHidden(r))
+        self._items_cap.setText(f"Items ({what}): {shown:,} shown of {found:,} found")
         msg = ""
-        if not self._rows:
+        if self._rows and not shown:
+            msg = "No items match the column filters (Clear filters above the list shows them again)."
+        elif not self._rows:
             d = (getattr(self, "_cov_rows", None) or {}).get(key) if key else None
             if found:
                 msg = "No items match the search or the filters (the counts above are unchanged)."

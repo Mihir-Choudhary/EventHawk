@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QHBoxLayout, QLabel, QPushButton, QSplitter, QTreeWidget,
                                QVBoxLayout, QWidget)
 
@@ -38,6 +38,8 @@ POPUP_CAP = 1000                    # values listed at first; a search finds the
 
 
 class ColumnFilters(QObject):
+    applied = Signal()               # after every application (a window's own counts follow it)
+
     def __init__(self, view, *, values_for=None, date_columns=(), noun: str = "rows", skip_columns=()):
         super().__init__(view)
         self.view = view
@@ -200,6 +202,7 @@ class ColumnFilters(QObject):
         self._shown, self._total = shown, total
         self._drop_hidden_selection()
         self._decorate()
+        self.applied.emit()
 
     def _drop_hidden_selection(self) -> None:
         """Deselect the rows the filters hide; a hidden current row stops

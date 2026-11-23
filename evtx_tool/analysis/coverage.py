@@ -134,11 +134,11 @@ S = {
     "sec_tasks": Source(SECURITY, frozenset({4698, 4699, 4700, 4701, 4702}), "Security Event ID 4698-4702"),
     "ts_tasks": Source(TASKSCHED, frozenset({106, 140, 141}), "the TaskScheduler log (106, 140, 141)"),
     "accounts": Source(SECURITY, frozenset({4720, 4722, 4724, 4738}), "Security Event ID 4720, 4722, 4724 or 4738"),
-    "groups": _src(SECURITY, {4728, 4732, 4756}, "Security"),
+    "groups": _src(SECURITY, {4728, 4729, 4732, 4733, 4756, 4757}, "Security"),
     "sec_registry": _src(SECURITY, {4657}, "Security"),
     "wmi_activity": Source(WMI, frozenset({5861}), "WMI-Activity Event ID 5861"),
     "driver_loads": _src(SYSMON, {6}),
-    "startup": _src(SYSMON, {11}),
+    "startup": _src(SYSMON, {11, 23, 26}),
     "bits": Source(BITS, frozenset({3, 4, 5, 59, 60, 61, 16403}), "the BITS client log"),
 }
 
@@ -173,7 +173,7 @@ REQUIREMENTS = {
     ("persistence", "autostart"): Requirement(("registry",), ("sec_registry",),
                                               "Run keys and other autostart registry entries"),
     ("persistence", "wmi"): Requirement(("sysmon_wmi",), ("wmi_activity",), "WMI event subscriptions"),
-    ("persistence", "driver_services"): Requirement(("scm_install",), (), "Driver services"),
+    ("persistence", "driver_services"): Requirement(("scm_install",), ("sec_service",), "Driver services"),
     ("persistence", "driver_loads"): Requirement(("driver_loads",), (), "Driver loads"),
     ("persistence", "startup"): Requirement(("startup",), (), "Startup-folder files"),
     ("persistence", "bits"): Requirement(("bits",), (), "BITS jobs"),
