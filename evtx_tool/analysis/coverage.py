@@ -138,7 +138,10 @@ S = {
     "sec_registry": _src(SECURITY, {4657}, "Security"),
     "wmi_activity": Source(WMI, frozenset({5861}), "WMI-Activity Event ID 5861"),
     "driver_loads": _src(SYSMON, {6}),
-    "startup": _src(SYSMON, {11, 23, 26}),
+    "startup": _src(SYSMON, {11}),
+    # Deletions alone: Sysmon logs each event type by its own rule, so 23 / 26
+    # do not prove file creations are logged (audit 2.0j J-1).
+    "startup_del": Source(SYSMON, frozenset({23, 26}), "Sysmon Event ID 23 or 26 (file deletions only)"),
     "bits": Source(BITS, frozenset({3, 4, 5, 59, 60, 61, 16403}), "the BITS client log"),
 }
 
@@ -175,7 +178,7 @@ REQUIREMENTS = {
     ("persistence", "wmi"): Requirement(("sysmon_wmi",), ("wmi_activity",), "WMI event subscriptions"),
     ("persistence", "driver_services"): Requirement(("scm_install",), ("sec_service",), "Driver services"),
     ("persistence", "driver_loads"): Requirement(("driver_loads",), (), "Driver loads"),
-    ("persistence", "startup"): Requirement(("startup",), (), "Startup-folder files"),
+    ("persistence", "startup"): Requirement(("startup",), ("startup_del",), "Startup-folder files"),
     ("persistence", "bits"): Requirement(("bits",), (), "BITS jobs"),
 }
 

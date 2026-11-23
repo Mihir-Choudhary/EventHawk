@@ -23,7 +23,7 @@ results as current.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, QTimer, Qt
 from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView,
                                QLabel, QLayout, QLineEdit, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QTableWidget,
@@ -260,20 +260,32 @@ class PersistenceWindow(QWidget):
         self._outer.setStretchFactor(1, 1)
         lay.addWidget(self._outer, 1)
         self._items._col_filters.applied.connect(self._update_caption)
-        self._sized = False
+        self._user_sized = False                      # the analyst moved the divider: keep it
+        self._outer.splitterMoved.connect(lambda *_a: setattr(self, "_user_sized", True))
         self._fill_coverage()
         self.set_mechanism("")
         self.ready = True
 
     def showEvent(self, ev) -> None:
         super().showEvent(ev)
-        if not self._sized:
-            # The buttons get the height they need; the list the rest.
-            self._sized = True
-            need = self._chips_box.layout().heightForWidth(max(200, self._chips_scroll.viewport().width(),
-                                                                    self.width() - 24)) + 4
-            total = sum(self._outer.sizes()) or self.height()
-            self._outer.setSizes([need, max(100, total - need)])
+        QTimer.singleShot(0, self._fit_chips)          # after the layout has given the strip its width
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        if self.isVisible():
+            QTimer.singleShot(0, self._fit_chips)
+
+    def _fit_chips(self) -> None:
+        """The buttons get the height they need at the strip's real width (its
+        own scrollbar not counted); the list the rest (audit 2.0j J-3)."""
+        if self._user_sized or not self.isVisible():
+            return
+        need = self._chips_box.layout().heightForWidth(max(200, self._chips_scroll.width())) + 4
+        sizes = self._outer.sizes()
+        total = sum(sizes) or self.height()
+        if sizes and sizes[0] == need:
+            return
+        self._outer.setSizes([need, max(100, total - need)])
 
     # ── content ──────────────────────────────────────────────────────────────
 
@@ -448,7 +460,13 @@ class PersistenceWindow(QWidget):
             self._detail_cap.setText("Item details: select an item in the list to see what it runs, its times, "
                                      "its review hints and the events that prove it.")
         else:
-            vals = [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs or "Unavailable",
+            typ = LABELS.get(it.mechanism, it.mechanism)
+            if it.mechanism in ("services", "driver_services"):
+                from evtx_tool.analysis.persistence import logged_types
+                lt = logged_types(it)
+                if lt:                                # as the install events logged it (Codex 2.0j J-01)
+                    typ += " (logged type: " + ", ".join(t or "none logged" for t in lt) + ")"
+            vals = [typ, it.name, it.runs or "Unavailable",
                     it.account or "Unavailable",
                     self.fmt_ts(it.first_created) if it.first_created
                     else "Unavailable (no creation event in the loaded logs)",

@@ -63,7 +63,14 @@ _IDS = {
     SYSMON: {6, 11, 12, 13, 14, 19, 20, 21, 23, 26},
     BITS: {3, 4, 5, 59, 60, 61, 16403},
 }
-_DRIVER_TYPES = ("kernel", "file system")
+# System 7045 writes the type as text in the system's display language
+# (audit 2.0j J-2: French "pilote en mode noyau" was read as a service).
+_DRIVER_TYPES = ("driver", "kernel", "file system", "adapter", "recognizer", "pilote", "treiber", "controlador",
+                 "stuurprogramma", "sterownik", "ovladač", "drivrutin", "sürücü", "illesztőprogram", "ohjain",
+                 "драйвер", "ドライバー", "驱动程序", "驅動程式", "드라이버")
+_SERVICE_TYPES = ("service", "process", "dienst", "servicio", "serviço", "servizio", "usługa", "služba",
+                  "tjänst", "tjeneste", "hizmet", "szolgáltatás", "palvelu", "служба", "サービス", "服务",
+                  "服務", "서비스")
 
 
 def _is_driver(typ: str) -> bool:
@@ -79,6 +86,26 @@ def _is_driver(typ: str) -> bool:
     except ValueError:
         return any(x in t for x in _DRIVER_TYPES)
     return bool(v & 0x0F) and not v & 0xF0
+
+
+def logged_types(item) -> list:
+    """The ServiceType values the item's install events (7045 / 4697) logged,
+    as logged; "" = an install event that logged none (Codex 2.0j J-01)."""
+    return sorted({_s(x.ev.get("event_data"), "ServiceType").strip() for x in item.evidence
+                   if _eid(x.ev) in (7045, 4697)})
+
+
+def _type_unrecognised(typ: str) -> bool:
+    """A type text that names neither a driver nor a service in the
+    languages known here: listed as a service, and the item says so."""
+    t = (typ or "").strip().lower()
+    if not t:
+        return False
+    try:
+        int(t, 16) if t.startswith("0x") else int(t)
+        return False
+    except ValueError:
+        return not any(x in t for x in _DRIVER_TYPES + _SERVICE_TYPES)
 
 
 def _prov(ev):
@@ -399,6 +426,14 @@ def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult
             else:
                 it.status = "modified (creation not in the logs)"
             it.hints = _hints(it, sessions)
+            if it.mechanism == "services":
+                types = logged_types(it)
+                odd = [t for t in types if _type_unrecognised(t)]
+                if odd:
+                    it.hints.append(f"the logged service type ({', '.join(odd)}) is not one EventHawk "
+                                    "recognises: listed as a service, it may be a driver")
+                if "" in types:
+                    it.hints.append("no service type logged: listed as a service, it may be a driver")
             latest = it.runs
             for _t, older in it.runs_history[:-1]:
                 it.runs = older
