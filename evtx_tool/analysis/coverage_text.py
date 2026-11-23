@@ -202,3 +202,46 @@ def note(feature: str, section: str, n: Need) -> str:
     if feature == "persistence":
         return _persistence(section, n)
     return _section(feature, section, n)
+
+
+PERIOD_LINE = ("Like every list here, it shows only changes inside the period the logs cover: items set up before "
+               "the logs begin do not appear.")
+
+
+def _few(hs, most: int = 6) -> str:
+    hs = list(hs)
+    if len(hs) <= most:
+        return _hosts(hs)
+    return f"{len(hs)} hosts: {_hosts(hs[:5])} and {len(hs) - 5} more (all under Details)"
+
+
+def persistence_mechanism_note(section: str, n: Need) -> str:
+    """The Persistence banner when one mechanism is chosen (user 2026-11-23):
+    covered / partly covered / not covered, the logs it needs, which hosts
+    have them; then the period every list here is limited to."""
+    req = REQUIREMENTS[("persistence", section)]
+    label = req.label or section
+    need = _labels(req.full) + (f" (or, for part of it, {_labels(req.partial)})" if req.partial else "")
+    ok = sorted(h for h, s in n.per_host.items() if s is State.FULL)
+    part = sorted(h for h, s in n.per_host.items() if s is State.PARTIAL)
+    no = sorted(h for h, s in n.per_host.items() if s is State.UNAVAILABLE)
+    why = _persistence(section, n).replace(_limited(n), "")
+    if why.startswith(label + ": "):
+        why = why[len(label) + 2:]
+        why = why[:1].upper() + why[1:]
+    if n.state is State.FULL:
+        where = f" for every host ({_few(ok)})" if ok else ""
+        head = (f"{label}: covered. It needs {need}, and the loaded logs hold it{where}. The list shows what those "
+                "logs recorded; it does not prove nothing else was set up.")
+    elif n.state is State.UNAVAILABLE:
+        head = f"{label}: not covered. {why} Nothing can be said either way about this mechanism."
+    else:
+        bits = []
+        if ok:
+            bits.append(f"Hosts with the logs it needs: {_few(ok)}.")
+        if part:
+            bits.append(f"Hosts with part of them: {_few(part)}.")
+        if no:
+            bits.append(f"Hosts without them: {_few(no)}.")
+        head = f"{label}: partly covered. It needs {need}. {why}" + (" " + " ".join(bits) if bits else "")
+    return f"{head} {PERIOD_LINE}"

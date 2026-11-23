@@ -21,11 +21,13 @@ Open **Tools > Persistence**. One list of everything installed, created or chang
 
 Security 4700 (task enabled) and Sysmon 14 (registry rename) had no public sample log: they are handled from Microsoft's schema and tested on synthetic events only.
 
-A coverage table at the top lists every mechanism: **N items**, **No items found in the loaded logs** (covered, nothing found) or **Not covered (Unavailable)** (the needed events are not in the loaded logs), with the reason. A short list is never presented as a clean result.
+Below the coverage note, one button per mechanism shows its item count; **partly covered** or **not covered** is written on the button (a not covered mechanism reads **Unavailable**, never 0, and has a dashed border). The counts never change with the search or the filters. Click one to list only its items; **All** lists every item.
+
+The note at the top follows the choice. With **All** it says the logs show changes inside the period they cover and names the mechanisms not covered or partly covered. With one mechanism it says that mechanism's coverage: **covered** (the logs it needs are there for every host), **partly covered** (which hosts have them and which do not) or **not covered** (nothing can be said either way), then the period line. An empty list says why: not covered, no items found in the loaded logs, or no item matches the search. A short list is never presented as a clean result.
 
 ## An item
 
-Type, name, what runs, the account, first created, last changed, deleted, host, status and hints. The status comes from the evidence in time and record order: **created**, **created and deleted**, **deleted**, **modified (creation not in the logs)**; a deletion followed by a creation starts a new item. The evidence pane lists every event behind the item with **Open in grid**, **Around this event** and **Add to Case**.
+Type, name, what runs, the account, first created, last changed, deleted, host, status and hints. The status comes from the evidence in time and record order: **created**, **created and deleted**, **deleted**, **modified (creation not in the logs)**; a deletion followed by a creation starts a new item. The item list takes the window's width; the selected item's details (every field in full, each hint with its reason) and its evidence are on the right, with **Open in grid**, **Around this event** and **Add to Case**. Both dividers drag.
 
 Hints, each with its reason: what runs sits in a user-writable folder (Users, AppData, Temp, ProgramData, Public); it uses a script host or a system binary often misused (rundll32, regsvr32, mshta, wscript, cscript, certutil, bitsadmin); `cmd /c`; PowerShell with an encoded command (decoded); created in a network or remote-interactive logon session.
 

@@ -1,18 +1,33 @@
 """Persistence window: one browsable list of what was set up to survive a reboot or logon.
 
-Non-modal.  Top: the coverage banner and a per-mechanism coverage table, where
+Layout P2 (user 2026-11-23, "I pick P2" with the per-mechanism note):
+
+* Top: the coverage banner.  With "All" chosen it says what every list here
+  can and cannot show (changes inside the period the logs cover).  With one
+  mechanism chosen it says that mechanism's coverage: covered, partly covered
+  or not covered, which logs it needs and which hosts have them.
+* Below it, one chip per mechanism with its item count and its coverage
+  ("partly covered" / "not covered" are written on the chip, never only on
+  hover).  Clicking a chip shows only its items.  The counts never change with
+  the search or the filters.
+* The item list gets the window's width; the selected item's details (every
+  field in full, the review hints with their reasons) and its evidence are on
+  the right, with Open in grid, Around this event and Add to Case.  Every
+  divider drags.
+
 "No items found in the loaded logs" (covered, nothing found) reads differently
-from "Not covered" (the needed events are not in the loaded logs).  Middle: the
-item list with filters.  Bottom: the selected item's evidence, with Open in
-grid, Around this event and Add to Case.  All text is plain (event data is
-hostile input); times follow the display time zone; a change of the loaded
-data marks the window out of date instead of showing stale results as current.
+from "Not covered" (the needed events are not in the loaded logs).  All text is
+plain (event data is hostile input); times follow the display time zone; a
+change of the loaded data marks the window out of date instead of showing stale
+results as current.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView)
+from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QTextOption
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView,
+                               QLabel, QLayout, QLineEdit, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 from evtx_tool.analysis.coverage import State
 from evtx_tool.analysis.persistence import LABELS, MECHANISMS
@@ -20,6 +35,71 @@ from evtx_tool.gui.coverage_banner import CoverageBanner
 
 _ITEM_COLS = ["Type", "Name", "What runs", "Account", "First created", "Last changed", "Deleted", "Host", "Status",
               "Hints"]
+_DETAIL_ROWS = ["Type", "Name", "What runs", "Account", "First created", "Last changed", "Deleted", "Host", "Status",
+                "Review hints"]
+
+
+class _FlowLayout(QLayout):
+    """Lays its widgets out left to right and wraps them onto the next line."""
+
+    def __init__(self, parent=None, spacing=6):
+        super().__init__(parent)
+        self._items = []
+        self._sp = spacing
+        self.setContentsMargins(6, 6, 6, 6)
+
+    def addItem(self, item):                      # noqa: N802 (Qt API)
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):                          # noqa: N802
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):                          # noqa: N802
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):                # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):                  # noqa: N802
+        return True
+
+    def heightForWidth(self, w):                  # noqa: N802
+        return self._place(QRect(0, 0, w, 0), True)
+
+    def setGeometry(self, rect):                  # noqa: N802
+        super().setGeometry(rect)
+        self._place(rect, False)
+
+    def sizeHint(self):                           # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):                        # noqa: N802
+        s = QSize()
+        for it in self._items:
+            s = s.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        return s + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _place(self, rect, test) -> int:
+        m = self.contentsMargins()
+        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x, y, line = r.x(), r.y(), 0
+        for it in self._items:
+            hint = it.sizeHint()
+            if x + hint.width() > r.right() + 1 and line > 0:
+                x, y, line = r.x(), y + line + self._sp, 0
+            if not test:
+                it.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self._sp
+            line = max(line, hint.height())
+        return y + line - rect.y() + m.bottom()
+
+
+def _cov_word(state) -> str:
+    return {"full": "covered", "partial": "partly covered", "unavailable": "not covered"}.get(state, "not worked out")
 
 
 class PersistenceWindow(QWidget):
@@ -37,6 +117,7 @@ class PersistenceWindow(QWidget):
         self.out_of_date = False
         self.ready = False
         self._rows = []
+        self._mech_key = ""
         lay = QVBoxLayout(self)
         self._stale = QLabel("The loaded data changed after this view was built: reopen it to see the current data.",
                              self)
@@ -45,30 +126,42 @@ class PersistenceWindow(QWidget):
         lay.addWidget(self._stale)
         self.banner = CoverageBanner(self)
         lay.addWidget(self.banner)
-        hint = QLabel("Review priorities, not verdicts.", self)
-        lay.addWidget(hint)
-        self._cov = QTableWidget(0, 3, self)
-        self._cov.setHorizontalHeaderLabels(["Mechanism", "Items", "Coverage"])
-        self._cov.setAccessibleName("Coverage per mechanism")
-        self._cov.verticalHeader().setVisible(False)
-        self._cov.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._cov.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._cov.setMaximumHeight(230)
-        lay.addWidget(self._cov)
+
+        # ── coverage chips ────────────────────────────────────────────────
+        chips_box = QWidget(self)
+        chips_box.setObjectName("persistenceChips")
+        chips_box.setAccessibleName("Coverage per mechanism")
+        self._chip_flow = _FlowLayout(chips_box)
+        sp = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        sp.setHeightForWidth(True)
+        chips_box.setSizePolicy(sp)
+        self._chip_group = QButtonGroup(self)
+        self._chip_group.setExclusive(True)
+        self._chips: dict = {}
+        for key in [""] + list(MECHANISMS):
+            b = QPushButton(chips_box)
+            b.setCheckable(True)
+            b.setProperty("mechanism", key)
+            b.clicked.connect(lambda _c=False, k=key: self.set_mechanism(k))
+            self._chip_group.addButton(b)
+            self._chip_flow.addWidget(b)
+            self._chips[key] = b
+        cap = QHBoxLayout()
+        cap_l = QLabel("Coverage per mechanism: click one to show only its items. Its coverage is shown above. "
+                       "Review priorities, not verdicts.", self)
+        cap_l.setWordWrap(True)
+        cap.addWidget(cap_l, 1)
+        lay.addLayout(cap)
+        lay.addWidget(chips_box)
+        self._chips_box = chips_box
+
         frow = QHBoxLayout()
-        self._mech = QComboBox(self)
-        self._mech.setAccessibleName("Mechanism filter")
-        self._mech.addItem("All mechanisms", "")
-        for m in MECHANISMS:
-            self._mech.addItem(LABELS[m], m)
-        self._mech.currentIndexChanged.connect(self._fill_items)
         self._search = QLineEdit(self)
         self._search.setPlaceholderText("Search name, what runs, account, host")
         self._search.setAccessibleName("Search persistence items")
         self._search.textChanged.connect(self._fill_items)
         self._hints_only = QCheckBox("With review hints only", self)
         self._hints_only.toggled.connect(self._fill_items)
-        frow.addWidget(self._mech)
         frow.addWidget(self._search, 1)
         frow.addWidget(self._hints_only)
         for fmt in ("csv", "json", "html"):
@@ -77,18 +170,53 @@ class PersistenceWindow(QWidget):
             b.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
             frow.addWidget(b)
         lay.addLayout(frow)
-        split = QSplitter(Qt.Orientation.Vertical, self)
-        self._items = QTableWidget(0, len(_ITEM_COLS), split)
+
+        # ── items | details + evidence ───────────────────────────────────
+        self._hsplit = QSplitter(Qt.Orientation.Horizontal, self)
+        self._hsplit.setChildrenCollapsible(False)
+        left = QWidget(self._hsplit)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        self._items_cap = QLabel(left)
+        self._items_cap.setTextFormat(Qt.TextFormat.PlainText)
+        ll.addWidget(self._items_cap)
+        self._empty = QLabel(left)
+        self._empty.setTextFormat(Qt.TextFormat.PlainText)
+        self._empty.setWordWrap(True)
+        self._empty.setVisible(False)
+        ll.addWidget(self._empty)
+        self._items = QTableWidget(0, len(_ITEM_COLS), left)
         self._items.setHorizontalHeaderLabels(_ITEM_COLS)
         self._items.setAccessibleName("Persistence items")
         self._items.verticalHeader().setVisible(False)     # no unnamed select-all corner button
         self._items.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._items.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._items.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._items.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        for c, w in enumerate((110, 190, 260, 130, 150, 150, 150, 140, 110, 220)):
+            self._items.setColumnWidth(c, w)                 # bounded: the full value is in the details
         self._items.itemSelectionChanged.connect(self._fill_evidence)
+        ll.addWidget(self._items, 1)
         from evtx_tool.gui.tool_filters import attach
         attach(self._items, "items")               # quick column filters (user 2026-11-23)
-        ev_box = QWidget(split)
+
+        right = QWidget(self._hsplit)
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        self._detail_cap = QLabel("Item details", right)
+        self._detail_cap.setTextFormat(Qt.TextFormat.PlainText)
+        self._detail_cap.setWordWrap(True)
+        rl.addWidget(self._detail_cap)
+        self._vsplit = QSplitter(Qt.Orientation.Vertical, right)
+        self._vsplit.setChildrenCollapsible(False)
+        # Plain text that wraps anywhere: a long path or registry key is
+        # shown in full (a table cell cut it to "...CurrentVersio...").
+        self._detail = QPlainTextEdit(self._vsplit)
+        self._detail.setReadOnly(True)
+        self._detail.setAccessibleName("Selected item details")
+        self._detail.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self._detail_vals: dict = {}
+        ev_box = QWidget(self._vsplit)
         el = QVBoxLayout(ev_box)
         el.setContentsMargins(0, 0, 0, 0)
         el.addWidget(QLabel("Evidence for the selected item:", ev_box))
@@ -98,7 +226,7 @@ class PersistenceWindow(QWidget):
         self._ev.verticalHeader().setVisible(False)
         self._ev.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._ev.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        el.addWidget(self._ev)
+        el.addWidget(self._ev, 1)
         attach(self._ev, "evidence events")
         brow = QHBoxLayout()
         for text, slot, name in (("Open in grid", self.open_evidence_in_grid, "Open the evidence in the event grid"),
@@ -110,9 +238,12 @@ class PersistenceWindow(QWidget):
             brow.addWidget(b)
         brow.addStretch()
         el.addLayout(brow)
-        lay.addWidget(split, 1)
+        rl.addWidget(self._vsplit, 1)
+        self._hsplit.setSizes([790, 390])
+        self._vsplit.setSizes([300, 260])
+        lay.addWidget(self._hsplit, 1)
         self._fill_coverage()
-        self._fill_items()
+        self.set_mechanism("")
         self.ready = True
 
     # ── content ──────────────────────────────────────────────────────────────
@@ -141,22 +272,70 @@ class PersistenceWindow(QWidget):
             out[m] = {"state": st.value if st else None, "note": txt, "items": items}
         return out
 
-    def _fill_coverage(self) -> None:
-        from evtx_tool.analysis.coverage_text import ALWAYS_PERSISTENCE
-        rows = self.coverage_rows()
-        self._cov.setRowCount(len(rows))
-        for r, (m, d) in enumerate(rows.items()):
-            for c, text in enumerate((LABELS[m], d["items"], d["note"])):
-                self._cov.setItem(r, c, QTableWidgetItem(text))
+    def _overall_state(self, rows) -> State:
         states = {d["state"] for d in rows.values()}
-        st = (State.FULL if states == {"full"} else State.UNAVAILABLE if states <= {"unavailable", None}
-              else State.PARTIAL)
-        self.banner.set_note(ALWAYS_PERSISTENCE + ("" if st is State.FULL else
-                                                   " Some mechanisms are not covered by the loaded logs: see the "
-                                                   "table below."), st)
+        return (State.FULL if states == {"full"} else State.UNAVAILABLE if states <= {"unavailable", None}
+                else State.PARTIAL)
+
+    def _fill_coverage(self) -> None:
+        rows = self.coverage_rows()
+        self._cov_rows = rows
+        total = len(self.result.items)
+        nc = sum(1 for d in rows.values() if d["state"] in ("unavailable", None))
+        pc = sum(1 for d in rows.values() if d["state"] == "partial")
+        all_b = self._chips[""]
+        all_b.setText(f"All  {total:,}")
+        all_b.setToolTip(f"Every mechanism: {total:,} item(s); {nc} not covered, {pc} partly covered")
+        all_b.setAccessibleName(f"All mechanisms, {total:,} items, {nc} not covered, {pc} partly covered")
+        for m, d in rows.items():
+            b = self._chips[m]
+            c = self._count(m)
+            st = d["state"]
+            n = f"{c:,}" if c or st not in ("unavailable", None) else "Unavailable"
+            extra = "" if st == "full" else f" · {_cov_word(st)}"
+            b.setText(f"{LABELS[m]}  {n}{extra}")
+            b.setToolTip(d["note"])
+            b.setAccessibleName(f"{LABELS[m]}: {d['items']}, {_cov_word(st)}")
+            b.setProperty("coverage", st or "unavailable")
+            b.setStyleSheet("QPushButton { border-style: dashed; }" if st in ("unavailable", None) else "")
+
+    def mechanism_note(self, key: str) -> tuple:
+        """(banner text, state) for the mechanism chosen; "" = all."""
+        from evtx_tool.analysis.coverage_text import ALWAYS_PERSISTENCE, persistence_mechanism_note
+        rows = getattr(self, "_cov_rows", None) or self.coverage_rows()
+        if not key:
+            st = self._overall_state(rows)
+            nc = [LABELS[m] for m, d in rows.items() if d["state"] in ("unavailable", None)]
+            pc = [LABELS[m] for m, d in rows.items() if d["state"] == "partial"]
+            parts = [ALWAYS_PERSISTENCE]
+            if nc:
+                parts.append(f"Not covered by the loaded logs: {', '.join(nc)}.")
+            if pc:
+                parts.append(f"Partly covered: {', '.join(pc)}.")
+            if nc or pc:
+                parts.append("Click a mechanism below for what it needs and which hosts have it.")
+            return " ".join(parts), st
+        n = self.result.coverage.get(key)
+        if n is None:
+            return f"{LABELS[key]}: coverage not worked out, so nothing can be said either way.", State.UNAVAILABLE
+        return persistence_mechanism_note(key, n), n.state
+
+    def set_mechanism(self, key: str) -> None:
+        """Show only *key*'s items ("" = every mechanism); the banner says its coverage."""
+        key = key or ""
+        self._mech_key = key
+        b = self._chips.get(key)
+        if b is not None and not b.isChecked():
+            b.setChecked(True)
+        text, st = self.mechanism_note(key)
+        self.banner.set_note(text, st)
+        self._fill_items()
+
+    def mechanism(self) -> str:
+        return self._mech_key
 
     def _visible(self):
-        mech, q, ho = self._mech.currentData(), self._search.text().strip().lower(), self._hints_only.isChecked()
+        mech, q, ho = self._mech_key, self._search.text().strip().lower(), self._hints_only.isChecked()
         for it in self.result.items:
             if mech and it.mechanism != mech:
                 continue
@@ -179,13 +358,36 @@ class PersistenceWindow(QWidget):
                     self.fmt_ts(it.deleted) if it.deleted else "", it.host, it.status, " | ".join(it.hints)]
             for c, v in enumerate(vals):
                 cell = QTableWidgetItem(str(v))
+                cell.setToolTip(str(v))
                 if c == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, r)      # the item, wherever a sort puts the row
                 t.setItem(r, c, cell)
         t.blockSignals(False)
+        self._update_caption()
         if keep is not None and keep in self._rows:
             self._select_row_of(keep)
         self._fill_evidence()
+
+    def _update_caption(self) -> None:
+        key = self._mech_key
+        found = self._count(key) if key else len(self.result.items)
+        what = LABELS[key] if key else "all mechanisms"
+        self._items_cap.setText(f"Items ({what}): {len(self._rows):,} shown of {found:,} found")
+        msg = ""
+        if not self._rows:
+            d = (getattr(self, "_cov_rows", None) or {}).get(key) if key else None
+            if found:
+                msg = "No items match the search or the filters (the counts above are unchanged)."
+            elif d is not None and d["state"] in ("unavailable", None):
+                msg = (f"{LABELS[key]}: not covered. The events this needs are not in the loaded logs, so nothing "
+                       "can be said either way.")
+            elif key:
+                msg = (f"{LABELS[key]}: no items found in the loaded logs."
+                       + (" Partly covered: see the note above." if d is not None and d["state"] == "partial" else ""))
+            else:
+                msg = "No items found in the loaded logs."
+        self._empty.setText(msg)
+        self._empty.setVisible(bool(msg))
 
     def _index_at(self, view_row):
         cell = self._items.item(view_row, 0) if view_row >= 0 else None
@@ -208,9 +410,32 @@ class PersistenceWindow(QWidget):
         i = self._index_at(self._items.currentRow())
         return self._rows[i] if i is not None else None
 
+    def _fill_detail(self, it) -> None:
+        if it is None:
+            vals = [""] * len(_DETAIL_ROWS)
+            self._detail_cap.setText("Item details: select an item in the list to see what it runs, its times, "
+                                     "its review hints and the events that prove it.")
+        else:
+            vals = [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs or "Unavailable",
+                    it.account or "Unavailable",
+                    self.fmt_ts(it.first_created) if it.first_created
+                    else "Unavailable (no creation event in the loaded logs)",
+                    self.fmt_ts(it.last_changed) if it.last_changed else "",
+                    self.fmt_ts(it.deleted) if it.deleted else "No deletion logged",
+                    it.host, it.status, "\n".join(it.hints) or "None"]
+            n = len(it.evidence)
+            self._detail_cap.setText(f"{it.name}  ({n} evidence event{'s' if n != 1 else ''})")
+        self._detail_vals = dict(zip(_DETAIL_ROWS, (str(v) for v in vals)))
+        lines = []
+        for k, v in self._detail_vals.items():
+            v = v.replace("\n", "\n    ")                 # hints, one per line, indented
+            lines.append(f"{k}:  {v}" if v else f"{k}:")
+        self._detail.setPlainText("\n".join(lines) if it is not None else "")
+
     def _fill_evidence(self) -> None:
         import os
         it = self._selected()
+        self._fill_detail(it)
         evs = it.evidence if it else []
         self._ev.setRowCount(len(evs))
         for r, e in enumerate(evs):
@@ -218,11 +443,15 @@ class PersistenceWindow(QWidget):
                     os.path.basename(str(e.ev.get("source_file") or "")), str(e.ev.get("record_id", ""))]
             for c, v in enumerate(vals):
                 cell = QTableWidgetItem(v)
+                cell.setToolTip(v)
                 if c == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, r)      # the evidence event, whatever the sort
                 self._ev.setItem(r, c, cell)
         if evs:
             self._ev.selectRow(0)
+
+    def detail_values(self) -> dict:
+        return dict(self._detail_vals)
 
     def refresh_times(self) -> None:
         self._fill_items()                          # keeps the selected item selected
@@ -285,18 +514,17 @@ class PersistenceWindow(QWidget):
 
     def export(self, path: str, fmt: str, only_shown: bool = False) -> str:
         from evtx_tool.output.persistence_export import export
-        from evtx_tool.analysis.coverage_text import note
         lines = [f"{LABELS[m]}: {d['note']}" for m, d in self.coverage_rows().items()]
         lines += [x for x in (self.coverage_lines or []) if x.startswith("Inputs: ")]   # lost inputs (FH-06)
         from evtx_tool.gui.models import display_zone_label
-        mech, q = self._mech.currentText(), self._search.text().strip()
+        q = self._search.text().strip()
         cf = self._items._col_filters
         items = list(self._visible())
         col = ""
         if only_shown and cf.filters:
             items = [it for it in items if it in self._rows and cf.shown(self._view_row_of(it))]
             col = "column filters " + ", ".join(f"{cf.column_title(c)}" for c in sorted(cf.filters))
-        filters = ", ".join(x for x in (f"type {mech}" if self._mech.currentData() else "",
+        filters = ", ".join(x for x in (f"type {LABELS[self._mech_key]}" if self._mech_key else "",
                                         f"search '{q}'" if q else "",
                                         "with hints only" if self._hints_only.isChecked() else "", col) if x)
         return export(self.result, lines, path, fmt, self.fmt_ts, zone=display_zone_label(),
