@@ -9,7 +9,7 @@ import csv
 import json
 import os
 
-COLUMNS = ["Time", "Host", "Process", "User", "Domain", "Status", "Answers", "Connections", "First", "Last", "Count",
+COLUMNS = ["Time", "Host", "Process", "User", "Domain", "Status", "Resolved to", "Connections", "First", "Last", "Count",
            "Delay (s)", "Match", "No-observed filters", "Priority", "Reasons"]
 COLUMNS_SHOWN = COLUMNS
 NOTE = "A link is a time association (an address the lookup returned, inside the window), not proof."

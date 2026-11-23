@@ -333,7 +333,7 @@ def _render(note, resolved, ctx):
     r = getattr(resolved, "obj", None) if resolved is not None and resolved.state == "loaded" else None
     if r is None:
         return [("State", "the Network Provenance view was not open for this pack; snapshot shown above")]
-    return [("Link", r.match_text), ("Domain", r.domain or "Unavailable"), ("Answers", "; ".join(r.answers) or "none"),
+    return [("Link", r.match_text), ("Domain", r.domain or "Unavailable"), ("Resolved to", "; ".join(r.answers) or "none"),
             ("Connections", r.connections_text or "none"), ("Count", str(r.count)), ("First", r.first or r.ts),
             ("Last", r.last or ""), ("Process", r.proc_image or "Unavailable"), ("Window", "the join's window")]
 

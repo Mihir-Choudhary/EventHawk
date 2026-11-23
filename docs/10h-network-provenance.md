@@ -14,7 +14,7 @@ On the same host, an **outbound** connection (Sysmon `Initiated` true) to one of
 
 ## What you see
 
-Columns: time, host, process, user, domain, status, answers, connections, first, last, count, delay from the lookup to the first connection, the match, whether the "no observed" filters apply, and a review priority with its reasons (from the IOC scorer's domain heuristics). **Chains / By process / By domain** regroups the same rows. Search and a column filter narrow them.
+Columns: time, host, process, user, domain, status, **resolved to** (what the lookup returned: addresses and aliases, from Sysmon 22 QueryResults), connections, first, last, count, delay from the lookup to the first connection, the match, whether the "no observed" filters apply, and a review priority with its reasons (from the IOC scorer's domain heuristics). **Chains / By process / By domain** regroups the same rows. Search and a column filter narrow them.
 
 | Filter | Meaning | Why it can be a false alarm |
 |---|---|---|

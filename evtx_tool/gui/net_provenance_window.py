@@ -90,7 +90,7 @@ class NetProvenanceWindow(QWidget):
         self._win.setRange(1, 86400)
         self._win.setValue(int(result.window_s))
         self._win.setAccessibleName("Time window after each lookup, in seconds")
-        self._win.setToolTip("How long after a lookup a connection to one of its answers still counts as linked. "
+        self._win.setToolTip("How long after a lookup a connection to an address it resolved to still counts as linked. "
                              "DNS TTL is not logged, so this is a choice, not a measured rule.")
         self._win.editingFinished.connect(lambda: self.set_window_s(self._win.value()))
         row.addWidget(self._win)
@@ -127,6 +127,10 @@ class NetProvenanceWindow(QWidget):
         lay.addLayout(row)
         self._tree = QTreeWidget(self)
         self._tree.setHeaderLabels(COLUMNS)
+        self._tree.headerItem().setToolTip(
+            COLUMNS.index("Resolved to"),
+            "What the DNS lookup returned: addresses and aliases (CNAMEs), from Sysmon 22 QueryResults. "
+            "A connection to one of these addresses is what links the lookup to it.")
         self._tree.setAccessibleName("Network provenance rows")
         self._tree.setRootIsDecorated(False)
         lay.addWidget(self._tree, 1)
