@@ -62,6 +62,19 @@ class SentinelConfig:
     """Baseline stability below this triggers a warning."""
 
     def validate(self) -> None:
+        # Every number finite, every weight within 0..1: only the sum was
+        # checked, so a "NaN" weight (its sum is never "off") or -100 / 100.5
+        # weights that still sum to 1 were accepted, and produced critical or
+        # negative scores on the 0-100 scale (Codex audit A3-04).
+        import math
+        for name, val in asdict(self).items():
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError(f"Config value {name} must be a finite number (got {val!r}).")
+        for name in ("weight_cmdline", "weight_lineage", "weight_trie", "weight_ppid",
+                     "drift_bonus_weight", "hash_bonus_weight"):
+            val = getattr(self, name)
+            if not 0.0 <= val <= 1.0:
+                raise ValueError(f"Scoring weight {name} must be between 0 and 1 (got {val!r}).")
         weight_sum = self.weight_cmdline + self.weight_lineage + self.weight_trie + self.weight_ppid
         if abs(weight_sum - 1.0) > 1e-6:
             raise ValueError(

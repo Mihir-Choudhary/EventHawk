@@ -136,9 +136,21 @@ class PSWorker(QThread):
                     except Exception as exc:
                         logger.warning("Could not read %s: %s", fpath, exc)
                         stopped = exc
-                    if stopped is not None:
+                    # A last chunk cut short ends the read with no error: its
+                    # complete records are recovered too (Codex audit A3-01).
+                    _tail = _cs.partial_tail(fpath) if stopped is None else None
+                    if stopped is not None or _tail is not None:
                         salvaged, stats, salvage_exc = 0, {}, None
-                        if read:
+                        # Also when nothing was read: a damaged file header
+                        # fails on open, before any record, and its intact
+                        # chunks were thrown away (Gemini audit GEM3-02).
+                        _has_chunks = bool(read) or _tail is not None
+                        if not _has_chunks:
+                            try:
+                                _has_chunks = bool(_cs.read_chunk_index(fpath)["valid"])
+                            except Exception:
+                                _has_chunks = False
+                        if _has_chunks:
                             try:
                                 gen = _cs.salvage_records_json(fpath, already_emitted=emitted)
                                 while True:
@@ -154,8 +166,24 @@ class PSWorker(QThread):
                                     yield rec
                             except Exception as exc2:
                                 salvage_exc = exc2
-                        if not read:
+                        if stopped is None:
+                            msg = (f"{basename}: the file ends inside its last chunk; {salvaged} complete "
+                                   f"record(s) recovered from it, the cut record is lost")
+                            if salvage_exc is not None:
+                                msg += f"; the recovery itself failed ({salvage_exc})"
+                            extractor.add_error(msg)
+                        elif not read and not salvaged:
                             extractor.add_error(f"{basename}: could not be read ({stopped})")
+                        elif not read:
+                            msg = (f"{basename}: could not be opened or read from its start ({stopped}); "
+                                   f"{salvaged} record(s) recovered chunk by chunk")
+                            if stats.get("chunks_unrecoverable"):
+                                msg += f"; {stats['chunks_unrecoverable']} chunk(s) unrecoverable"
+                            if stats.get("records_unreadable"):
+                                msg += f"; {stats['records_unreadable']} record(s) unreadable"
+                            if salvage_exc is not None:
+                                msg += f"; the recovery itself failed ({salvage_exc}), the rest of the file was not examined"
+                            extractor.add_error(msg)
                         else:
                             msg = (f"{basename}: could not read past record {read} ({stopped}); "
                                    f"{salvaged} more record(s) recovered chunk by chunk")

@@ -57,13 +57,18 @@ def main() -> int:
             fc.update(text_search=p, text_regex=True, case_sensitive=False)
             got_cli = sum(1 for e in evs if compile_filter(fc)(e))
             where, params = filter_config_to_sql(fc)
-            check(f"{p}: the SQL parameter is the pattern as typed", p in params, str(params))
+            # As typed, not lowered; only its Unicode classes written for RE2
+            # (filter_sql.re2_unicode, Codex audit A3-02).
+            from evtx_tool.core.heavyweight.filter_sql import re2_unicode
+            check(f"{p}: the SQL parameter is the pattern as typed (RE2 classes)", re2_unicode(p) in params,
+                  str(params))
             # The GUI's text search runs text_config_to_parquet_sql (the full
             # haystack, as core.filters); filter_config_to_sql's clause above
             # must not lower the pattern either.
             from evtx_tool.core.heavyweight.filter_sql import text_config_to_parquet_sql
             where, params = text_config_to_parquet_sql(fc)
-            check(f"{p}: the Parquet search parameter is the pattern as typed", p in params, str(params))
+            check(f"{p}: the Parquet search parameter is the pattern as typed (RE2 classes)",
+                  re2_unicode(p) in params, str(params))
             try:
                 got_sql = con.execute(f"select count(*) from events where {where}", params).fetchone()[0]
             except Exception as e:

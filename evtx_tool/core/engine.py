@@ -146,7 +146,10 @@ def _worker_parse_file(task: dict) -> dict:
         salvaged = 0
         salvage_unrecoverable = 0
         salvage_error = None   # forwarded to the parent so it lands in the log FILE
-        if stream_error:
+        # Also with no error when the last chunk is cut short: the parser
+        # ignores it silently, with all its complete records (Codex A3-01).
+        from evtx_tool.core.chunk_salvage import partial_tail as _partial_tail
+        if stream_error or _partial_tail(filepath) is not None:
             try:
                 from evtx_tool.core.chunk_salvage import salvage_records_json
                 gen = salvage_records_json(filepath, already_emitted=emitted)

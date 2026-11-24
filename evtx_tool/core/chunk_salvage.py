@@ -247,6 +247,60 @@ def expected_ranges(filepath: str) -> list[tuple[int, int]]:
     return _merge_ranges(first_last for _, *first_last in read_chunk_index(filepath)["valid"])
 
 
+_RECORD_MAGIC = b"\x2a\x2a\x00\x00"
+
+
+def partial_tail(filepath: str) -> "tuple[int, int] | None":
+    """(chunk index, bytes present) of a final chunk cut short, or None.
+
+    The parser ignores a chunk shorter than 64 KiB without an error, so a log
+    cut inside its last chunk lost every record of that chunk silently (Codex
+    audit A3-01)."""
+    try:
+        size = os.path.getsize(filepath)
+        rest = (size - _HDR_BLOCK) % _CHUNK_SIZE if size > _HDR_BLOCK else 0
+        if rest < _CHUNK_DATA_START:
+            return None
+        ci = (size - _HDR_BLOCK) // _CHUNK_SIZE
+        with open(filepath, "rb") as fh:
+            fh.seek(_HDR_BLOCK + ci * _CHUNK_SIZE)
+            if fh.read(8) != _CHUNK_MAGIC:
+                return None
+        return ci, rest
+    except OSError:
+        return None
+
+
+def complete_prefix_chunk(part: bytes) -> "tuple[bytes, int] | None":
+    """A full-size chunk holding only the complete records of *part* (a chunk
+    cut short), with its header rebuilt around them, and their count.
+
+    A record is complete when its magic is in place, its size fits in what is
+    present, and the size copy at its end agrees.  The cut record is dropped,
+    never padded into a "record".  None when no record is complete."""
+    off, last_off, ids = _CHUNK_DATA_START, None, []
+    while off + 28 <= len(part):
+        if part[off:off + 4] != _RECORD_MAGIC:
+            break
+        size = struct.unpack_from("<I", part, off + 4)[0]
+        if size < 28 or off + size > len(part) or struct.unpack_from("<I", part, off + size - 4)[0] != size:
+            break
+        ids.append(struct.unpack_from("<Q", part, off + 8)[0])
+        last_off, off = off, off + size
+    if not ids:
+        return None
+    c = bytearray(part[:off].ljust(_CHUNK_SIZE, b"\x00"))
+    first_num, _last_num, first_id, _last_id = struct.unpack_from("<QQQQ", c, 8)
+    struct.pack_into("<Q", c, 0x10, first_num + len(ids) - 1)     # last record number
+    struct.pack_into("<Q", c, 0x18, ids[0] if first_id in (0, _U64_SENTINEL) else first_id)
+    struct.pack_into("<Q", c, 0x20, ids[-1])                       # last record ID
+    struct.pack_into("<I", c, 0x2C, last_off)                      # last record's offset
+    struct.pack_into("<I", c, 0x30, off)                           # free space starts here
+    struct.pack_into("<I", c, 0x34, zlib.crc32(bytes(c[_CHUNK_DATA_START:off])) & 0xFFFFFFFF)
+    struct.pack_into("<I", c, 0x7C, zlib.crc32(bytes(c[:0x78]) + bytes(c[0x80:_CHUNK_DATA_START])) & 0xFFFFFFFF)
+    return bytes(c), len(ids)
+
+
 def _build_single_chunk_file(hdr: bytes, chunk: bytes, out_path: str) -> None:
     """Write a minimal valid one-chunk EVTX file for isolated parsing."""
     h = bytearray(hdr[:_HDR_BLOCK].ljust(_HDR_BLOCK, b"\x00"))
@@ -297,7 +351,9 @@ def salvage_records_json(
              "chunks_unrecoverable": 0, "damaged_chunk_headers": 0,
              "unranged_chunks": 0,
              # undecodable records inside an otherwise readable chunk
-             "records_unreadable": 0}
+             "records_unreadable": 0,
+             # complete records recovered from a final chunk cut short (A3-01)
+             "partial_chunk_records": 0}
 
     idx = read_chunk_index(filepath)
     stats["damaged_chunk_headers"] = len(idx["damaged"])
@@ -366,6 +422,47 @@ def salvage_records_json(
                         os.unlink(tmp_path)
                     except OSError:
                         pass
+
+            # A final chunk cut short: its complete records, in a rebuilt
+            # chunk (Codex audit A3-01).  The parser ignores a short chunk.
+            tail = partial_tail(filepath)
+            if tail is not None and (wanted is None or tail[0] in wanted):
+                fh.seek(_HDR_BLOCK + tail[0] * _CHUNK_SIZE)
+                rebuilt = complete_prefix_chunk(fh.read(tail[1]))
+                if rebuilt is None:
+                    stats["chunks_unrecoverable"] += 1
+                else:
+                    tmp = tempfile.NamedTemporaryFile(suffix=".evtx", prefix="_salvage_", delete=False)
+                    tmp_path = tmp.name
+                    try:
+                        tmp.close()
+                        _build_single_chunk_file(hdr, rebuilt[0], tmp_path)
+                        parser = PyEvtxParser(tmp_path)
+                        try:
+                            for rec in parser.records_json():
+                                if isinstance(rec, Exception):
+                                    stats["records_unreadable"] += 1
+                                    continue
+                                rid = rec["event_record_id"]
+                                if ((already_emitted is not None and already_emitted.contains(rid))
+                                        or yielded.contains(rid)):
+                                    continue
+                                yielded.add(rid)
+                                stats["salvaged"] += 1
+                                stats["partial_chunk_records"] += 1
+                                yield rec
+                        finally:
+                            del parser
+                        stats["chunks_parsed"] += 1
+                    except Exception as exc:
+                        stats["chunks_unrecoverable"] += 1
+                        logger.info("Salvage: the partial final chunk of %s is unrecoverable: %s",
+                                    os.path.basename(filepath), exc)
+                    finally:
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
     except OSError as exc:
         logger.warning("Salvage of %s failed at file level: %s", filepath, exc)
 

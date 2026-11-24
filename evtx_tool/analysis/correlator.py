@@ -371,6 +371,19 @@ def _proc_guid(v) -> str:
     return "" if not g or g.replace("0", "").replace("-", "") == "" else g
 
 
+def _proc_key(ev: dict, field: str):
+    """(host, GUID) of *field* of *ev*, or None when the GUID is unknown.
+
+    A parent links only the children on its own host: keyed on the GUID alone,
+    one parent GUID seen on several hosts (cloned machines, or the same value
+    in two collections) made one tree, and one chain, across hosts."""
+    g = _proc_guid((ev.get("event_data") or {}).get(field))
+    if not g:
+        return None
+    from evtx_tool.analysis.host_power import host_key
+    return (host_key(ev.get("computer")), g)
+
+
 class _GuidIndex:
     """
     Indexes Sysmon EID 1 / Windows EID 4688 events by ProcessGuid and
@@ -391,8 +404,8 @@ class _GuidIndex:
 
         for ev in events:
             ed    = ev.get("event_data", {}) or {}
-            guid  = _proc_guid(ed.get("ProcessGuid"))
-            pguid = _proc_guid(ed.get("ParentProcessGuid"))
+            guid  = _proc_key(ev, "ProcessGuid")
+            pguid = _proc_key(ev, "ParentProcessGuid")
 
             if not guid:
                 continue
@@ -454,7 +467,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
                 stack.pop()
                 continue
             result.append(child)
-            cg = _proc_guid((child.get("event_data") or {}).get("ProcessGuid"))
+            cg = _proc_key(child, "ProcessGuid")
             if cg and cg not in visited:
                 visited.add(cg)
                 stack.append(iter(guid_idx.children.get(cg, [])))
@@ -464,7 +477,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
         """The parent's image name: its own EID 1 when logged, else the
         ParentImage the child event carries (Sysmon records it)."""
         ed = c.get("event_data") or {}
-        pg = _proc_guid(ed.get("ParentProcessGuid"))
+        pg = _proc_key(c, "ParentProcessGuid")
         pev = guid_idx.guid_to_event.get(pg)
         if pev is not None:
             return _base(pev)
@@ -481,7 +494,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
         if guid in emitted or not guid_idx.children.get(guid):
             continue
         if root_ev is None and all(
-                _proc_guid((c.get("event_data") or {}).get("ProcessGuid")) in emitted
+                _proc_key(c, "ProcessGuid") in emitted
                 for c in guid_idx.children[guid]):
             continue        # an unlogged parent whose trees were already reported
 
@@ -497,7 +510,14 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
         # Any parent -> child pair in the tree, not only the root's: a
         # WINWORD -> powershell under an explorer that also started certutil
         # was reported as only "high" (Gemini audit 7-03).
-        bad_pairs = [(_parent_base(c), c) for c in children
+        # The root's own spawn too, when its parent is not logged: an Office
+        # app started before the log -> cmd -> certutil was reported from cmd's
+        # tree as only "high", and the unlogged WINWORD was then skipped as
+        # already reported -- the critical winword -> cmd pair was lost
+        # whenever cmd started anything (Gemini audit GEM3-01).
+        _own = ([root_ev] if root_ev is not None
+                and _proc_key(root_ev, "ParentProcessGuid") not in guid_idx.guid_to_event else [])
+        bad_pairs = [(_parent_base(c), c) for c in _own + children
                      if _base(c) in _SUSPICIOUS_SPAWN.get(_parent_base(c), frozenset())]
         if bad_pairs:
             severity = "critical"
@@ -541,7 +561,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
         # also roots (have their own children) don't spawn duplicate sub-chains.
         emitted.add(guid)
         for _ev in children:
-            _cg = _proc_guid((_ev.get("event_data") or {}).get("ProcessGuid"))
+            _cg = _proc_key(_ev, "ProcessGuid")
             if _cg:
                 emitted.add(_cg)
 

@@ -694,7 +694,6 @@ class ArrowTableModel(QAbstractTableModel):
     filter_failed = Signal(str)   # see _FilterThread.failed
 
     # Keep old class name accessible so any isinstance() checks still work.
-    _header_font: "QFont | None" = None
 
     def __init__(
         self,
@@ -808,10 +807,9 @@ class ArrowTableModel(QAbstractTableModel):
                     return overrides[section]
                 return self.column_title(section)
             if role == Qt.ItemDataRole.FontRole:
-                if ArrowTableModel._header_font is None:
-                    ArrowTableModel._header_font = QFont("Segoe UI", 8)
-                    ArrowTableModel._header_font.setBold(True)
-                return ArrowTableModel._header_font
+                # Scaled with View > Text Size, as Normal mode's (models.header_font).
+                from evtx_tool.gui.models import header_font
+                return header_font()
             if role == Qt.ItemDataRole.TextAlignmentRole:
                 # Headers line up with their column's values (numbers right).
                 if section in (COL_NUM, COL_EID, COL_RECORD_ID, COL_EVENT_RECORD_ID):

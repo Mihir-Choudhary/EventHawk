@@ -257,10 +257,9 @@ def _split_evtx(filepath: str, n_parts: int, tmp_dir: str, tag: str = "0") -> li
         n_chunks = (size - _EVTX_HDR_BLOCK) // _EVTX_CHUNK_SZ
         if n_chunks < _EVTX_MIN_SPLIT or n_parts <= 1:
             return [filepath]
-        # A trailing partial chunk is not copied into any shard.  No parser
-        # reads a partial chunk either (measured: an unsplit parse of a real
-        # 1.7 GB log with one reads exactly its whole chunks' records), so
-        # splitting loses nothing more; check_evtx_truncation reports it.
+        # A trailing partial chunk goes into the last shard: the parser skips
+        # it, but the salvage recovers its complete records (Codex audit
+        # A3-01), on a shard as on a whole file.
 
         per = max(1, n_chunks // n_parts)
         sub_files: list[str] = []
@@ -288,7 +287,9 @@ def _split_evtx(filepath: str, n_parts: int, tmp_dir: str, tag: str = "0") -> li
                 with open(tmp_path, "wb") as dst:
                     dst.write(hdr)
                     src.seek(_EVTX_HDR_BLOCK + start * _EVTX_CHUNK_SZ)
-                    dst.write(src.read(n_this * _EVTX_CHUNK_SZ))
+                    # The last shard runs to the end of the file (a partial tail).
+                    dst.write(src.read(n_this * _EVTX_CHUNK_SZ) if i < n_parts - 1 and end < n_chunks
+                              else src.read())
 
                 sub_files.append(tmp_path)
 
@@ -939,7 +940,10 @@ def _hw_worker_stream(
     # it used to be skipped on every shard, hiding silent skips in >64 MB logs).
     n_salvaged = 0
     salvage_unrec = 0
-    if stream_error:
+    # Also with no error when the last chunk is cut short: the parser ignores
+    # it silently, with all its complete records (Codex A3-01).
+    from evtx_tool.core.chunk_salvage import partial_tail as _partial_tail
+    if stream_error or _partial_tail(fpath) is not None:
         try:
             from evtx_tool.core.chunk_salvage import salvage_records_json
             gen = salvage_records_json(fpath, already_emitted=emitted)

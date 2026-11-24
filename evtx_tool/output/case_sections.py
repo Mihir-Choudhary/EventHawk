@@ -136,16 +136,64 @@ def export_case_pack(case, ctx, out_dir, formats=("html", "pdf", "json"), covera
             events.append(r.obj)
     events.sort(key=lambda e: str(e.get("timestamp") or ""))
     base = os.path.join(out_dir, f"{_safe(case.name)}-case-pack")
-    out = []
-    if "html" in formats:
-        from evtx_tool.output.exporters import export_html
-        export_html(events, base + ".html", case=rep)
-        out.append(base + ".html")
-    if "pdf" in formats:
-        from evtx_tool.output.pdf_exporter import export_pdf
-        export_pdf(events, base + ".pdf", case=rep, title=f"Case pack: {case.name}")
-        out.append(base + ".pdf")
-    if "json" in formats:
-        store.save(case, base + ".json")
-        out.append(base + ".json")
-    return out
+    # All or nothing (Codex audit A3-03): writing the final files one after
+    # another left a new HTML/PDF beside an old JSON when the JSON could not be
+    # replaced.  Every file is written under a temporary name first; the old
+    # files are moved aside, the new ones moved in, and on any failure the old
+    # pack is put back exactly as it was.
+    import uuid
+    tag = uuid.uuid4().hex[:8]
+    staged = []                                     # (temporary, final)
+    try:
+        if "html" in formats:
+            from evtx_tool.output.exporters import export_html
+            staged.append((f"{base}.{tag}.tmp.html", base + ".html"))
+            export_html(events, staged[-1][0], case=rep)
+        if "pdf" in formats:
+            from evtx_tool.output.pdf_exporter import export_pdf
+            staged.append((f"{base}.{tag}.tmp.pdf", base + ".pdf"))
+            export_pdf(events, staged[-1][0], case=rep, title=f"Case pack: {case.name}")
+        if "json" in formats:
+            staged.append((f"{base}.{tag}.tmp.json", base + ".json"))
+            store.save(case, staged[-1][0])
+        _swap_in(staged, tag)
+    finally:
+        for t, _f in staged:
+            try:
+                if os.path.exists(t):
+                    os.remove(t)
+            except OSError:
+                pass
+    return [f for _t, f in staged]
+
+
+def _swap_in(staged: list, tag: str) -> None:
+    """Move every (temporary, final) pair into place together, or none."""
+    moved_aside = []                                # (final, backup)
+    placed = []
+    try:
+        for _t, final in staged:
+            if os.path.exists(final):
+                bak = f"{final}.{tag}.bak"
+                os.replace(final, bak)              # fails while another program holds it open
+                moved_aside.append((final, bak))
+        for t, final in staged:
+            os.replace(t, final)
+            placed.append(final)
+    except OSError:
+        for final in placed:
+            try:
+                os.remove(final)
+            except OSError:
+                pass
+        for final, bak in moved_aside:
+            try:
+                os.replace(bak, final)
+            except OSError:
+                pass
+        raise
+    for _final, bak in moved_aside:
+        try:
+            os.remove(bak)
+        except OSError:
+            pass

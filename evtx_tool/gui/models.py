@@ -267,6 +267,21 @@ def set_tz_config(
 _ts_precision: dict = {"digits": 0}   # 0 | 3 | 6
 
 
+def header_font() -> "QFont":
+    """The grid's column-title font: 8 pt bold at 100 %, scaled with View >
+    Text Size.  A fixed 8 pt kept the titles small at 200 % while every cell
+    grew (found driving the GUI), in both modes."""
+    try:
+        from evtx_tool.gui.text_size import current as _pct
+        pct = _pct()
+    except Exception:                                              # noqa: BLE001
+        pct = 100
+    f = QFont("Segoe UI")
+    f.setPointSizeF(8 * pct / 100)
+    f.setBold(True)
+    return f
+
+
 def set_ts_precision(digits: int) -> None:
     """Set the global timestamp display precision (fractional-second digits)."""
     _ts_precision["digits"] = digits if digits in (0, 3, 6) else 0
@@ -605,9 +620,7 @@ class EventTableModel(QAbstractTableModel):
             if role == Qt.ItemDataRole.DisplayRole:
                 return self._header_overrides.get(section, self.column_title(section))
             if role == Qt.ItemDataRole.FontRole:
-                f = QFont("Segoe UI", 8)
-                f.setBold(True)
-                return f
+                return header_font()
             if role == Qt.ItemDataRole.TextAlignmentRole:
                 # Headers line up with their column's values (numbers right).
                 if section in (COL_NUM, COL_EID, COL_RECORD_ID, COL_EVENT_RECORD_ID):

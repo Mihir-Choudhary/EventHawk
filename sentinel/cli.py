@@ -44,11 +44,14 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
     # S1: Warn if no explicit artifact key is configured
     if not os.environ.get("SENTINEL_ARTIFACT_KEY"):
+        # What persistence._artifact_key does (Codex audit A3-05: this said
+        # "path-derived key", the scheme it replaced).
         logger.warning(
-            "SENTINEL_ARTIFACT_KEY env var not set. Artifact integrity uses a "
-            "path-derived HMAC key — tamper detection only against accidental "
-            "corruption, NOT adversarial forgery. Set SENTINEL_ARTIFACT_KEY for "
-            "adversarial tamper protection."
+            "SENTINEL_ARTIFACT_KEY env var not set. The artifact checksums are keyed with "
+            "this analyst's own secret (kept in the user profile, %LOCALAPPDATA%\\EventHawk) "
+            "and the baseline folder's path: loading needs the same profile. Set "
+            "SENTINEL_ARTIFACT_KEY to a shared hexadecimal key (16 bytes or more) to build "
+            "and load across profiles or machines."
         )
 
     def _cb(step: str, pct: float) -> None:
@@ -137,6 +140,10 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         scored, metrics = run_analysis(target_paths, baseline_dir, sigma_dir, progress_cb=_cb,
                                        config_path=Path(args.config) if getattr(args, "config", None) else None)
     except SigmaUnavailable as exc:
+        print()
+        logger.error("Analysis failed: %s", exc)
+        return 1
+    except ValueError as exc:                 # e.g. an invalid --config (as build does)
         print()
         logger.error("Analysis failed: %s", exc)
         return 1

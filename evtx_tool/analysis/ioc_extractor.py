@@ -116,7 +116,17 @@ _REG_EIDS      = frozenset({13, 4656, 4657, 4660, 4663})
 _NET_EIDS      = frozenset({3, 4624, 4625, 4648, 4776, 5140, 5145})
 _URL_EIDS      = frozenset({4688, 1, 4104})          # cmdline + PS scriptblock
 _PIPE_EIDS     = frozenset({17, 18})                  # Sysmon named pipes
-_SERVICE_EIDS  = frozenset({7045})
+# 7045 (System) and 4697 (Security, "A service was installed"): 4697 alone
+# gave nothing (Gemini audit GEM3-04).
+_SERVICE_EIDS  = frozenset({7045, 4697})
+_DNS_EID       = 22                                   # Sysmon DNS query (GEM3-03)
+# Windows' own .com programs: "chcp.com" in a command line is a program, not
+# an internet domain (Gemini audit GEM3-05).
+_WINDOWS_COM_PROGRAMS = frozenset({
+    "chcp.com", "command.com", "debug.com", "diskcomp.com", "diskcopy.com", "edit.com", "edlin.com",
+    "exe2bin.com", "format.com", "graftabl.com", "kb16.com", "loadfix.com", "mode.com", "more.com",
+    "tree.com", "win.com",
+})
 _TASK_EIDS     = frozenset({4698, 4699, 4700, 4702})
 _SHARE_EIDS    = frozenset({5140, 5145})
 _DLL_EIDS      = frozenset({7})                       # Sysmon ImageLoaded
@@ -423,9 +433,30 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
                 c = _clean_ip(ip)
                 if c:
                     _a(st_ipv4, c)
-            for dom in _RE_DOMAIN.findall(text):
-                if len(dom) > 4 and "." in dom:
+            for m in _RE_DOMAIN.finditer(text):
+                dom = m.group(0)
+                # A file name in a path (after a backslash) or a Windows .com
+                # program is not a domain.
+                if (len(dom) > 4 and "." in dom and dom.lower() not in _WINDOWS_COM_PROGRAMS
+                        and not (m.start() > 0 and text[m.start() - 1] == "\\")):
                     _a(st_domains, dom.lower())
+
+        # ── DNS queries (Sysmon 22): the name asked, the addresses answered ─
+        if eid == _DNS_EID and "sysmon" in (str(ev.get("provider") or "") + str(ev.get("channel") or "")).lower():
+            q = str(ed.get("QueryName", "") or "").strip().rstrip(".")
+            if "." in q and " " not in q:
+                _a(st_domains, q.lower())
+            for part in str(ed.get("QueryResults", "") or "").split(";"):
+                part = part.strip()
+                if not part or part.lower().startswith("type:"):
+                    continue
+                for ip in _RE_IPv4.findall(part):
+                    c = _clean_ip(ip)
+                    if c:
+                        _a(st_ipv4, c)
+                if not part.lower().startswith("::ffff:"):
+                    for ip in _ipv6_values(part):
+                        _a(st_ipv6, ip)
 
         # ── URLs ──────────────────────────────────────────────────────────
         if eid in _URL_EIDS:
@@ -453,8 +484,10 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
             svc_name = ed.get("ServiceName", "") or ed.get("serviceName", "")
             if svc_name:
                 _a(st_services, str(svc_name))
-            # Also log the service binary path as a process
-            img = ed.get("ImagePath", "") or ed.get("imagePath", "")
+            # Also log the service binary path as a process (7045 ImagePath,
+            # 4697 ServiceFileName)
+            img = (ed.get("ImagePath", "") or ed.get("imagePath", "")
+                   or ed.get("ServiceFileName", "") or ed.get("serviceFileName", ""))
             if img:
                 _a(st_processes, str(img))
 

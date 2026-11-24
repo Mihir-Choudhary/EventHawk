@@ -552,6 +552,76 @@ def _num_param(val) -> "float | None":
     return condition_number(val)
 
 
+# Python's re (Normal mode) matches \w \d \s \b on Unicode; DuckDB's RE2 on
+# ASCII only, so "^\w+$" dropped a Greek word in Juggernaut and kept it in
+# Normal, silently (Codex audit A3-02).  These are Python's classes in RE2
+# terms: \w = letters, numbers, "_" (str.isalnum); \d = decimal digits;
+# \s = str.isspace() (RE2's \s lacks \v, \x1c-\x1f, \x85 and the \p{Z} spaces).
+_W_IN = r"\p{L}\p{N}_"
+_D_IN = r"\p{Nd}"
+_S_IN = r"\s\x{0b}\x{1c}-\x{1f}\x{85}\p{Z}"
+_OUT = {"w": f"[{_W_IN}]", "W": f"[^{_W_IN}]", "d": _D_IN, "D": r"\P{Nd}", "s": f"[{_S_IN}]",
+        "S": f"[^{_S_IN}]"}
+_IN = {"w": _W_IN, "d": _D_IN, "s": _S_IN}
+
+
+def re2_unicode(pat: str) -> str:
+    """*pat* (a Python regex) with its Unicode classes written for DuckDB/RE2.
+
+    A \\b at the very start or end becomes "start, or a non-word character"
+    (resp. end): the filter asks only whether a match exists, so this is
+    exact.  A \\b or \\B anywhere else, and \\W \\D \\S inside [...], have no
+    RE2 equivalent: ValueError, which the filter reports, rather than a
+    different set of matches."""
+    out, i, n, in_class = [], 0, len(pat), False
+    while i < n:
+        c = pat[i]
+        if c == "\\" and i + 1 < n:
+            e = pat[i + 1]
+            if e in "bB":
+                if in_class:
+                    out.append(pat[i:i + 2])           # [\b] is a backspace in both
+                elif e == "b" and i == 0:
+                    out.append(f"(?:^|[^{_W_IN}])")
+                elif e == "b" and i + 2 == n:
+                    out.append(f"(?:[^{_W_IN}]|$)")
+                else:
+                    raise ValueError(
+                        f"The regular expression {pat!r} uses \\{e} inside the pattern. Juggernaut's regex "
+                        f"engine (RE2) has no Unicode word boundary there, so it would match differently "
+                        f"from Normal mode. Use \\b only at the start or end of the pattern, or Normal mode.")
+            elif in_class and e in _IN:
+                out.append(_IN[e])
+            elif in_class and e in "WDS":
+                raise ValueError(
+                    f"The regular expression {pat!r} uses \\{e} inside [...]. Juggernaut's regex engine (RE2) "
+                    f"cannot express that Unicode class there. Write it outside the brackets, or use Normal mode.")
+            elif not in_class and e in _OUT:
+                out.append(_OUT[e])
+            else:
+                out.append(pat[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+        elif c == "[":
+            in_class = True
+            out.append(c)
+            i += 1
+            # A "]" or "^]" right after "[" is literal.
+            if i < n and pat[i] == "^":
+                out.append("^")
+                i += 1
+            if i < n and pat[i] == "]":
+                out.append("]")
+                i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
     """
     Convert a FilterConfig dict to ``(where_clause, params)``.
@@ -968,12 +1038,12 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
                 # DuckDB native: regexp_matches(expr, pattern [, flags])
                 # 'i' flag = case-insensitive; omit for case-sensitive.
                 if cs:
-                    params.append(term)
+                    params.append(re2_unicode(term))
                     return f"regexp_matches({_texpr}, ?)"
                 else:
                     # As typed, with the 'i' flag: lowercasing the pattern
                     # changed \S, \D, \W and (?P<x>) (Gemini audit 3-01).
-                    params.append(term)
+                    params.append(re2_unicode(term))
                     return f"regexp_matches({_texpr}, ?, 'i')"
             else:
                 params.append(_lv(term))
@@ -1165,7 +1235,7 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
             # DuckDB native regex — case flag applied based on cs setting.
             # Use base_exprs (without lower wrap) so the regex sees the
             # original case when cs=True; the 'i' flag handles c-i matching.
-            raw_val = cond.get("value", "")
+            raw_val = re2_unicode(str(cond.get("value", "")))
             raw_fields = [f"COALESCE({be}, '')" for be in base_exprs]
             if cs:
                 sub = " OR ".join(f"regexp_matches({rf}, ?)" for rf in raw_fields)
@@ -1289,10 +1359,10 @@ def text_config_to_parquet_sql(fc: dict) -> "tuple[str, list[Any]]":
         if text_regex:
             # DuckDB native: regexp_matches(expr, pattern [, 'i' flag])
             if cs:
-                params.append(term)
+                params.append(re2_unicode(term))
                 return f"regexp_matches({_expr}, ?)"
             else:
-                params.append(term)      # as typed + 'i' (Gemini audit 3-01)
+                params.append(re2_unicode(term))      # as typed + 'i' (Gemini audit 3-01)
                 return f"regexp_matches({_expr}, ?, 'i')"
         else:
             params.append(_lv(term))

@@ -86,7 +86,7 @@ Both thresholds can be changed in the config file (`stability_abort`, `stability
 
 Keep them together as one folder: they are not interchangeable single files. They contain normalised telemetry from the source machines: handle them as sensitive.
 
-**Integrity.** The `.pkl` files are Python pickles, so loading one from an untrusted sender is unsafe: use only artifacts you built or trust. Their checksums are HMACs. With the environment variable **`SENTINEL_ARTIFACT_KEY`** set to a hexadecimal key, that key is used (set the same key when building and loading). Without it, the key is derived from the artifact folder's path: that catches accidental corruption, not deliberate forgery, and moving the folder changes the key. An invalid hex value falls back to the derived key with a warning, and the build warns when no key is set.
+**Integrity.** The `.pkl` files are Python pickles, so loading one from an untrusted sender is unsafe: use only artifacts you built or trust. Their checksums are HMACs. With the environment variable **`SENTINEL_ARTIFACT_KEY`** set to a hexadecimal key, that key is used (set the same key when building and loading). Without it, the checksums are keyed with your own secret, created on first use and kept in your user profile (`%LOCALAPPDATA%\EventHawk`), together with the baseline folder's path: someone who can write to the baseline folder cannot read that secret, so cannot make checksums that pass; but loading needs the same Windows profile, and moving the folder changes the key. A key that is not valid hex, or shorter than 16 bytes, falls back to the stored secret with a warning, and the build warns when no key is set.
 
 ---
 
