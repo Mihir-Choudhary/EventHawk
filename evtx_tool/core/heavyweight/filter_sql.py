@@ -1021,6 +1021,7 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
             # the nested original), so a condition on a field nested inside a
             # container element resolves — matching normal mode.
             _dual = _FIELD_DUAL_SOURCE.get(name)
+            _arr_path = f"$.{name}"
             if _dual is not None:
                 # EventData's ProcessId / ThreadId when present, else the
                 # System <Execution> one (Gemini 3-17: both were matched, so
@@ -1029,7 +1030,6 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
                                   f"CAST({_dual} AS VARCHAR))")
             else:
                 base_exprs.append(f"json_extract_string(ed_flat_json, '$.{name}')")
-                _arr_path = f"$.{name}"
         elif "\x00" not in name:
             # Any other name (spaces, dots, quotes, backslashes, slashes...):
             # a JSON Pointer, '/<name>', which takes every character literally
@@ -1211,7 +1211,10 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
             _elem = _scalar.replace(base_expr, "__ehx")
             _cp = params[_p0:]
             _agg = "list_bool_and" if op in ("not contains", "not equals") else "list_bool_or"
-            _lst = f"CAST(json_extract(ed_flat_json, '{_arr_path}') AS VARCHAR[])"
+            # NULL elements have the same empty-text semantics as Normal's
+            # condition_candidates; they must not vanish from the aggregate.
+            _lst = (f"list_transform(CAST(json_extract(ed_flat_json, '{_arr_path}') AS VARCHAR[]), "
+                    "__ehv -> COALESCE(__ehv, ''))")
             _lst = f"(CASE WHEN len({_lst}) = 0 THEN ['']::VARCHAR[] ELSE {_lst} END)"
             # Only a row whose JSON holds a '[' can hold a list: the second
             # JSON read (json_type) is skipped for every other row.

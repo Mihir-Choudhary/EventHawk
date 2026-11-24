@@ -607,9 +607,16 @@ def condition_candidates(primary) -> "list[str]":
     as its Python text "['alpha.dll', 'beta.dll']", so equals / starts with /
     ends with never matched it, in either mode (Gemini audit 3-06).  Positive
     operators need one element to match, negative ones every element."""
+    def text(value):
+        # The EVTX reader emits typed Booleans. Match their JSON/XML spelling,
+        # also used by DuckDB, without changing a literal string "True".
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return "" if value is None else str(value)
+
     if isinstance(primary, list):
-        return [("" if x is None else str(x)) for x in primary] or [""]
-    return ["" if primary is None else str(primary)]
+        return [text(x) for x in primary] or [""]
+    return [text(primary)]
 
 
 def _conditions_pass(event: dict, conditions: "list[dict]", cs: bool) -> bool:
