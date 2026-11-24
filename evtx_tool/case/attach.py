@@ -10,10 +10,13 @@ case records the alias.
 """
 from __future__ import annotations
 
+import logging
+
 from evtx_tool.core.evidence_ref import (EvidenceRef, Resolved, ResolveContext, _sort_key, content_digest,
                                          resolve)
 
 _BATCH = 500
+logger = logging.getLogger(__name__)
 
 
 def _jm_event_refs(refs, parquet_dir) -> dict:
@@ -44,8 +47,12 @@ def _same_ident(e, r) -> bool:
     return tuple(_identity(e) or ()) == tuple(r.key[:5])
 
 
-def attach(case, ctx: ResolveContext) -> dict:
-    """{note id: Resolved} for every note in *case*."""
+def attach(case, ctx: ResolveContext, *, strict: bool = False) -> dict:
+    """{note id: Resolved} for every note in *case*.
+
+    A failed JM read is distinct from a reference missing in readable data.
+    Reports use strict mode to abort before writing an incomplete pack.
+    """
     jm = ctx.extra.get("parquet_dir") if not ctx.events else None
     pre = {}
     if jm:
@@ -59,8 +66,11 @@ def attach(case, ctx: ResolveContext) -> dict:
                 evrefs.add(n.ref.key[2])
         try:
             pre = _jm_event_refs(evrefs, jm)
-        except Exception:                                    # noqa: BLE001 -- notes stay, unresolved
-            pre = {r: Resolved("unresolved") for r in evrefs}
+        except Exception as exc:                             # noqa: BLE001 -- notes stay, read failure stated
+            if strict:
+                raise RuntimeError("Referenced event evidence could not be read; the case pack was not written.") from exc
+            logger.exception("Case event evidence could not be read")
+            pre = {r: Resolved("read-error") for r in evrefs}
         ctx.extra["event_states"] = pre
     out = {}
     for n in case.notes:

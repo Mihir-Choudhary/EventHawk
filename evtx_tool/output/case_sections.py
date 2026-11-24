@@ -62,10 +62,9 @@ def build(case, ctx=None, coverage_lines=None, sysmon: str | None = None) -> Cas
     from evtx_tool.case.attach import attach
     from evtx_tool.core.evidence_ref import ResolveContext
     ctx = ctx or ResolveContext()
-    try:
-        res = attach(case, ctx)
-    except Exception:                                   # noqa: BLE001 -- the pack still lists every note
-        res = {}
+    # A reference absent from readable evidence is an ordinary unresolved
+    # note. A failed evidence read must reach the export error handler.
+    res = attach(case, ctx, strict=True)
     state = {k: _STATE.get(v.state, v.state) for k, v in res.items()}
     secs = []
     inputs = "; ".join(f"{i.get('name', '')} ({i.get('size', '?')} bytes, modified {i.get('modified', '?')}"
@@ -129,10 +128,7 @@ def export_case_pack(case, ctx, out_dir, formats=("html", "pdf", "json"), covera
     os.makedirs(out_dir, exist_ok=True)
     rep = build(case, ctx, coverage_lines, sysmon)
     from evtx_tool.case.attach import attach
-    try:
-        res = attach(case, ctx)
-    except Exception:                                   # noqa: BLE001
-        res = {}
+    res = attach(case, ctx, strict=True)
     events = []
     for n in case.notes:
         r = res.get(n.id)

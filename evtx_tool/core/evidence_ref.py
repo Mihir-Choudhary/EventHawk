@@ -206,7 +206,7 @@ def ref_for_netrow(host, proc_ref, query_ref, conn_ref, window_s) -> EvidenceRef
 
 @dataclass
 class Resolved:
-    state: str                  # loaded | not-loaded | ambiguous | unresolved
+    state: str                  # loaded | not-loaded | ambiguous | unresolved | read-error
     obj: object = None
     matches: list = field(default_factory=list)
 

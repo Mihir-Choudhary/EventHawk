@@ -23,11 +23,12 @@ from evtx_tool.case import store as S
 from evtx_tool.case.model import Case, now_utc
 
 AUTOSAVE_MS = 2000
+_UNSEEN_DESTINATION = object()
 _KIND_LABEL = {"event": "Events", "event-file": "Events", "process": "Processes", "process-inferred": "Processes",
                "ioc": "IOCs", "chain": "Chains", "session": "Logon sessions", "persistence": "Persistence items",
                "netrow": "Network rows"}
 _STATE_LABEL = {"loaded": "loaded", "not-loaded": "not loaded", "ambiguous": "ambiguous",
-                "unresolved": "unresolved", None: "—"}
+                "unresolved": "unresolved", "read-error": "Unavailable (evidence read failed)", None: "—"}
 
 
 def cases_dir() -> str:
@@ -71,7 +72,9 @@ class CaseDock(QDockWidget):
         self.ask_analyst = self._ask_analyst
         self.show_message = lambda title, text: QMessageBox.warning(self, title, text)
         self.ask_discard = self._ask_discard
-        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed)
+        # Autosave/flush run on the GUI thread. A busy destination must report
+        # a conflict immediately, keeping the edit for retry or Save As.
+        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed, lock_wait_s=0.0)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(AUTOSAVE_MS)
@@ -359,7 +362,13 @@ class CaseDock(QDockWidget):
         self._timer.stop()
         return self._autosave()
 
-    def save_as(self, path: str) -> bool:
+    def save_as(self, path: str, *, expected_signature=_UNSEEN_DESTINATION) -> bool:
+        if expected_signature is not _UNSEEN_DESTINATION:
+            self._saver.adopt(path, expected_signature)
+        elif self.path is None or os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(self.path)):
+            # An unconfirmed new destination must still be absent when the
+            # lock is acquired, even if another first save has already ended.
+            self._saver.adopt(path, None)
         old, self.path = self.path, path
         self.dirty = True
         self.revision += 1
@@ -391,7 +400,7 @@ class CaseDock(QDockWidget):
             return
         self.case, self.path, self.dirty, self._states, self._error = Case.new(), None, False, {}, ""
         self.revision = 0
-        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed)
+        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed, lock_wait_s=0.0)
         self._render()
         self.changed.emit()
 
@@ -408,7 +417,7 @@ class CaseDock(QDockWidget):
             return False
         self.case, self.path, self.dirty, self._states, self._error = case, path, False, {}, ""
         self.revision = 0
-        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed)
+        self._saver = S.CaseSaver(on_saved=self._on_saved, on_failed=self._on_failed, lock_wait_s=0.0)
         self._saver.adopt(path, sig)
         self.states_ready = False
         self._render()
@@ -423,9 +432,20 @@ class CaseDock(QDockWidget):
 
     def _on_save_as(self) -> None:
         p, _ = QFileDialog.getSaveFileName(self, "Save case as", self.path or cases_dir(),
-                                           "EventHawk case (*.ehcase)")
+                                           "EventHawk case (*.ehcase)",
+                                           options=QFileDialog.Option.DontConfirmOverwrite)
         if p:
-            if not self.save_as(p):
+            # Tie the overwrite approval to the exact bytes seen before the
+            # question. A later writer cannot inherit that approval.
+            sig = S.signature(p)
+            if sig is not None:
+                ans = QMessageBox.question(self, "Replace case file?",
+                                           "This case file already exists. Replace it with the current case?",
+                                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                           QMessageBox.StandardButton.No)
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
+            if not self.save_as(p, expected_signature=sig):
                 self.show_message("Case", self._error or "The case could not be saved.")
 
     def _ask_analyst(self):

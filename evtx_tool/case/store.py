@@ -153,12 +153,13 @@ def file_lock(path: str, wait_s: float = LOCK_WAIT_S):
 class CaseSaver:
     """One save at a time; an older revision than the last written is dropped."""
 
-    def __init__(self, on_saved=None, on_failed=None):
+    def __init__(self, on_saved=None, on_failed=None, lock_wait_s: float = LOCK_WAIT_S):
         self._lock = threading.Lock()
         self._written = {}            # path -> last revision written
         self._sig = {}                # path -> signature of the file as last read or written
         self._on_saved = on_saved or (lambda rev: None)
         self._on_failed = on_failed or (lambda msg: None)
+        self._lock_wait_s = lock_wait_s
 
     def adopt(self, path: str, sig) -> None:
         """The file at *path* as this window read it (Open)."""
@@ -169,9 +170,13 @@ class CaseSaver:
             key = os.path.normcase(os.path.abspath(path))
             if revision <= self._written.get(key, -1):
                 return False
+            # Observe a first-save destination BEFORE waiting for its lock.
+            # Otherwise two new writers both skip the conflict check and the
+            # second silently replaces the first's case after acquiring it.
+            expected = self._sig[key] if key in self._sig else signature(path)
             try:
-                with file_lock(path):
-                    if key in self._sig and signature(path) != self._sig[key]:
+                with file_lock(path, wait_s=self._lock_wait_s):
+                    if signature(path) != expected:
                         self._on_failed(f"'{path}' was changed by another EventHawk window or program since this "
                                         "window read or saved it; it was not overwritten. Your edits are kept: use "
                                         "Save As to keep them in another file.")
