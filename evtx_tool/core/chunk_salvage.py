@@ -250,6 +250,14 @@ def expected_ranges(filepath: str) -> list[tuple[int, int]]:
 def _build_single_chunk_file(hdr: bytes, chunk: bytes, out_path: str) -> None:
     """Write a minimal valid one-chunk EVTX file for isolated parsing."""
     h = bytearray(hdr[:_HDR_BLOCK].ljust(_HDR_BLOCK, b"\x00"))
+    # The fields the parser checks, always well-formed: copied from a damaged
+    # file header (bad magic) they made every chunk "unrecoverable", so a file
+    # with intact chunks gave up nothing (Gemini audit GEM-01).
+    h[0:8] = b"ElfFile\x00"                   # magic
+    struct.pack_into("<I", h, 0x20, 128)      # header size
+    struct.pack_into("<H", h, 0x24, 1)        # minor version
+    struct.pack_into("<H", h, 0x26, 3)        # major version
+    struct.pack_into("<H", h, 0x28, _HDR_BLOCK)   # header block size
     struct.pack_into("<Q", h, 0x08, 0)        # oldest chunk number
     struct.pack_into("<Q", h, 0x10, 0)        # current chunk number
     struct.pack_into("<H", h, 0x2A, 1)        # chunk count = 1

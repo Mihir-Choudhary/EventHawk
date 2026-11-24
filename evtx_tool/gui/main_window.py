@@ -2609,8 +2609,10 @@ class _LogonSessionDialog(QDialog):
 
     _HEADERS = [
         "User", "Computer", "Logon Type", "Initiation", "Session ID",
-        "Start", "End", "Duration", "Procs", "Priv Events", "Dangerous privs",
-        "Last Activity",
+        # (UTC): these browsers show raw UTC; the grid and the 2.0 views show
+        # the display zone, so an unlabelled time was read in the wrong zone.
+        "Start (UTC)", "End (UTC)", "Duration", "Procs", "Priv Events", "Dangerous privs",
+        "Last Activity (UTC)",
     ]
 
     # Windows' own accounts: the font driver (UMFD-n) and window manager
@@ -3103,7 +3105,8 @@ class _MissingRecordIdDialog(QDialog):
     """Results dialog for the 'Identify Missing Record IDs' analysis."""
 
     def __init__(self, total_missing: int, file_count: int,
-                 sections: list[str], parent=None, id_label: str = "Record ID"):
+                 sections: list[str], parent=None, id_label: str = "Record ID",
+                 unread_gap_files: int = 0):
         super().__init__(parent)
         self.setWindowTitle(f"Missing {id_label} Analysis")
         self.setModal(True)
@@ -3130,6 +3133,10 @@ class _MissingRecordIdDialog(QDialog):
                 f"{total_missing:,} missing {id_label}(s)</span> detected across "
                 f"{file_count} file(s). Gaps may indicate log tampering or clearing."
             )
+            if unread_gap_files:
+                summary_text += (
+                    f" In {unread_gap_files} of these file(s) EventHawk could not read every record:"
+                    " their gaps may be records it could not read, not deleted ones (marked below).")
 
         lbl_summary = QLabel(summary_text)
         lbl_summary.setWordWrap(True)
@@ -3360,7 +3367,7 @@ class _WifiHistoryDialog(QDialog):
 
     _HEADERS = [
         "SSID", "BSSID", "Vendor", "Adapter",
-        "Connected", "Disconnected", "Duration",
+        "Connected (UTC)", "Disconnected (UTC)", "Duration",     # raw UTC, as Logon Sessions
         "Security", "Band/Channel", "PHY",
         "Disconnect Reason", "Flags", "Notes",
     ]
@@ -4611,7 +4618,7 @@ class _RemoteAssistanceDialog(QDialog):
     """
 
     _HEADERS = [
-        "Type", "Computer", "Start", "End", "Duration",
+        "Type", "Computer", "Start (UTC)", "End (UTC)", "Duration",     # raw UTC, as Logon Sessions
         "User", "Remote Host", "Remote IP", "Control", "Status", "Events", "Flags",
         # Provenance: exactly which event proved the start/end, and which log
         # file(s) the session was reconstructed from.  A duration is only as
@@ -21103,6 +21110,19 @@ class MainWindow(QMainWindow):
                                     "No Record ID data found in the loaded events.")
             return
 
+        # Records EventHawk could not read, per file (the parse outcomes): a
+        # gap there may be one of them, not a deleted record.  A file of 140
+        # records (raw headers and Windows' reader) parsed as 126 was reported
+        # as "14 missing ... may indicate log tampering" (found driving the GUI).
+        _unread: dict[str, tuple[int, bool]] = {}
+        try:
+            for _fo in self._coverage_inventory().files:
+                if _fo.skipped or _fo.truncated:
+                    _unread[os.path.normcase(os.path.abspath(_fo.path))] = (int(_fo.skipped), bool(_fo.truncated))
+        except Exception:                                          # noqa: BLE001
+            logger.exception("Missing Record IDs: parse outcomes unavailable")
+        unread_gap_files = 0
+
         # Build report
         report_sections: list[str] = []
         total_missing = 0
@@ -21137,7 +21157,23 @@ class MainWindow(QMainWindow):
                 f"Events: {len(ids_sorted):,} &nbsp;|&nbsp; "
                 f"Expected: {hi - lo + 1:,}<br>"
             )
+            try:
+                _ur = _unread.get(os.path.normcase(os.path.abspath(src))) if src != "<unknown>" else None
+            except (TypeError, ValueError):
+                _ur = None
+            if _ur:
+                _n_ur, _cut = _ur
+                _what = (f"{_n_ur:,} record(s) of this file could not be read by EventHawk" if _n_ur else
+                         "this file could not be read to its end")
+                if _n_ur and _cut:
+                    _what += ", and it could not be read to its end"
+                section += (
+                    f"&nbsp;&nbsp;<span style='color:{tc('#8a4800')};font-weight:bold;'>⚠ {_what}</span>"
+                    " (see the parse warning): its gaps may be those records, not deleted ones.<br>"
+                )
             if n_missing:
+                if _ur:
+                    unread_gap_files += 1
                 section += (
                     f"&nbsp;&nbsp;<span style='color:{tc('#a01800')};font-weight:bold;'>"
                     f"Missing ({n_missing:,}):</span> "
@@ -21157,6 +21193,7 @@ class MainWindow(QMainWindow):
             file_count=len(by_file),
             sections=report_sections,
             parent=self,
+            unread_gap_files=unread_gap_files,
             id_label="Record Number" if field == "record_id" else "Event Record ID",
         )
         dlg.exec()

@@ -1,4 +1,4 @@
-"""The GUI's settings store: HKCU\Software\EventHawk\GUI on Windows, as before.
+r"""The GUI's settings store: HKCU\Software\EventHawk\GUI on Windows, as before.
 
 ``QSettings("EventHawk", "GUI")`` always uses the native store: Qt ignores
 ``QSettings.setDefaultFormat`` for that constructor, so the tests that pointed

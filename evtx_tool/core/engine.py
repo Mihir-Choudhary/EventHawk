@@ -79,11 +79,27 @@ def _worker_parse_file(task: dict) -> dict:
         from evtx_tool.core.filters import compile_filter as _compile_filter
         from evtx import PyEvtxParser
 
-        parser = PyEvtxParser(filepath)
+        try:
+            parser = PyEvtxParser(filepath)
+            _open_exc = None
+        except Exception as _exc:
+            # A damaged FILE header: the chunks may still be intact and
+            # self-contained.  Salvage them, stated as a stream error naming
+            # the header, rather than lose every record (Gemini audit GEM-01).
+            # A file with no valid chunk stays an open error.
+            from evtx_tool.core.chunk_salvage import read_chunk_index
+            try:
+                _has_chunks = bool(read_chunk_index(filepath)["valid"])
+            except Exception:
+                _has_chunks = False
+            if not _has_chunks:
+                raise
+            parser, _open_exc = None, _exc
         matching: list[dict] = []
         total = 0
         skipped = 0
-        stream_error = None
+        stream_error = (f"the file header could not be read ({_open_exc}); records were recovered "
+                        f"from the intact chunks") if _open_exc is not None else None
 
         # Perf fix #10: compile filter once per file instead of checking
         # fc.get() on every event. The callable embeds only active conditions.
@@ -103,7 +119,7 @@ def _worker_parse_file(task: dict) -> dict:
         # count them a second time, so they are subtracted there (Gemini 1-03).
         idless_skipped = 0
         try:
-            for record in parser.records_json():
+            for record in (parser.records_json() if parser is not None else ()):
                 total += 1
                 if isinstance(record, Exception):
                     skipped += 1

@@ -807,15 +807,27 @@ def _hw_worker_stream(
             }))
             return
 
+    _open_exc = None
     try:
         parser = PyEvtxParser(fpath)
     except Exception as exc:
-        logger.warning("Cannot open EVTX %s: %s", fpath, exc)
-        out_queue.put(("DONE", src, {
-            "iterated": 0, "json_errors": 0, "extract_errors": 0,
-            "filtered": 0, "rows": 0, "open_error": str(exc),
-        }))
-        return
+        # A damaged FILE header with intact chunks: salvage them, stated as a
+        # stream error naming the header (Gemini audit GEM-01).  No valid
+        # chunk: an open error, as before.
+        from evtx_tool.core.chunk_salvage import read_chunk_index
+        try:
+            _has_chunks = bool(read_chunk_index(fpath)["valid"])
+        except Exception:
+            _has_chunks = False
+        if not _has_chunks:
+            logger.warning("Cannot open EVTX %s: %s", fpath, exc)
+            out_queue.put(("DONE", src, {
+                "iterated": 0, "json_errors": 0, "extract_errors": 0,
+                "filtered": 0, "rows": 0, "open_error": str(exc),
+            }))
+            return
+        logger.warning("EVTX header unreadable, salvaging the chunks of %s: %s", fpath, exc)
+        parser, _open_exc = None, exc
 
     # ── Diagnostic counters ───────────────────────────────────────────────
     n_iterated       = 0
@@ -828,7 +840,8 @@ def _hw_worker_stream(
     first_extract_err = None
 
     rows: list[tuple] = []
-    stream_error = None
+    stream_error = (f"the file header could not be read ({_open_exc}); records were recovered "
+                    f"from the intact chunks") if _open_exc is not None else None
     from evtx_tool.core.chunk_salvage import IdRuns
     emitted = IdRuns()   # record IDs seen (for salvage de-dup + expected-count)
 
@@ -884,7 +897,7 @@ def _hw_worker_stream(
         return 1
 
     try:
-        for record in parser.records_json():
+        for record in (parser.records_json() if parser is not None else ()):
             if stop_event.is_set():
                 break
             n_iterated += 1

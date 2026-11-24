@@ -1168,12 +1168,22 @@ def _rule_ps_exec_chain(idx: _EventIndex) -> list[dict]:
     4688 (cmd/powershell spawned by unusual parent) + 4104 (PS script block) within 60s.
     """
     chains: list[dict] = []
-    proc_events = idx.get_by_eid(4688)
+    # Security 4688 and Sysmon 1 (Image / ParentImage): on a host that records
+    # process starts with Sysmon alone the rule never fired (Gemini audit
+    # GEM-02).  ID 1 only from Sysmon: Kernel-General's 1 is a time change.
+    from evtx_tool.analysis.event_scope import in_scope as _in_scope
+    proc_events = [(pe, "NewProcessName", "ParentProcessName") for pe in idx.get_by_eid(4688)]
+    proc_events += [(pe, "Image", "ParentImage") for pe in idx.get_by_eid(1)
+                    if _in_scope(pe, "microsoft-windows-sysmon/operational", ("microsoft-windows-sysmon",))
+                    and (pe.get("event_data") or {}).get("Image")]
+    # One spawn logged by both Security and Sysmon is one chain: same host,
+    # same program and parent, same second.
+    seen_spawns: set = set()
 
-    for pe in proc_events:
+    for pe, _img_key, _parent_key in proc_events:
         ed = pe.get("event_data", {}) or {}
-        new_proc = (ed.get("NewProcessName") or "").lower()
-        parent   = (ed.get("ParentProcessName") or "").lower()
+        new_proc = (ed.get(_img_key) or "").lower()
+        parent   = (ed.get(_parent_key) or "").lower()
         _np_base = new_proc.replace("/", "\\").rsplit("\\", 1)[-1]
         if not ("powershell" in _np_base or _np_base == "pwsh.exe" or "cmd" in _np_base):
             continue      # pwsh.exe is PowerShell 7 (Gemini audit 7-13)
@@ -1206,6 +1216,11 @@ def _rule_ps_exec_chain(idx: _EventIndex) -> list[dict]:
             and (not b.get("provider") or "powershell" in str(b.get("provider")).lower())
         ]
         if related_ps:
+            _spawn = (str(computer).strip().lower(), _np_base,
+                      parent.replace("/", "\\").rsplit("\\", 1)[-1], str(pe_ts)[:19])
+            if _spawn in seen_spawns:
+                continue
+            seen_spawns.add(_spawn)
             chains.append(_chain(
                 name        = "Suspicious Process Spawn -> PowerShell Execution",
                 tactic      = "Execution",

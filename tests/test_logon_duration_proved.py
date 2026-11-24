@@ -64,12 +64,12 @@ def run(mw, jm):
     dlg = w._logon_sessions_dlg
     a, b = cells(dlg, "0xa01"), cells(dlg, "0xb02")
     check(f"{tag}: proved session: Duration from logon to logoff", a.get("Duration") == "4s", str(a))
-    check(f"{tag}: proved session: End is the logoff", a.get("End", "").startswith("2024-01-01 00:00:04"), a.get("End"))
+    check(f"{tag}: proved session: End is the logoff", a.get("End (UTC)", "").startswith("2024-01-01 00:00:04"), a.get("End (UTC)"))
     check(f"{tag}: no logoff: Duration is Unavailable, not a span",
           b.get("Duration", "").startswith("Unavailable"), b.get("Duration"))
-    check(f"{tag}: no logoff: End says the logoff is not logged", b.get("End") == "Not logged", b.get("End"))
+    check(f"{tag}: no logoff: End says the logoff is not logged", b.get("End (UTC)") == "Not logged", b.get("End (UTC)"))
     check(f"{tag}: no logoff: Last Activity shows the last event seen",
-          b.get("Last Activity", "").startswith("2024-01-01 00:02:10"), b.get("Last Activity"))
+          b.get("Last Activity (UTC)", "").startswith("2024-01-01 00:02:10"), b.get("Last Activity (UTC)"))
     s = next(x for x in dlg._all_sessions if x["lid"] == "0xb02")
     dlg._on_filter_fn(s["lid"], s)
     if jm:
