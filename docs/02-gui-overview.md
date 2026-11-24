@@ -1,10 +1,24 @@
-# GUI overview
+# GUI Overview
 
-Launch from the repository root:
+## What it is
+
+The GUI is where most investigations happen: add logs, parse them, then browse, filter and pivot through the events, with the analysis results and the 2.0 views beside them. Start it from the Start Menu or `EventHawk.exe` ([installation](01-installation.md)), or from source:
 
 ```powershell
 py -3.12 evtx_tool.py gui
 ```
+
+---
+
+## The window
+
+| Area | Holds |
+|---|---|
+| **Left panel** | Inputs, profiles, analyses, Parse / Stop, progress and run statistics |
+| **Toolbar** | Search (Ctrl+F), **Filter** (Advanced Filter), **Clear All Filters**, the event count, the mode chip |
+| **Event grid** | **All Events**, a tab per file in the **Tab per file** view, and any Around and chain tabs |
+| **Detail panel** | The selected event ([detail panel](05-event-detail-panel.md)) |
+| **Analysis tabs** | ATT&CK, IOCs, Chains, Bookmarks ([analysis tabs](09-analysis-tabs.md)) |
 
 The left panel queues files, selects profiles and analysis, and starts parsing. **Add files** and **Add folder** add inputs; **Parse** starts parsing (large loads offer a mode choice) and the square button beside it requests cancellation. Local file/folder drag and drop is also supported. Review messages about missing or unmatched inputs. The Hayabusa path setting appears when **Hayabusa Rules** is ticked; progress and run statistics appear once a parse starts.
 
@@ -12,18 +26,22 @@ Until events are loaded, the empty event grid says what to do next (add inputs, 
 
 The event grid begins with **All Events**. In the **Tab per file** view the file list shows each log's event count; logs with no events (empty, or cleared) are grouped under a collapsed **Empty logs** entry at the bottom rather than hidden. File tabs and investigation tabs have their own scope and column filters. The detail pane describes the selected row. The analysis area has **ATT&CK**, **IOCs**, **Chains**, and **Bookmarks** tabs.
 
+---
+
 ## Menus and actions
 
 | Location | Actions |
 |---|---|
 | File | Add File(s), Add Directory, Open Recent (recently added files and folders), Export Events, New Case, Open Case, Save Case As, Show Case Panel ([Case Dossier](10j-case-dossier.md)), Exit |
 | Tools | View Logon Sessions, WiFi History, Remote Assistance Sessions, System Activity, [Process Dossier](10g-process-dossier.md), [Network Provenance](10h-network-provenance.md), [Persistence](10i-persistence.md), Computer Normalisation, PowerShell History (extraction from the queued input files after choosing an output folder), Clear Results, Baseline Analysis (Sentinel) |
-| View | Time Zone (timestamp display settings), Timestamp Precision (Seconds, Milliseconds, Microseconds), Theme (Light, Dark) |
+| View | Time Zone, Timestamp Precision (Seconds, Milliseconds, Microseconds) ([time zones](06b-timezone.md)), Theme (Light, Dark), Text Size (Larger, Smaller, Default 100 %, or 80-200 %), Analysis Panel, Grid Lines |
 | Help | Keyboard Shortcuts, About EventHawk, Open Log Folder |
 
 Profiles are in the left panel: tick them in the profile list, then **Apply**. The **+** and pencil buttons create and edit profiles. Ticking a box alone does not apply the profile.
 
 ATT&CK Mapping starts checked. IOC Extraction, Correlation Engine and Hayabusa Rules start unchecked. Their results depend on the loaded collection. In the **Tab per file** view, the Analysis selector offers This File / All Files for the ATT&CK summary; IOC and chain results retain their analysis-run scope. Ordinary grid filters do not automatically recompute those results.
+
+---
 
 ## Grid and filtering
 
@@ -32,6 +50,8 @@ Click a supported column header for its value filter. Right-click a header for s
 A cell whose text is cut off shows its full text on hover; double-click a column header's edge to fit the column to its content. **View > Grid Lines** draws lines between the cells of every table (off by default).
 
 Critical, Error, Audit Failure and Warning rows carry a small coloured marker in the Level column; the level name is always shown beside it.
+
+---
 
 ## Keyboard shortcuts
 
@@ -44,13 +64,17 @@ Critical, Error, Audit Failure and Warning rows carry a small coloured marker in
 | Ctrl+C | Copy the selected event (in the event grid) |
 | Ctrl+\ | Show or hide the side panel |
 | Ctrl+S | Export events |
+| Ctrl+Shift+A | Show or hide the analysis tabs |
+| Ctrl++ / Ctrl+- / Ctrl+0 | Larger text / smaller text / default size |
 | Ctrl+/ | List these shortcuts |
 
 The window's size, position and grid/detail split are restored at the next start.
 
 The built-in grid has 23 columns; the initial visible set is the first nine: row number, Event ID, Level, Timestamp, Computer, Channel, User, ATT&CK, and Source File. Add the other columns through the header menu.
 
-The current theme uses a light cream palette. Screenshots under `screenshots/` show earlier UI versions and may differ from the current layout.
+The light theme uses a cream palette; **View > Theme > Dark** switches every window, and the choice is remembered. Text Size scales the whole interface and is remembered too. Screenshots under `screenshots/` show earlier versions and may differ from the current layout.
+
+---
 
 ## Tool windows and temporary data
 

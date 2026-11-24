@@ -427,7 +427,7 @@ def cli():
 @click.option("--ioc",               is_flag=True, default=False,
               help="Extract IOCs (IPs, hashes, users, commands, paths).")
 @click.option("--correlate",         is_flag=True, default=False,
-              help="Run attack-chain correlation engine (10 rules).")
+              help="Run the attack-chain correlation rules (13 rules).")
 # Engine
 @click.option("--max-threads",       type=click.IntRange(min=1), default=None,
               help="Max worker processes (default: CPU-1).")
@@ -1043,6 +1043,10 @@ def interactive(paths):
         tui.stop()
         time.sleep(0.4)
         tui.print_summary(all_events, state)
+    # Unreadable files are named, and the run exits 1, as parse does: the
+    # wizard printed nothing and exited 0 (a run that read nothing looked
+    # like a clean "no events").
+    n_failed = _print_engine_problems(engine)
 
     all_events.sort(key=lambda e: e.get("timestamp", ""))
     attack_summary, iocs_result, chains = _run_analysis(
@@ -1057,6 +1061,10 @@ def interactive(paths):
     else:
         # "blank for console": the events are shown, as parse does (11-14).
         _print_events_table(all_events)
+    if n_failed:
+        console.print(f"[red]{n_failed} file(s) could not be read: the results above do not include "
+                      f"them.[/red]")
+        raise SystemExit(1)
 
 
 # ── gui command ───────────────────────────────────────────────────────────────

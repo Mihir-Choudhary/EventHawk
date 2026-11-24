@@ -1,51 +1,115 @@
-# Profiles
+# DFIR Profiles
 
-The source contains **32 built-in JSON profiles** under `evtx_tool/profiles/defaults`. Custom profiles load from `profiles/` relative to the working directory; a custom name can override a built-in name. Listing counts can therefore differ from the built-in file count.
+## What they are
 
-## Applying profiles
+A **profile** is a saved, named selection of events for one kind of investigation: "Logon/Logoff Activity", "Scheduled Tasks", "PowerShell Execution". It names the event IDs and the providers (and optionally channels, computers, users, levels and field conditions) that matter, so one click turns millions of events into the few hundred worth reading.
 
-GUI: select profile checkboxes in the left panel and click **Apply Profiles**. Ticking alone does not apply. **New Profile** / **Edit Profile** open editing. GUI profiles filter already loaded events; they are not parse-time input selection.
+EventHawk ships **32 built-in profiles** and lets you write your own.
 
-CLI: --profile accepts a name, a JSON path, repeated selections, or all. A missing/unknown name/path produces a visible error and exit 2 before parsing. A JSON path can be used directly without importing it into the persistent custom store.
+---
+
+## In the GUI
+
+The **Profiles** section of the left panel:
+
+| Control | Does |
+|---|---|
+| The profile list | Tick the profiles you want (the list stays open while you tick) |
+| **Apply** | Filter the loaded events to the ticked profiles. Ticking alone does nothing. |
+| **All** / **None** | Tick or untick every profile |
+| ⟳ | Reload the profiles from disk |
+| **+** | New profile |
+| ✎ | Edit the ticked profile (the first, if several), or view a built-in one |
+
+Profiles in the GUI filter the events **already loaded**: every event is still parsed, and **Apply** changes the view in place, in Normal and Juggernaut mode, without parsing again. Profiles ticked when you click **Parse** are applied when the parse finishes. They combine with the [Advanced Filter](06-advanced-filter.md), quick and column filters; **Clear All Filters** removes them too.
+
+### The profile editor
+
+| Section | Fields |
+|---|---|
+| **Profile Info** | Name (required), Description, Author, Tags |
+| **Event Filters** | Event IDs (`4624,4625` or ranges with exclusions, `4624-4630!4627`), Sources / Providers, Channels, Computers, Users, Keywords, Levels (Verbose, Information, Warning, Error, Critical, Audit Success, Audit Failure) |
+| **Custom Conditions** | Rows of *field*, *operator*, *value* on the event's data, such as `LogonType equals 3`. Operators: contains, equals, starts with, ends with, not contains, not equals, regex, greater than, less than. **Case sensitive matching** applies to them. |
+
+A built-in profile cannot be saved over: its editor offers **Copy to New Profile** instead. Your own profiles have **Save Profile**.
+
+---
+
+## On the command line
 
 ```powershell
 py -3.12 evtx_tool.py profiles list
-py -3.12 evtx_tool.py profiles show "Process Creation and Termination"
-py -3.12 evtx_tool.py parse .\logs --profile "Process Creation and Termination" --no-tui -o .\processes.json
+py -3.12 evtx_tool.py profiles show "Logon/Logoff Activity"
+py -3.12 evtx_tool.py parse .\logs -p "Logon/Logoff Activity" -p "RDP Activity" -o .\logons.html
+py -3.12 evtx_tool.py parse .\logs -p .\my-profile.json --no-tui -o .\mine.json
+py -3.12 evtx_tool.py parse .\logs -p all --no-tui -o .\everything-profiled.json
 ```
 
-## Matching rules
+`--profile` takes a name, a unique part of a name, a profile `.json` file (used directly, without importing it), or `all`; repeat it for several. An unknown name, a part that matches several profiles, or an unreadable file stops the run with an error and exit code 2, before parsing.
 
-A profile's event IDs, sources and channels remain one group. Within a group, each nonempty restriction must match; across selected profiles an event can match any whole group. Thus one profile's event ID cannot borrow another profile's provider to match. Sources are case-insensitive substring matches against provider/channel; channels match channel. Built-ins use full provider names, but the matching operator is not strict string equality.
+On the command line profiles filter **while parsing**: only matching events are kept. Management commands (`list`, `show`, `create`, `delete`, `export`, `export-all`, `import`) are in [the CLI guide](12-cli.md#profiles). There is no `validate` command: a file that cannot be loaded is reported when it is used.
 
-Base filter restrictions intersect the selected profiles. Groups from a loaded filter remain additional AND restrictions (profile_groups_also) when another selection is applied. Clearing restrictions is an explicit action, not a side effect of changing a checkbox.
+---
 
-Extended profile computers/users/levels are merged by the combiner and apply outside the per-profile ID/source/channel alternatives when not already constrained by the base. Conditions likewise combine outside those groups. Keywords are not an additional restriction in the combined-profile path; do not rely on them for content filtering. Use Advanced Filter or --search for text restrictions.
+## How profiles match
 
-## JSON example
+- **One profile is one group.** Within a profile, every restriction it sets must match: its event IDs **and** its sources **and** its channels. Across several ticked profiles an event needs to match **one profile as a whole**: one profile's event ID never borrows another profile's provider.
+- **Sources** are case-insensitive matches against the event's provider; **channels** match the channel. The built-ins use full provider names.
+- **Computers, users, levels and conditions** of the selected profiles are combined and apply on top of the per-profile groups.
+- **Keywords** are stored with a profile but are **not** a restriction when profiles are combined. Use the Advanced Filter's text search, or `--search`, to filter on text.
+- With the Advanced Filter or a loaded filter as well, both must match: profiles narrow, never widen.
 
-Save the following synthetic configuration as process-profile.json. It is a configuration example, not event evidence:
+---
+
+## Where profiles live
+
+| Kind | Folder |
+|---|---|
+| Built-in | `evtx_tool/profiles/defaults/` (part of EventHawk; do not edit) |
+| Your own | `profiles\` in the folder EventHawk was started from; when that folder cannot be written (an install under Program Files), `%LOCALAPPDATA%\EventHawk\profiles\` |
+
+A profile of your own with the same name as a built-in one replaces it in the list, so a listing can differ from 32.
+
+---
+
+## The file format
+
+A profile is one JSON file:
 
 ```json
 {
   "name": "Example process selection",
-  "description": "Security process creation only",
-  "event_ids": [4688],
-  "sources": ["Microsoft-Windows-Security-Auditing"]
+  "description": "Security and Sysmon process creation",
+  "tags": ["process", "custom"],
+  "event_ids": [4688, 1],
+  "sources": ["Microsoft-Windows-Security-Auditing", "Microsoft-Windows-Sysmon"],
+  "channels": [],
+  "computers": [],
+  "users": [],
+  "levels": [],
+  "conditions": [],
+  "case_sensitive": false
 }
 ```
 
-```powershell
-py -3.12 evtx_tool.py parse .\logs --profile .\process-profile.json --no-tui -o .\processes.json
-```
+| Field | Meaning |
+|---|---|
+| `name` | Required; the name shown and used with `--profile` |
+| `description`, `author`, `tags`, `version` | Shown in lists; `tags` work with `profiles list --tag` |
+| `event_ids` | Whole numbers; numeric strings are accepted, anything else is ignored with a warning. Empty: any event ID. |
+| `sources`, `channels` | Providers and channels; empty: any |
+| `computers`, `users`, `levels`, `conditions`, `case_sensitive` | The extended restrictions above |
+| `keywords`, `target_logs`, `severity_overrides`, `event_descriptions` | Kept with the profile; not used as filters |
 
-Profile management subcommands are list, show, create, delete, export, export-all and import; inspect --help for the required arguments. There is no validate subcommand. Retain a copy before overwriting a custom profile.
+The built-in files are good examples to copy from.
 
-## Built-in inventory
+---
 
-The counts below are the IDs configured in each JSON file, not a guarantee that every ID appears in a collection. Follow each file for its exact provider/channel restrictions and description.
+## Built-in profiles
 
-| Profile | Configured IDs | Definition |
+The counts are the event IDs each profile lists, not a promise that a collection holds them. Each file gives its providers, its description and a note per event ID.
+
+| Profile | IDs | File |
 |---|---:|---|
 | User Account Management | 46 | [01_user_account_management](../evtx_tool/profiles/defaults/01_user_account_management.json) |
 | Logon/Logoff Activity | 22 | [02_logon_logoff](../evtx_tool/profiles/defaults/02_logon_logoff.json) |
@@ -78,6 +142,8 @@ The counts below are the IDs configured in each JSON file, not a guarantee that 
 | AppLocker and WDAC Blocks | 12 | [30_applocker_wdac](../evtx_tool/profiles/defaults/30_applocker_wdac.json) |
 | WiFi Connections | 11 | [31_wifi_connections](../evtx_tool/profiles/defaults/31_wifi_connections.json) |
 | Printing | 5 | [32_printing](../evtx_tool/profiles/defaults/32_printing.json) |
-| Sysmon (All Events) | 0 | [33_sysmon_all](../evtx_tool/profiles/defaults/33_sysmon_all.json) |
+| Sysmon (All Events) | 0 (every Sysmon event) | [33_sysmon_all](../evtx_tool/profiles/defaults/33_sysmon_all.json) |
 
-Use [Advanced Filter](06-advanced-filter.md) to load/save filter configurations; these are distinct from profile definitions.
+A profile selects events; it does not decide whether they are malicious. A profile that matches nothing means the loaded logs hold none of its events, which can be because the auditing was off.
+
+See also: [Advanced Filter](06-advanced-filter.md) (saving and loading filters, which are not profiles), [CLI](12-cli.md), [Normal mode](03-normal-mode.md).

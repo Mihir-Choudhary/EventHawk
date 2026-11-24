@@ -1,5 +1,11 @@
 # Exporting
 
+## What it is
+
+EventHawk exports the events you are looking at (CSV, JSON, XML, HTML, PDF), the IOCs (six formats for other tools), each tool window's rows, the 2.0 views and the case pack. Every export is a derived copy of values EventHawk read: keep the original `.evtx` files as the evidence.
+
+---
+
 Event export, IOC export, session-tool export and PowerShell extraction are different operations. Check the active tab, selected scope, filters and analysis scope before exporting. Keep original EVTX files: exports are derived representations.
 
 ## Event formats and scope

@@ -1,5 +1,11 @@
 # Restarts and sleep during sessions
 
+## What it is
+
+A connection cannot survive a restart, and a machine that slept was not using its session. When the loaded logs show a host shut down, restarted or slept inside a Wi-Fi or remote-access session, EventHawk does not report the raw span as the session's duration: it subtracts the downtime when both ends of it are logged, and otherwise says the duration is unavailable. This guide lists the evidence it uses and how to read the result.
+
+---
+
 WiFi History and Remote Assistance Sessions adjust measured durations when loaded host-power evidence places downtime inside a session. This is EventHawk's reconstruction rule, not proof that a connection resumed after wake/restart. **Notes** and CSV exports explain each adjustment.
 
 ## Evidence used

@@ -1,5 +1,11 @@
 # Remote Assistance and RDP sessions
 
+## What it is
+
+**Tools > Remote Assistance Sessions** brings together the evidence of remote access in the loaded logs: inbound Remote Desktop sessions (from the destination's logs), outbound RDP (from the client's logs), Classic Remote Assistance and Remote Help, one row per session with its evidence and the log it came from. A row is what the logs show; a duration the logs cannot prove reads Unavailable.
+
+---
+
 Open **Tools > Remote Assistance Sessions** to inspect destination-side RDP
 evidence alongside the other remote-access artifacts. Inbound rows have type
 **RDP Session**. `LOCAL_CONSOLE` means LSM recorded local console activity;

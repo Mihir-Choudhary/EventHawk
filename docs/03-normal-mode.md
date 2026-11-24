@@ -1,16 +1,75 @@
-# Normal mode
+# Normal Mode
 
-Normal mode keeps parsed event dictionaries in application memory. Choose it when the collection and requested analysis fit the available RAM. There is no documented record-count boundary that guarantees a collection will fit.
+## What it is
 
-1. Add `.evtx` files or directories with **Add files** / **Add folder**.
-2. Choose the analysis checkboxes and click **Parse**. Small loads take the Normal path. For a load that triggers the volume warning, **Proceed Anyway** selects Normal mode; inspect the warning before accepting that risk.
-3. Wait for completion and read parse warnings. Parsed events populate the grid; a progress count is not a promise that partial results are already available for browsing.
-4. Select rows for detail, or use profiles and filters to narrow the loaded collection.
+Normal mode is EventHawk's default. It reads your `.evtx` files with several worker processes in parallel and keeps every parsed event in memory, so scrolling, filtering, sorting and every analysis have the events at hand. It is the simplest mode and supports every feature, including ATT&CK tagging.
 
-GUI profiles are view filters applied with **Apply**. They do not avoid parsing the other events in the queued files. CLI `parse --profile` has different, parse-result filtering behavior.
+When a load is too large for Normal mode on your machine, EventHawk offers [Juggernaut mode](04-juggernaut-mode.md) before parsing.
 
-A new parse replaces the previous result and invalidates dataset-specific views and analysis state. Export material you need before replacing it. The square **Stop** button beside Parse requests cancellation; wait for the application to finish cleanup before starting another parse or closing it.
+---
 
-Memory depends on event count, field sizes, derived descriptions, filters and analysis results. Worker settings and CPU/RAM controls do not establish a hard maximum for the entire GUI process. [Juggernaut](04-juggernaut-mode.md) changes the storage layout but still uses RAM.
+## How it works
 
-See [filters](06-advanced-filter.md), [profiles](14-profiles.md), and [performance](19-performance.md).
+1. **Find the files.** Every `.evtx` file in the added files and folders (sub-folders included) is queued.
+2. **Parse in parallel.** Worker processes read the files with the Rust-backed `evtx` parser, one file per worker at a time.
+3. **Stay responsive.** A resource monitor watches CPU and RAM (85 % and 90 % by default) and slows the workers when the machine is under pressure.
+4. **Load the grid.** The parsed events fill the event grid when the parse completes.
+5. **Analyse.** The analyses you ticked (ATT&CK, IOCs, correlation, Hayabusa) run on the whole loaded set.
+
+Damaged and truncated files are read as far as possible. Records that could not be read, files that are not EVTX and inputs that could not be opened are reported per file; a short result is never presented as complete.
+
+---
+
+## Step by step
+
+**1. Add the logs.** In the left panel, **Add files** (Ctrl+O) or **Add folder** (Ctrl+Shift+O), or drag files and folders onto the window. **File > Open Recent** lists earlier inputs.
+
+**2. Choose the analyses.** Tick what you want before parsing:
+
+| Option | Default | See |
+|---|---|---|
+| ATT&CK Mapping | on | [Analysis tabs](09-analysis-tabs.md) |
+| IOC Extraction | off | [Analysis tabs](09-analysis-tabs.md) |
+| Correlation Engine | off | [Analysis tabs](09-analysis-tabs.md) |
+| Hayabusa Rules | off | [Hayabusa](10-hayabusa.md) |
+
+**3. Click Parse.** The left panel shows progress and run statistics. For a large load the **Large Data Volume Detected** prompt appears first (see below).
+
+**4. Browse.** Select a row for its [detail](05-event-detail-panel.md); narrow with the [Advanced Filter](06-advanced-filter.md), [quick filters](07-quick-filters.md), [column filters](08-column-filters.md) or [profiles](14-profiles.md); read the [analysis tabs](09-analysis-tabs.md).
+
+**5. Parse again** to start over: a new parse replaces the loaded events, and the tool windows built from them are marked out of date. Export what you need first.
+
+The square button beside **Parse** stops a parse; wait for it to finish stopping before starting another.
+
+---
+
+## Profiles in the GUI
+
+Profiles in the left panel filter the **loaded** events after you click **Apply**: every event in the queued files is still parsed. (The CLI's `parse --profile` filters while parsing instead.) See [profiles](14-profiles.md).
+
+---
+
+## When EventHawk suggests Juggernaut
+
+Before parsing, EventHawk estimates the load from the files' size and the RAM free at that moment. It asks when either:
+
+- the load would need more memory than is free (Normal mode needs several times the files' size once search caches are warm), or
+- the load is roughly more events than Normal mode filters and sorts smoothly. Past that point every filter and sort takes seconds, even with memory to spare.
+
+The **Large Data Volume Detected** prompt shows the numbers and offers **Use Juggernaut Mode**, **Proceed Anyway** (Normal mode) or **Cancel**.
+
+---
+
+## Memory and speed
+
+Memory grows with the number of events, their size, the descriptions, active filters and analysis results; there is no fixed per-event figure. Worker count and the CPU / RAM monitor settings do not cap the whole application's memory. Speed depends on the CPU, the disk (SSD or spinning) and the events themselves. Measure on your own machine; see [performance](19-performance.md).
+
+---
+
+## Limits
+
+- Every event is held in memory at once.
+- Adding files means a new parse; there is no incremental add.
+- Sorting or filtering millions of rows can pause the window for seconds; that is when [Juggernaut](04-juggernaut-mode.md) helps.
+
+See also: [Juggernaut mode](04-juggernaut-mode.md), [GUI overview](02-gui-overview.md), [performance](19-performance.md).

@@ -1,5 +1,11 @@
 # Column filters and custom columns
 
+## What it is
+
+A **column filter** keeps the events whose value in one column is among those you tick in the column's header popup: several computers, a handful of event IDs, two providers. A **custom column** adds a column built from a field of the events' own data, such as `TargetUserName` or `LogonType`, which you can then sort and filter like any other. Both work in Normal and Juggernaut mode.
+
+---
+
 Click a supported header to open its value popup. Use the checkboxes, **All**, **None**, search, and **OK**; **Cancel** leaves the selection unchanged. Right-click a header for sorting and column management. Not every built-in header has a value popup.
 
 Column filters belong to the event tab. Switching tabs changes which column restrictions apply. Popup values reflect the tab's scope and other active restrictions; the popup excludes its own column predicate when gathering candidate values.
