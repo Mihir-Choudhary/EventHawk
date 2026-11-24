@@ -359,6 +359,18 @@ _SUSPICIOUS_SPAWN: dict[str, frozenset] = {
 }
 
 
+def _proc_guid(v) -> str:
+    """A Sysmon process GUID as one key: no braces, lower case; "" when unknown.
+
+    The parser stores GUIDs without braces, and Sysmon writes the all-zero GUID
+    when it does not know a parent.  Compared in its braced form only, the
+    all-zero GUID was a real process: every process with an unknown parent, on
+    every host and date, became the child of one invented parent and one
+    "Suspicious Spawn Chain".  A braced and an unbraced GUID did not link."""
+    g = str(v or "").strip().strip("{}").strip().lower()
+    return "" if not g or g.replace("0", "").replace("-", "") == "" else g
+
+
 class _GuidIndex:
     """
     Indexes Sysmon EID 1 / Windows EID 4688 events by ProcessGuid and
@@ -370,7 +382,6 @@ class _GuidIndex:
     (zero overhead for pure Windows Security log datasets).
     """
     __slots__ = ("guid_to_event", "children", "_has_data")
-    _NULL_GUID = "{00000000-0000-0000-0000-000000000000}"
     _PROC_EIDS = frozenset({1, 4688})
 
     def __init__(self, events: list[dict]) -> None:
@@ -378,13 +389,12 @@ class _GuidIndex:
         self.children:      dict[str, list[dict]] = {}  # ParentProcessGuid → child events
         self._has_data = False
 
-        null_lc = self._NULL_GUID.lower()
         for ev in events:
             ed    = ev.get("event_data", {}) or {}
-            guid  = str(ed.get("ProcessGuid")       or "").strip().lower()
-            pguid = str(ed.get("ParentProcessGuid") or "").strip().lower()
+            guid  = _proc_guid(ed.get("ProcessGuid"))
+            pguid = _proc_guid(ed.get("ParentProcessGuid"))
 
-            if not guid or guid == null_lc:
+            if not guid:
                 continue
             if ev.get("event_id") in self._PROC_EIDS:
                 self._has_data = True
@@ -394,7 +404,7 @@ class _GuidIndex:
                 # Only process-creation events represent actual child processes.
                 # Other Sysmon EIDs (7, 10, 11, etc.) use ProcessGuid to identify
                 # the *initiating* process, not a new child — exclude them.
-                if pguid and pguid != guid and pguid != null_lc:
+                if pguid and pguid != guid:
                     self.children.setdefault(pguid, []).append(ev)
 
     def __bool__(self) -> bool: return self._has_data
@@ -444,7 +454,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
                 stack.pop()
                 continue
             result.append(child)
-            cg = str((child.get("event_data") or {}).get("ProcessGuid") or "").strip().lower()
+            cg = _proc_guid((child.get("event_data") or {}).get("ProcessGuid"))
             if cg and cg not in visited:
                 visited.add(cg)
                 stack.append(iter(guid_idx.children.get(cg, [])))
@@ -454,7 +464,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
         """The parent's image name: its own EID 1 when logged, else the
         ParentImage the child event carries (Sysmon records it)."""
         ed = c.get("event_data") or {}
-        pg = str(ed.get("ParentProcessGuid") or "").strip().lower()
+        pg = _proc_guid(ed.get("ParentProcessGuid"))
         pev = guid_idx.guid_to_event.get(pg)
         if pev is not None:
             return _base(pev)
@@ -471,7 +481,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
         if guid in emitted or not guid_idx.children.get(guid):
             continue
         if root_ev is None and all(
-                str((c.get("event_data") or {}).get("ProcessGuid") or "").strip().lower() in emitted
+                _proc_guid((c.get("event_data") or {}).get("ProcessGuid")) in emitted
                 for c in guid_idx.children[guid]):
             continue        # an unlogged parent whose trees were already reported
 
@@ -531,7 +541,7 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
         # also roots (have their own children) don't spawn duplicate sub-chains.
         emitted.add(guid)
         for _ev in children:
-            _cg = str((_ev.get("event_data") or {}).get("ProcessGuid") or "").strip().lower()
+            _cg = _proc_guid((_ev.get("event_data") or {}).get("ProcessGuid"))
             if _cg:
                 emitted.add(_cg)
 

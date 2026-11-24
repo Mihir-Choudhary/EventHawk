@@ -3367,6 +3367,15 @@ class _WifiHistoryDialog(QDialog):
 
     def __init__(self, events: list[dict], truncated: bool = False, parent=None):
         super().__init__(parent)
+        # No WLAN-AutoConfig connection event at all: "0 sessions" would read
+        # as a machine that never used Wi-Fi, when the log is not loaded
+        # (found driving the GUI on a baseline with no WLAN log).  Counted on
+        # the IDs Juggernaut fetches, so both modes say the same.
+        _wl = self._WLAN_CHANNEL.lower()
+        self._n_wlan_events = sum(
+            1 for ev in events
+            if str(ev.get("channel") or ev.get("Channel") or "").lower() == _wl
+            and str(ev.get("event_id") or "").strip() in {str(e) for e in self._RELEVANT_EIDS})
         self._all_sessions:   list[dict] = self._build_sessions(events)
         self._shown_sessions: list[dict] = list(self._all_sessions)
         # Carry provenance so summary and export can reflect incomplete datasets.
@@ -4319,6 +4328,11 @@ class _WifiHistoryDialog(QDialog):
         if open_n:
             parts.append(
                 f"<span style='color:{tc('#a01800')};'>⚠ {open_n} open network(s) (no encryption)</span>"
+            )
+        if not getattr(self, "_n_wlan_events", 1):
+            parts.append(
+                f"<span style='color:{tc('#a01800')};'>No WLAN-AutoConfig connection events in the loaded logs "
+                "(Microsoft-Windows-WLAN-AutoConfig/Operational): Wi-Fi use is not known, not absent</span>"
             )
         self._lbl_summary.setText(" &nbsp;│&nbsp; ".join(parts))
 
@@ -12399,6 +12413,20 @@ class MainWindow(QMainWindow):
                 "Check worker/engine logs above for root cause.",
                 parquet_dir,
             )
+            # No event read (every input unreadable): the engine writes no
+            # manifest, and every tool then reported a broken or moved dataset
+            # ("Parquet manifest not found").  An empty manifest in this
+            # session's own folder (never the evidence folder) is the truth:
+            # the dataset holds no event, and each tool says so, as Normal
+            # mode does.  The load's warning already names the unreadable files.
+            try:
+                from evtx_tool.core.heavyweight.engine import _MANIFEST_FILENAME
+                _mf = os.path.join(parquet_dir, _MANIFEST_FILENAME) if parquet_dir else ""
+                if _mf and os.path.isdir(parquet_dir) and not os.path.exists(_mf):
+                    with open(_mf, "w", encoding="utf-8") as _fh:
+                        _fh.write("[]")
+            except OSError as _exc:
+                _mw_log.warning("Could not record the empty dataset: %s", _exc)
         else:
             _mw_log.info(
                 "_on_hw_finished: model loaded %d events from %s", total, parquet_dir,
@@ -14182,6 +14210,7 @@ class MainWindow(QMainWindow):
         self._close_logon_sessions_dlg()   # close + invalidate session browser cache
         self._close_ra_dlg(clear_filter=True)  # M1: close + clear RA filter + kill worker
         self._close_computer_norm_dlg()    # invalidate cached aggregation
+        self._close_data_dlgs()            # WiFi History, System Activity: old data
         self._attack_summary = attack_summary
         self._iocs           = None
         self._chains         = []
@@ -15333,6 +15362,21 @@ class MainWindow(QMainWindow):
         self._update_count_label()
 
     # ── Session filter ─────────────────────────────────────────────────────
+
+    def _close_data_dlgs(self) -> None:
+        """Close WiFi History and System Activity: they hold the data they were
+        built from.  Left open across a new load they showed the previous
+        machine's sessions and power periods with no note, read as the new
+        data (found driving the GUI; the 2.0 views say "the loaded data
+        changed", and the other session browsers already closed)."""
+        for attr in ("_wifi_history_dlg", "_system_activity_dlg"):
+            dlg = getattr(self, attr, None)
+            if dlg is not None:
+                try:
+                    dlg.close()
+                except RuntimeError:
+                    pass  # underlying C++ object already destroyed
+            setattr(self, attr, None)
 
     def _close_logon_sessions_dlg(self) -> None:
         """Close an open session browser dialog and clear the cached reference.
@@ -16487,7 +16531,8 @@ class MainWindow(QMainWindow):
             jm_dir = getattr(self, "_hw_db_path", None) if self._hw_model is not None else None
             w = CoverageWorker(gen, events=None if jm_dir else list(self._events or []), parquet_dir=jm_dir,
                                inventory=self._coverage_inventory(),
-                               hosts=getattr(self, "_host_identity_cache", None), parent=self)
+                               hosts=getattr(self, "_host_identity_cache", None), parent=self,
+                               table=getattr(self._hw_model, "_full_table", None) if jm_dir else None)
             w.done.connect(self._on_coverage_done)
             w.failed.connect(lambda msg, g=gen: self._on_coverage_failed(msg, g))
             self._coverage_workers = self._reap_finished_workers(getattr(self, "_coverage_workers", []))
@@ -20393,6 +20438,7 @@ class MainWindow(QMainWindow):
         self._close_logon_sessions_dlg()   # close + invalidate session browser cache
         self._close_ra_dlg(clear_filter=True)  # M1: close + clear RA filter + kill worker
         self._close_computer_norm_dlg()    # invalidate cached aggregation
+        self._close_data_dlgs()            # WiFi History, System Activity: old data
         self._attack_summary     = None
         self._iocs               = None
         self._chains             = []

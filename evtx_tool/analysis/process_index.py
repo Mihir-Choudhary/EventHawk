@@ -792,8 +792,10 @@ _TGT_IDS = ", ".join(str(e) for e, s in sorted(FIELD_MAP.items()) if s[3])
 
 def jm_core_count(parquet_dir, con=None) -> int:
     """Rows Juggernaut loads for the index: the core plus activity without a usable GUID."""
-    core = _jm_query(parquet_dir, f"SELECT count(*) FROM {{src}} WHERE {CORE_SQL}", con=con)[0][0]
-    return int(core) + len(_fallback_rows(parquet_dir, con, count_only=True))
+    rows = _jm_query(parquet_dir, f"SELECT count(*) FROM {{src}} WHERE {CORE_SQL}", con=con)
+    if not rows:                    # a dataset with no shard (no event was read)
+        return 0
+    return int(rows[0][0]) + len(_fallback_rows(parquet_dir, con, count_only=True))
 
 
 def _fallback_rows(parquet_dir, con=None, count_only=False):
