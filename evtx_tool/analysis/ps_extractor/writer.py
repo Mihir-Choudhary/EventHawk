@@ -85,7 +85,7 @@ def write_commands_file(
     from .reassembler import block_key as _resolve_key   # the index's own rule (9-03)
 
     def _sb_flags(ev: dict) -> str:
-        key = _resolve_key(ev)
+        key = _resolve_key(ev, sb_index)
         acc = sb_index.get(key)
         result = analysis_results.get(key)
         flags: list[str] = []
@@ -96,7 +96,7 @@ def write_commands_file(
         return " ".join(f"[{f}]" for f in flags) if flags else ""
 
     def _sb_attck(ev: dict) -> str:
-        key = _resolve_key(ev)
+        key = _resolve_key(ev, sb_index)
         result = analysis_results.get(key)
         if result and result.att_ck_techniques:
             return ", ".join(result.att_ck_techniques)
@@ -104,7 +104,7 @@ def write_commands_file(
 
     def _sb_preview(ev: dict) -> str:
         """Return a single-line content preview (first 300 chars) of a script block."""
-        key = _resolve_key(ev)
+        key = _resolve_key(ev, sb_index)
         acc = sb_index.get(key)
         if not acc:
             return ""
@@ -754,7 +754,7 @@ def write_json_export(
         elif eid == 4104:
             sbid = ev.get("script_block_id", "")
             from .reassembler import block_key as _bk
-            res = analysis_results.get(_bk(ev))      # zero/no-ID blocks too (9-03)
+            res = analysis_results.get(_bk(ev, sb_index))      # zero/no-ID blocks too (9-03)
             base.update({
                 "script_block_id": sbid,
                 "path":            ev.get("path", "") or "(in-memory)",
@@ -833,6 +833,7 @@ def write_json_export(
             "fragment_count":    len(acc.fragments),
             "expected_total":    acc.expected_total,
             "is_complete":       acc.is_complete,
+            "conflicting_fragments": len(acc.conflicts),
             "safety_net":        acc.was_safety_net_triggered,
             "assembled":         assembled,
             "indicators":        result.indicator_flags() if result else [],
@@ -1007,7 +1008,7 @@ def write_csv_timeline(
                 path    = ev.get("path", "")
                 command = path if path else "(in-memory)"
                 from .reassembler import block_key as _bk
-                key = _bk(ev)
+                key = _bk(ev, _sb_index)
                 acc = _sb_index.get(key)
                 if acc:
                     safe = _make_safe_key(key)

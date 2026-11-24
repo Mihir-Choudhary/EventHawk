@@ -182,6 +182,11 @@ def details_lines(cov, feature: str) -> list:
         out += [f"  {h}: {st.value}" for h, st in sorted(n.per_host.items())] or ["  no hosts in the loaded logs"]
     inv = inventory_lines(cov)
     out.append("Inputs:")
+    if not cov.inventory.files:
+        # No outcome is known: never claim a complete read from an absence (FUL-01).
+        out += [f"  {x}" for x in inv] or ["  how the input files were read is not known; "
+                                           "check the parse warnings."]
+        return out
     out += [f"  {x}" for x in inv] or ["  every input file was read in full."]
     return out
 

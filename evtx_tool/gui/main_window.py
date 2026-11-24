@@ -3855,11 +3855,49 @@ class _WifiHistoryDialog(QDialog):
 
             elif eid in (8002, 8003):
                 open_list = pending.get(pkey, [])
-                if open_list:
-                    # After supersede there is at most one open session, but pop
-                    # the MOST RECENT (LIFO) so a disconnect always closes the
-                    # latest connect on this interface, never a stale one.
-                    sess = open_list.pop()
+                # Which open session this event ends (Codex FUL-02).  8003
+                # (disconnected) ends a connection; 8002 (failed to connect)
+                # ends only a failed attempt (8004), never a live connection.
+                # Neither ends a session of ANOTHER profile when both name
+                # theirs: a failed attempt to reach B is not A's disconnect.
+                end_ssid = (ed.get("ProfileName") or ed.get("SSIDString") or ed.get("SSID") or "")
+                match = None
+                for i in range(len(open_list) - 1, -1, -1):   # most recent first (LIFO)
+                    p = open_list[i]
+                    if eid == 8002 and p["connect_eid"] != 8004:
+                        continue
+                    if end_ssid and p["ssid"] not in ("", "(hidden)") and p["ssid"] != end_ssid:
+                        continue
+                    match = i
+                    break
+                if match is None and eid == 8002:
+                    # A failed connection with no attempt to end: listed as the
+                    # failure it is, with no duration (it never connected).
+                    reason_raw = ed.get("ReasonCode", "") or ed.get("Reason", "")
+                    try:
+                        reason_int = int(reason_raw, 0) if reason_raw else 0
+                    except (ValueError, TypeError):
+                        reason_int = 0
+                    bssid = _nb(ed.get("BSSID") or ed.get("bssid") or "")
+                    auth = ed.get("AuthenticationAlgorithm", "") or ed.get("Authentication", "")
+                    cipher = ed.get("CipherAlgorithm", "") or ed.get("Cipher", "")
+                    sessions.append({
+                        "ssid": end_ssid or "(hidden)", "bssid": bssid,
+                        "oui_vendor": _WifiHistoryDialog._lookup_oui(bssid) if bssid else "Unknown",
+                        "adapter": ed.get("InterfaceDescription", "") or ed.get("Interface", ""),
+                        "interface_guid": iface, "computer": computer, "host": w["host"],
+                        "connect_ts": ts, "connect_ts_full": ts_full,
+                        "disconnect_ts": "", "disconnect_ts_full": "",
+                        "duration": "Failed to connect", "duration_secs": -1.0,
+                        "auth": auth, "cipher": cipher,
+                        "security_grade": _WifiHistoryDialog._derive_security(auth, cipher),
+                        "channel": 0, "frequency_band": "Unknown", "phy_label": "",
+                        "disconnect_reason": _WifiHistoryDialog._decode_reason(reason_int),
+                        "auth_failures": 0, "connect_eid": 8002,
+                        "anomaly_flags": [], "notes": "",
+                    })
+                if match is not None:
+                    sess = open_list.pop(match)
                     if not open_list:
                         del pending[pkey]
                     reason_raw = ed.get("ReasonCode", "") or ed.get("Reason", "")
@@ -3991,7 +4029,7 @@ class _WifiHistoryDialog(QDialog):
             # Preserve flags already set during pairing (e.g. "no_disconnect")
             # instead of overwriting them with a fresh list.
             flags: list[str] = list(sess.get("anomaly_flags") or [])
-            if sess["connect_eid"] == 8004:
+            if sess["connect_eid"] in (8004, 8002):   # 8002: a failed connection (FUL-02)
                 flags.append("FAILED_ATTEMPT")  # Medium fix: surface 8004 as anomaly
             if sess["security_grade"] == "OPEN":
                 flags.append("OPEN")
@@ -4174,7 +4212,7 @@ class _WifiHistoryDialog(QDialog):
         col_active   = qc("#edf7ed")   # pale green — still connected
 
         for row, s in enumerate(sessions):
-            if s["connect_eid"] == 8004:
+            if s["connect_eid"] in (8004, 8002):
                 row_bg = col_failed
             elif s["security_grade"] == "OPEN":
                 row_bg = col_open
@@ -12029,6 +12067,7 @@ class MainWindow(QMainWindow):
         # audit-5b A5B-PARSE-EXIT).  closeEvent waits for it to end.
         self._retired_hw_workers = self._reap_finished_workers(
             getattr(self, "_retired_hw_workers", []))
+        self._parse_inventory = None     # this parse's outcomes replace the last one's
         self._hw_worker = HeavyweightParseWorker(
             files=files,
             filter_config=None,
@@ -12383,6 +12422,9 @@ class MainWindow(QMainWindow):
         self._act_export.setEnabled(True)
         # Dismiss the "Please Wait" overlay — data is now visible in the table.
         self._close_hw_loading_dialog()
+        from evtx_tool.analysis.coverage import inventory_from_jm_stats
+        self._parse_inventory = inventory_from_jm_stats(
+            getattr(self._hw_worker, "parse_stats", {}) or {})   # FUL-01: outlives the worker
         self._hw_worker = None
         # Profiles ticked when Parse was clicked now filter the view.
         if self._get_checked_profiles():
@@ -14019,6 +14061,7 @@ class MainWindow(QMainWindow):
 
         from evtx_tool.core.filters import empty_filter
         _prev_worker = self._worker
+        self._parse_inventory = None     # this parse's outcomes replace the last one's
         self._worker = ParseWorker(
             files         = files,
             # Everything is parsed; ticked profiles filter the view after
@@ -14299,6 +14342,9 @@ class MainWindow(QMainWindow):
         if attack_summary:
             parts.append(f"ATT&CK: {attack_summary.get('total_tagged',0):,}")
 
+        from evtx_tool.analysis.coverage import inventory_from_outcomes
+        self._parse_inventory = inventory_from_outcomes(
+            getattr(self._worker, "parse_file_outcomes", []) or [])   # FUL-01: outlives the worker
         self._worker = None
 
         # ── Phase 2: Launch background analysis (metadata + optional IOC/Correlate)
@@ -16403,8 +16449,16 @@ class MainWindow(QMainWindow):
     # ── 2.0 data coverage ─────────────────────────────────────────────────────
 
     def _coverage_inventory(self):
-        """The input files and their parse outcomes, for data coverage."""
+        """The input files and their parse outcomes, for data coverage.
+
+        The completion handlers clear the parse worker, so the outcomes are
+        kept in ``_parse_inventory`` when the parse finishes (Codex FUL-01:
+        coverage then saw no inputs and claimed every file was read in full).
+        """
         from evtx_tool.analysis.coverage import inventory_from_jm_stats, inventory_from_outcomes
+        kept = getattr(self, "_parse_inventory", None)
+        if kept is not None:
+            return kept
         if self._hw_model is not None:
             return inventory_from_jm_stats(getattr(getattr(self, "_hw_worker", None), "parse_stats", {}) or {})
         return inventory_from_outcomes(getattr(getattr(self, "_worker", None), "parse_file_outcomes", []) or [])

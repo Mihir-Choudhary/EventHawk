@@ -34,6 +34,9 @@ class ScriptBlockAccumulator:
     computer: str
     fragments: dict[int, ScriptFragment] = field(default_factory=dict)
     # key = MessageNumber (1-based)
+    # Fragments with a number already held but a different text (FUL-03):
+    # kept, stated in the assembly, and the block is then not complete.
+    conflicts: list = field(default_factory=list)
 
     @property
     def expected_total(self) -> Optional[int]:
@@ -55,7 +58,7 @@ class ScriptBlockAccumulator:
     @property
     def is_complete(self) -> bool:
         t = self.expected_total
-        if not t or self.invalid_numbers:
+        if not t or self.invalid_numbers or self.conflicts:
             return False
         return all(i in self.fragments for i in range(1, t + 1))
 
@@ -102,6 +105,11 @@ class ScriptBlockAccumulator:
             f = self.fragments[k]
             parts.append(f"\n[FRAGMENT WITH INVALID MessageNumber {k} (MessageTotal {f.message_total}), "
                          f"RecordID {f.record_id}]\n")
+            parts.append(f.text.rstrip("\x00"))
+        for f in sorted(self.conflicts, key=lambda c: (c.message_number, c.record_id)):
+            parts.append(f"\n[CONFLICTING FRAGMENT {f.message_number} of {f.message_total}, RecordID "
+                         f"{f.record_id}: another record logged a different text under this block ID "
+                         f"and fragment number]\n")
             parts.append(f.text.rstrip("\x00"))
         return "".join(parts)
 
