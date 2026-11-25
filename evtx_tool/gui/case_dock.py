@@ -370,11 +370,18 @@ class CaseDock(QDockWidget):
             # lock is acquired, even if another first save has already ended.
             self._saver.adopt(path, None)
         old, self.path = self.path, path
+        # Nothing set a case's name: every dock title and pack read "Untitled
+        # case" (Claude audit 4, L6-05).  An untitled case takes its file's.
+        old_name = self.case.name
+        if (self.case.name or "").strip() in ("", "Untitled case"):
+            self.case.name = os.path.splitext(os.path.basename(path))[0] or self.case.name
         self.dirty = True
         self.revision += 1
         ok = self._autosave()
         if not ok:
-            self.path = old
+            self.path, self.case.name = old, old_name
+        else:
+            self._render()
         return ok
 
     def _ask_discard(self) -> bool:

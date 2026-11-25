@@ -115,6 +115,7 @@ _FILE_EIDS     = frozenset({11, 15, 4663, 4656, 4660})
 _REG_EIDS      = frozenset({13, 4656, 4657, 4660, 4663})
 _NET_EIDS      = frozenset({3, 4624, 4625, 4648, 4776, 5140, 5145})
 _URL_EIDS      = frozenset({4688, 1, 4104})          # cmdline + PS scriptblock
+_SCRIPT_EIDS   = frozenset({4104})                   # PS script text: addresses too (L5-07)
 _PIPE_EIDS     = frozenset({17, 18})                  # Sysmon named pipes
 # 7045 (System) and 4697 (Security, "A service was installed"): 4697 alone
 # gave nothing (Gemini audit GEM3-04).
@@ -366,9 +367,15 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
                     _a(st_users, u)
 
         # ── IP address fields ─────────────────────────────────────────────
-        for ipfield in ("IpAddress", "SourceNetworkAddress", "CallerIPAddress",
-                        "RemoteAddress", "WorkstationName", "DestinationIp",
-                        "SourceIp", "ClientAddress"):
+        # Firewall (5156 / 5158 SourceAddress, DestAddress), RdpCoreTS 131
+        # ClientIP ("ip:port") and RemoteConnectionManager 1149 Param3 were
+        # not read (Claude audit 4, L5-07).
+        _ipfields = ("IpAddress", "SourceNetworkAddress", "CallerIPAddress",
+                     "RemoteAddress", "WorkstationName", "DestinationIp",
+                     "SourceIp", "ClientAddress", "SourceAddress", "DestAddress", "ClientIP")
+        if eid == 1149 and "remoteconnectionmanager" in str(ev.get("provider") or "").lower():
+            _ipfields = _ipfields + ("Param3",)
+        for ipfield in _ipfields:
             val = str(ed.get(ipfield, "") or "")
             if val:
                 for ip in _RE_IPv4.findall(val):
@@ -437,21 +444,25 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
                         _a(st_md5, m.lower())
 
         # ── Full-text scan for IPs/domains in free-form fields ────────────
-        if eid in _NET_EIDS or eid in _PROCESS_EIDS:
+        if eid in _NET_EIDS or eid in _PROCESS_EIDS or eid in _SCRIPT_EIDS:
             # Version fields hold four-part numbers, not addresses; a dotted
             # number inside a longer one is an OID / version fragment, and a
             # name that goes on as a longer dotted name is a .NET namespace
             # ("System.Net.WebClient"), not a domain (Claude audit 4, L5-09:
             # 12 of the 24 amber IPv4 rows were such fragments).
-            text = " ".join(str(v)[:2000] for k, v in ed.items()
-                            if v and "version" not in str(k).lower())[:4000]
+            # 2,000 characters a field / 4,000 in all hid an address after
+            # 2,100 characters of a command line (L5-07): 64k a field now.
+            text = " ".join(str(v)[:65536] for k, v in ed.items()
+                            if v and "version" not in str(k).lower())[:262144]
             for m in _RE_IPv4.finditer(text):
                 if _in_longer_dotted(text, m.start(), m.end(), digits=True):
                     continue
                 c = _clean_ip(m.group(0))
                 if c:
                     _a(st_ipv4, c)
-            for m in _RE_DOMAIN.finditer(text):
+            # Script text gives addresses only: its dotted names are mostly
+            # code ("event.id", "rect.top"), measured on the attack samples.
+            for m in (() if eid in _SCRIPT_EIDS else _RE_DOMAIN.finditer(text)):
                 dom = m.group(0)
                 # A file name in a path (after a backslash) or a Windows .com
                 # program is not a domain.

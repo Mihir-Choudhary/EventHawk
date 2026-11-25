@@ -401,6 +401,10 @@ class PSExtractor:
                         from .event_parsers import _extract_encoded_command
                         parsed["encoded_command"] = _extract_encoded_command(str(parsed["host_application"]))
                     if parsed:  # parsers return {} on malformed records
+                        # Its own file: the exports named only the files of the
+                        # whole run, so an event with no session could not be
+                        # told to a host or file (Codex audit 4, C8-03).
+                        parsed.setdefault("source_file", src)
                         buckets[eid].append(parsed)
 
             except Exception as exc:

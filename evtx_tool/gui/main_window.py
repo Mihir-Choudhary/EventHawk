@@ -163,6 +163,19 @@ def unique_display_names(paths) -> dict:
     return out
 
 
+def _scale_detail_pt(html: str) -> str:
+    """The detail pane's inline font sizes at the View > Text Size level: they
+    stayed 9 pt / 8 pt at 200 % while every control was 18 pt (Claude audit
+    4, L7-04)."""
+    import re
+    from evtx_tool.gui import text_size as _TS
+    k = _TS.current() / 100.0
+    if abs(k - 1.0) < 1e-9:
+        return html
+    return re.sub(r"font-size:\s*(\d+(?:\.\d+)?)pt",
+                  lambda m: f"font-size:{float(m.group(1)) * k:.1f}pt", html)
+
+
 def _relayout(model) -> None:
     """Tell the views a display-only change (time zone, precision) re-renders
     every row.  layoutChanged must follow layoutAboutToBeChanged: a filter
@@ -9389,7 +9402,7 @@ class MainWindow(QMainWindow):
         # While open the panel never gets narrower than its controls (it used
         # to shrink with the window and clip its own buttons on a laptop
         # screen); folded, it is just the toggle strip.
-        wrapper.setMinimumWidth(self._PANEL_OPEN_MIN_WIDTH)
+        wrapper.setMinimumWidth(self._panel_open_min_width())
         self._left_panel_wrapper = wrapper   # stored for animation
 
         hbox = QHBoxLayout(wrapper)
@@ -9401,6 +9414,7 @@ class MainWindow(QMainWindow):
         self._left_panel_scroll.setMinimumWidth(0)  # let the layout shrink it when wrapper collapses
         # No explicit maximumWidth on the scroll area — the wrapper's maxWidth drives sizing
         hbox.addWidget(self._left_panel_scroll)
+        wrapper.setMinimumWidth(self._panel_open_min_width())   # its controls at this text size (L7-05)
 
         # ── Collapse / expand toggle button (right edge of left panel) ────
         self._btn_panel_toggle = QPushButton()
@@ -9455,7 +9469,10 @@ class MainWindow(QMainWindow):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # As needed, not always off: at 175 % and more the Stop button sat
+        # outside the viewport with no way to scroll to it (Claude audit 4,
+        # L7-05).
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
 
         container = QWidget()
         container.setObjectName("leftPanel")
@@ -16754,6 +16771,12 @@ class MainWindow(QMainWindow):
                 dock.case.coverage = " ".join(lines)
                 from evtx_tool.gui.models import display_zone_label
                 dock.case.timezone = display_zone_label()     # the zone the pack's times are in (FH-08)
+                # The evidence it was made from: every pack read "Input files:
+                # not recorded" / "Analyses run: not recorded" (Claude audit 4,
+                # L6-04).  Not hashed: hashing a large collection here would
+                # freeze the window, and the pack shows no hash when absent.
+                dock.case.inputs = self._case_inputs()
+                dock.case.analyses = self._case_analyses()
                 paths = export_case_pack(dock.case, self._case_context(), folder, ("html", "pdf", "json"),
                                          coverage_lines=lines, sysmon=sysmon)
                 self._set_status(f"Case pack written: {len(paths)} file(s) in {folder}")
@@ -16766,11 +16789,61 @@ class MainWindow(QMainWindow):
                     done(exc)
         self.current_coverage(_go)
 
+    def _case_inputs(self) -> list:
+        """{name, size, modified[, note]} for every input of the loaded parse."""
+        from datetime import datetime, timezone as _tz
+        errs = {}
+        inv = getattr(self, "_parse_inventory", None)
+        for f in (getattr(inv, "files", None) or []):
+            if getattr(f, "error", None):
+                errs[os.path.normcase(os.path.abspath(f.path))] = f.error
+        out = []
+        for p in getattr(self, "_last_parsed_files", None) or []:
+            item = {"name": p}
+            try:
+                st = os.stat(p)
+                item["size"] = st.st_size
+                item["modified"] = datetime.fromtimestamp(st.st_mtime, _tz.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            except OSError as exc:
+                item["size"], item["modified"] = "?", "?"
+                item["note"] = f"no longer readable: {exc}"
+            why = errs.get(os.path.normcase(os.path.abspath(p)))
+            if why:
+                item["note"] = f"not read: {why}"
+            out.append(item)
+        return out
+
+    def _case_analyses(self) -> list:
+        """The analyses that ran on the loaded events."""
+        out = [f"Parsed in {'Juggernaut' if self._hw_model is not None else 'Normal'} mode"]
+        if getattr(self, "_iocs_ran", False):
+            out.append("IOC extraction")
+        if getattr(self, "_chains_ran", False):
+            out.append("Correlation")
+        if getattr(self, "_attack_summary", None) is not None:
+            out.append("ATT&CK mapping")
+        return out
+
     def _on_export_case_pack(self) -> None:
         from PySide6.QtWidgets import QFileDialog
         folder = QFileDialog.getExistingDirectory(self, "Folder for the case pack")
-        if folder:
-            self._export_case_pack_to(folder)
+        if not folder:
+            return
+        # A pack of the same name there was replaced with no question (Claude
+        # audit 4, L6-05): ask first.
+        from evtx_tool.output.case_sections import _safe
+        base = os.path.join(folder, f"{_safe(self._case_dock.case.name)}-case-pack")
+        there = [base + ext for ext in (".html", ".pdf", ".json") if os.path.exists(base + ext)]
+        if there:
+            from PySide6.QtWidgets import QMessageBox
+            ans = QMessageBox.question(
+                self, "Replace the case pack?",
+                f"This folder already has a case pack named {os.path.basename(base)} "
+                f"({len(there)} file(s)). Replace it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        self._export_case_pack_to(folder)
 
     def _case_context(self):
         from evtx_tool.core.evidence_ref import ResolveContext
@@ -17116,8 +17189,8 @@ class MainWindow(QMainWindow):
                 events=events,
                 do_ioc=do_ioc,
                 do_correlate=do_corr,
-                do_hayabusa=do_hayabusa and bool(self._hayabusa_path),
-                hayabusa_path=self._hayabusa_path,
+                do_hayabusa=do_hayabusa,
+                hayabusa_path=self._hayabusa_path or "",
                 evtx_paths=getattr(self, "_last_parsed_files", []) or [],
             )
             self._refresh_analysis_placeholders()
@@ -17149,7 +17222,10 @@ class MainWindow(QMainWindow):
         extra RAM.  IOC/Correlation need the event list rebuilt from Parquet,
         so they are gated on available memory and run on a worker.
         """
-        do_hayabusa = self._chk_hayabusa.isChecked() and bool(self._hayabusa_path)
+        # Ticked is requested, program or not: without a program the worker
+        # reports "Hayabusa was not found ... NOT run", as Normal mode does;
+        # "ticked and a program" dropped the request silently (Codex C8-01).
+        do_hayabusa = self._chk_hayabusa.isChecked()
         do_ioc      = self._chk_ioc.isChecked()
         do_corr     = self._chk_correlate.isChecked()
 
@@ -17178,7 +17254,7 @@ class MainWindow(QMainWindow):
                 do_ioc=False,
                 do_correlate=False,
                 do_hayabusa=True,
-                hayabusa_path=self._hayabusa_path,
+                hayabusa_path=self._hayabusa_path or "",
                 evtx_paths=evtx_files,
             )
 
@@ -17705,8 +17781,9 @@ class MainWindow(QMainWindow):
     def _render_event_detail(self, ev: dict) -> None:
         # Skip re-render when the same event + display mode is already shown.
         from evtx_tool.gui.models import _tz_state as _tzs
+        from evtx_tool.gui import text_size as _TS
         detail_key = (ev.get("record_id"), ev.get("source_file"), self._detail_full_mode,
-                      _tzs.get("version", 0))
+                      _tzs.get("version", 0), _TS.current())
         if detail_key == self._last_detail_key:
             return
         self._last_detail_key = detail_key
@@ -17805,7 +17882,7 @@ class MainWindow(QMainWindow):
                 + "<br>".join(lines)
                 + "</div>"
             )
-            self._detail_browser.setHtml(html)
+            self._detail_browser.setHtml(_scale_detail_pt(html))
             return
 
         # ── SYSTEM METADATA ───────────────────────────────────────────────────
@@ -17949,7 +18026,7 @@ class MainWindow(QMainWindow):
             + "<br>".join(lines)
             + "</div>"
         )
-        self._detail_browser.setHtml(html)
+        self._detail_browser.setHtml(_scale_detail_pt(html))
 
     def _on_theme_changed(self, name: str) -> None:
         """Switch the colour theme live and remember it for the next launch."""
@@ -20148,6 +20225,21 @@ class MainWindow(QMainWindow):
     _RAIL_WIDTH = 24                # the toggle strip; all that shows when folded
     _PANEL_OPEN_MIN_WIDTH = 276 + _RAIL_WIDTH
 
+    def _panel_open_min_width(self) -> int:
+        """The open panel's width floor: its controls' own minimum at the
+        current text size (it was a fixed 276 px, so at 150-200 % the panel
+        clipped its buttons, Stop among them; Claude audit 4, L7-05)."""
+        need = 276
+        sc = getattr(self, "_left_panel_scroll", None)
+        try:
+            inner = sc.widget() if sc is not None else None
+            if inner is not None:
+                need = max(need, inner.minimumSizeHint().width()
+                           + sc.verticalScrollBar().sizeHint().width() + 2 * sc.frameWidth())
+        except RuntimeError:
+            pass
+        return need + self._RAIL_WIDTH
+
     def _fold_panel_for_room(self) -> None:
         if self._panel_open and self.width() < self._FOLD_PANEL_BELOW_WIDTH:
             self._toggle_left_panel(persist=False)
@@ -20177,7 +20269,7 @@ class MainWindow(QMainWindow):
         if self._panel_open:
             # ── Collapsing ────────────────────────────────────────────────
             # Snapshot the full wrapper width so we can restore it later
-            self._panel_stored_width = max(wrapper.width(), self._PANEL_OPEN_MIN_WIDTH)
+            self._panel_stored_width = max(wrapper.width(), self._panel_open_min_width())
             start_val = self._panel_stored_width
             end_val   = self._RAIL_WIDTH   # collapse to the toggle strip
             wrapper.setMinimumWidth(self._RAIL_WIDTH)
@@ -20201,7 +20293,7 @@ class MainWindow(QMainWindow):
             # remains freely draggable to resize the panel
             def _opened(w=wrapper):
                 w.setMaximumWidth(16_777_215)
-                w.setMinimumWidth(self._PANEL_OPEN_MIN_WIDTH)
+                w.setMinimumWidth(self._panel_open_min_width())
             anim.finished.connect(_opened)
         else:
             # Folded, the strip belongs to the arrow alone: the panel's own
@@ -20239,7 +20331,7 @@ class MainWindow(QMainWindow):
         if not was_open:
             wrapper = self._left_panel_wrapper
             # Snapshot the settled geometry before collapsing
-            self._panel_stored_width = max(wrapper.width(), self._PANEL_OPEN_MIN_WIDTH)
+            self._panel_stored_width = max(wrapper.width(), self._panel_open_min_width())
             wrapper.setMinimumWidth(self._RAIL_WIDTH)
             wrapper.setMaximumWidth(self._RAIL_WIDTH)   # collapse to the toggle strip instantly
             self._left_panel_scroll.setVisible(False)
@@ -21426,6 +21518,24 @@ class MainWindow(QMainWindow):
         act = getattr(self, "_text_size_acts", {}).get(new)
         if act is not None:
             act.setChecked(True)
+        try:
+            if getattr(self, "_panel_open", True) and getattr(self, "_left_panel_wrapper", None) is not None:
+                # Now and once the new font has re-laid out the controls (L7-05).
+                def _fit_panel():
+                    try:
+                        if getattr(self, "_panel_open", True):
+                            self._left_panel_wrapper.setMinimumWidth(self._panel_open_min_width())
+                    except RuntimeError:
+                        pass
+                _fit_panel()
+                QTimer.singleShot(0, _fit_panel)
+                QTimer.singleShot(150, _fit_panel)
+        except Exception:                            # noqa: BLE001
+            logger.debug("panel width after text size failed", exc_info=True)
+        try:
+            self._refresh_detail_for_selection()     # its sizes follow Text Size (L7-04)
+        except Exception:                            # noqa: BLE001
+            logger.debug("detail refresh after text size failed", exc_info=True)
         self._set_status(f"Text size: {new}%")
 
     def _on_grid_lines(self, on: bool) -> None:

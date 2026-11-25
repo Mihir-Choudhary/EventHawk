@@ -690,7 +690,8 @@ def _conditions_pass(event: dict, conditions: "list[dict]", cs: bool) -> bool:
             # logging service (Sysmon, lsass): matching it too made "ProcessId
             # equals 888" match every event Sysmon logged (Gemini 3-17).
             primary = event.get(dual)          # an integer 0 stays "0"
-        candidates: list[str] = [_low(c) for c in condition_candidates(primary)]
+        _raw_cands = list(condition_candidates(primary))
+        candidates: list[str] = [_low(c) for c in _raw_cands]
 
         # Pre-compute value variants for known fields (hex/decimal + symbolic)
         variants: "frozenset[str] | None" = None
@@ -784,12 +785,10 @@ def _conditions_pass(event: dict, conditions: "list[dict]", cs: bool) -> bool:
                 # Invalid regex: drop the event (matches the proxy's
                 # behaviour of treating an unparseable regex as no match).
                 return False
-            hit = False
-            for fv in candidates:
-                if pat.search(fv) is not None:
-                    hit = True
-                    break
-            if not hit:
+            # The value as logged: the pattern is already case-insensitive,
+            # and lowercasing first changed "İ" into two characters, so
+            # "^\w+$" lost a word of letters (Codex audit 4, C3-02).
+            if not any(pat.search(fv) is not None for fv in _raw_cands):
                 return False
         elif op in ("greater than", "less than"):
             target = condition_number(raw_val)
@@ -1174,7 +1173,9 @@ def _text_search_matches(event: dict, terms: list[str], mode: str,
     # it does there.
     fragments: list[str] = [adv_search_haystack(event)]
 
-    if not case_sensitive:
+    if not case_sensitive and not regex:
+        # Lowercased for the plain-text test only: a regex is compiled with
+        # IGNORECASE and must see the text as logged (Codex audit 4, C3-02).
         fragments = [f.lower() for f in fragments]
 
     if regex:

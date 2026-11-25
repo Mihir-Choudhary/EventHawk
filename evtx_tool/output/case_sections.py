@@ -68,7 +68,8 @@ def build(case, ctx=None, coverage_lines=None, sysmon: str | None = None) -> Cas
     state = {k: _STATE.get(v.state, v.state) for k, v in res.items()}
     secs = []
     inputs = "; ".join(f"{i.get('name', '')} ({i.get('size', '?')} bytes, modified {i.get('modified', '?')}"
-                       + (f", SHA-256 {i['sha256']}" if i.get("sha256") else "") + ")"
+                       + (f", SHA-256 {i['sha256']}" if i.get("sha256") else "")
+                       + (f"; {i['note']}" if i.get("note") else "") + ")"
                        for i in case.inputs) or "not recorded"
     secs.append(Section("Case", header=["Field", "Value"], rows=[
         ["Case", case.name], ["Analyst", case.analyst or "not set"], ["Created (UTC)", case.created],

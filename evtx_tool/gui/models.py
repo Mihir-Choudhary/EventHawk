@@ -2378,6 +2378,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
                     primary = ev.get(_dual)
                 # A repeated <Data Name> (a list): each value (Gemini 3-06).
                 candidates.extend(_condition_candidates(primary))
+                raw_candidates = list(candidates)      # for regex: as logged (C3-02)
                 if not self._adv_case_sensitive:
                     candidates = [c.lower() for c in candidates]
                 cv = cond["value"]
@@ -2429,7 +2430,9 @@ class EventFilterProxyModel(QSortFilterProxyModel):
                         return False
                 elif op == "regex":
                     pat = cond.get("compiled")
-                    if pat and not _any_match(lambda fv: pat.search(fv) is not None):
+                    # Compiled with IGNORECASE: search the value as logged, not
+                    # the lowercased copy (Codex audit 4, C3-02).
+                    if pat and not any(pat.search(fv) is not None for fv in raw_candidates):
                         return False
                 elif op in ("greater than", "less than"):
                     # Hex ("0x1bc") is a number too (Gemini audit 3-16).

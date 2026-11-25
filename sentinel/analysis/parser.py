@@ -810,7 +810,12 @@ def find_relevant_evtx_files(
             "folder first and point Sentinel at the copy."
         )
 
-    return relevant
+    # A file that could not be scanned is passed on, not dropped: the parse
+    # then records it as failed (exit 1, its hash and failure in the
+    # report), as for an explicit path.  The folder route exited 0 with the
+    # file missing from the report (Codex audit 4, C7-03).
+    keep = set(relevant) | set(failed)
+    return [p for p in all_evtx if p in keep]
 
 
 def _scan_file_for_target_ids(path: Path, evtx_mod) -> set[int]:

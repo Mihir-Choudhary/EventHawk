@@ -221,11 +221,7 @@ def run_hayabusa(
         dets = parse_hayabusa_jsonl(output_path, problems=problems)
         _orig = _STAGED_ORIGINALS.get(tmp_dir) if tmp_dir else None
         if _orig:
-            for d in dets:
-                sf = str(d.get("source_file") or "")
-                o = _orig.get(os.path.basename(sf.replace("\\", "/")).lower())
-                if o:
-                    d["source_file"] = o
+            remap_staged_sources(dets, _orig)
         return dets
 
     finally:
@@ -322,6 +318,29 @@ def _get_creation_flags() -> int:
     if sys.platform == "win32":
         return subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
     return 0
+
+
+def remap_staged_sources(dets: list, originals: dict) -> None:
+    """Point detections and their events at the analyst's input files, not
+    the staged copies (deleted after the run).
+
+    Only the chain-level ``source_file`` was remapped; the path is on each
+    event (Codex audit 4, C8-02: 0 of 2 source paths named an input, 0 of 2
+    existed).  The staged path is kept as ``staged_source_file``.
+    """
+    def _orig(sf):
+        return originals.get(os.path.basename(str(sf or "").replace("\\", "/")).lower())
+    for d in dets:
+        o = _orig(d.get("source_file"))
+        if o:
+            d["source_file"] = o
+        for ev in d.get("events") or ():
+            if not isinstance(ev, dict):
+                continue
+            o = _orig(ev.get("source_file"))
+            if o:
+                ev["staged_source_file"] = ev.get("source_file")
+                ev["source_file"] = o
 
 
 def parse_hayabusa_jsonl(jsonl_path: str, problems: list | None = None) -> list[dict]:

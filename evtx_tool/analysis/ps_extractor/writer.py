@@ -716,6 +716,10 @@ def write_json_export(
             "event_record_id": ev.get("event_record_id", 0),
             "timestamp":       _fmt_ts(ev.get("timestamp", "")),
             "pid":             ev.get("pid", ""),
+            # Which host and file: 0 of 79 real unsessioned events had them
+            # (Codex audit 4, C8-03).
+            "computer":        ev.get("computer", ""),
+            "source_file":     ev.get("source_file", ""),
         }
         if eid == 400:
             base.update({
@@ -939,9 +943,10 @@ def write_csv_timeline(
         "timestamp", "event_id", "event_type", "pid",
         "session_id", "user_sid", "user_name",
         "command", "script_block_id", "script_block_file", "detail",
+        "computer", "source_file",          # each row's host and file (C8-03)
     ]
     # Approximate column widths (characters)
-    COL_WIDTHS = [22, 10, 16, 10, 38, 24, 20, 35, 38, 20, 55]
+    COL_WIDTHS = [22, 10, 16, 10, 38, 24, 20, 35, 38, 20, 55, 20, 40]
 
     wb = Workbook()
     ws = wb.active
@@ -1023,6 +1028,7 @@ def write_csv_timeline(
             all_rows.append((
                 ts, eid, etype, pid, s_id, usid, uname,
                 command, sbid, sb_href, detail,
+                ev.get("computer", ""), ev.get("source_file", ""),
             ))
 
     all_rows.sort(key=lambda r: r[0])
@@ -1041,6 +1047,8 @@ def write_csv_timeline(
             _sanitize(row_data[8]),                        # script_block_id
             "Open Script Block" if row_data[9] else "",   # script_block_file (text; hyperlink set below)
             _sanitize(row_data[10], max_len=_DETAIL_MAX), # detail
+            _sanitize(row_data[11]),                       # computer
+            _sanitize(row_data[12]),                       # source_file
         ])
         # A value starting with '=' is text, not a formula (openpyxl would
         # store it as one): exact value, no apostrophe needed in a workbook.
