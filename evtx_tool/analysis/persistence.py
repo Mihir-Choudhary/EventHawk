@@ -56,7 +56,7 @@ STARTUP_DIR = "\\start menu\\programs\\startup\\"
 
 _IDS = {
     SCM: {7045, 7040},
-    SECURITY: {4697, 4698, 4699, 4700, 4701, 4702, 4720, 4722, 4724, 4738, 4728, 4729, 4732, 4733, 4756, 4757,
+    SECURITY: {4697, 4698, 4699, 4700, 4701, 4702, 4720, 4722, 4724, 4726, 4738, 4728, 4729, 4732, 4733, 4756, 4757,
                4657},
     TASKSCHED: {106, 140, 141},
     WMI: {5861},
@@ -257,10 +257,13 @@ def _classify(ev):
         name = _s(ed, "TaskName")
         act = {106: "created", 141: "deleted"}.get(e, "modified")
         return "tasks", (name.lower(),), name, act, "", _s(ed, "UserContext") or _s(ed, "UserName"), None
-    if p == SECURITY and e in (4720, 4722, 4724, 4738):
+    if p == SECURITY and e in (4720, 4722, 4724, 4726, 4738):
         name = f"{_s(ed, 'TargetDomainName')}\\{_s(ed, 'TargetUserName')}".strip("\\")
         key = (_s(ed, "TargetSid").upper() or name.lower(),)
-        return "accounts", key, name, "created" if e == 4720 else "modified", "", _s(ed, "SubjectUserName"), None
+        # 4726: the account was deleted (Claude audit 4, L4-02: not read, so a
+        # created-then-deleted account read "created").
+        act = {4720: "created", 4726: "deleted"}.get(e, "modified")
+        return "accounts", key, name, act, "", _s(ed, "SubjectUserName"), None
     if p == SECURITY and e in (4728, 4729, 4732, 4733, 4756, 4757):
         member = _s(ed, "MemberName") if _s(ed, "MemberName") not in ("", "-") else _s(ed, "MemberSid")
         name = f"{member} → {_s(ed, 'TargetUserName')}"

@@ -1310,8 +1310,14 @@ def _rule_logonid_privesc(idx: _EventIndex, session_idx: _LogonSessionIndex) -> 
     chains: list[dict] = []
 
     # Service (Type 5) and Batch (Type 4) logons always receive dangerous privileges
-    # at startup — same rationale as the time-window rule above.
-    _SKIP_TYPES = frozenset({"4", "5"})
+    # at startup — same rationale as the time-window rule above.  Unlock (7)
+    # reuses the session it unlocks, already reported (Claude audit 4, L5-05:
+    # 16 of 55 benign-laptop chains).
+    _SKIP_TYPES = frozenset({"4", "5", "7"})
+    # An administrator signing in at the keyboard gets the admin token: not
+    # escalation by itself.  Medium for local interactive logons (2, 11);
+    # High stays for network / remote / other logons (L5-05).
+    _LOCAL_TYPES = frozenset({"2", "11"})
 
     for lid, session in session_idx.sessions.items():
         logon_ev = session.get("logon")
@@ -1345,7 +1351,7 @@ def _rule_logonid_privesc(idx: _EventIndex, session_idx: _LogonSessionIndex) -> 
         chains.append(_chain(
             name        = "Logon + Dangerous Privileges (LogonId-Confirmed)",
             tactic      = "Privilege Escalation",
-            severity    = "high",
+            severity    = "medium" if logon_type in _LOCAL_TYPES else "high",
             description = (
                 f"Logon (4624 {type_label}) linked to dangerous privilege assignment (4672) "
                 f"via LogonId {_logon_id_text(logon_ev)} for '{user}' on {computer}. "

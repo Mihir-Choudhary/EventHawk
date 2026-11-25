@@ -247,7 +247,13 @@ class HostPower:
             for m in sorted((m for m in ms if m[0] == "boot"), key=lambda m: (m[1], m[2])):
                 if boots:
                     p = boots[-1]
-                    if ((m[1] - p[2]).total_seconds() <= _MERGE_SECS
+                    # A boot writes ONE Kernel-General 12: two at different
+                    # times are two boots (a crash and a restart minutes
+                    # apart were one "On" period, the crash hidden: Claude
+                    # audit 4, L2-03).  Identical copies still merge.
+                    two_boots = (m[3] == "Kernel-General 12" and "Kernel-General 12" in p[3].split(" + ")
+                                 and (m[1], m[2]) != (p[1], p[2]))
+                    if ((m[1] - p[2]).total_seconds() <= _MERGE_SECS and not two_boots
                             and not any(p[2] < d[1] <= m[1] for d in downs)):
                         lbl = p[3] if p[3] == m[3] or m[3] in p[3].split(" + ") else f"{p[3]} + {m[3]}"
                         boots[-1] = ("boot", min(p[1], m[1]), max(p[2], m[2]), lbl)

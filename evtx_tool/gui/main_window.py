@@ -3885,6 +3885,20 @@ class _WifiHistoryDialog(QDialog):
                         else:
                             prev["duration"] = "Unavailable (no disconnect logged)"
                             prev["anomaly_flags"].append("no_disconnect")
+                            # A restart before the next connect ended it at
+                            # the latest: say so (Claude audit 4, L2-05; the
+                            # last open session already did).  No duration.
+                            _h = prev.get("host", prev["computer"])
+                            _st = prev.get("connect_ts_full") or prev["connect_ts"]
+                            # Whether a restart came before the next connect;
+                            # the note is the open one ("connected until the
+                            # shutdown at the latest"): its end is not logged.
+                            _res = _power.assess(_h, _st, sess.get("connect_ts_full") or sess["connect_ts"])
+                            if _res is not None and _res.get("kind") != "uncertain_sleep":
+                                _open = _power.assess(_h, _st, None)
+                                prev["notes"] = (_open or _res)["note"]
+                                prev["duration"] = "Unavailable (host restarted, no disconnect logged)"
+                                prev["anomaly_flags"].append("reboot_between")
                         prev["duration_secs"] = -1.0
                         sessions.append(prev)
                     open_list.clear()
@@ -14562,10 +14576,23 @@ class MainWindow(QMainWindow):
                 + "\n".join(f"  • {k}: {v}" for k, v in _an_errs.items()),
             )
             return
+        self._set_status(f"Loaded {n_events:,} events" + self._files_read_text(), stats="  |  ".join(parts))
+
+    def _files_read_text(self) -> str:
+        """ " from N files", or " from R of N files (incomplete)" when not every
+        input was read: it counted the inputs handed to the parse, so after a
+        Stop or a skipped file it still said "from 129 files" (Claude audit 4,
+        L7-03)."""
         _nf = len(getattr(self, "_last_parsed_files", None) or [])
-        self._set_status(f"Loaded {n_events:,} events"
-                         + (f" from {_nf:,} file{'s' if _nf != 1 else ''}" if _nf else ""),
-                         stats="  |  ".join(parts))
+        if not _nf:
+            return ""
+        inv = getattr(self, "_parse_inventory", None)
+        read = None
+        if inv is not None and getattr(inv, "files", None) is not None:
+            read = sum(1 for f in inv.files if not f.error and f.path != "[Juggernaut storage]")
+        if read is not None and read < _nf:
+            return f" from {read:,} of {_nf:,} files (incomplete)"
+        return f" from {_nf:,} file{'s' if _nf != 1 else ''}"
 
     @Slot(str)
     def _on_analysis_error(self, msg: str) -> None:
