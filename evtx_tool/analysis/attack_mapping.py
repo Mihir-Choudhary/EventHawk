@@ -147,28 +147,37 @@ _SYSMON_PROVIDER = "microsoft-windows-sysmon"
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def get_attack_tags(event_id: int, provider: str = "") -> list[dict]:
-    """Return ATT&CK tags for a given event_id. Returns empty list if unmapped."""
-    # Low-numbered Sysmon IDs (1-25) clash with Security IDs.
-    # Only apply Sysmon mapping when provider is Sysmon.
-    if event_id <= 25:
-        if _SYSMON_PROVIDER in provider.lower():
-            return ATTACK_MAP.get(event_id, [])
-        else:
-            # For non-Sysmon sources, skip low-number generic mappings
-            # (event IDs 1-25 are only meaningful in Sysmon context)
-            return []
-    # The other IDs mean what the map says only from the provider that
-    # defines them: a 1102 from the RDP client log is not "audit log cleared",
-    # a 7045 from an application is not a new service (Gemini audit 7-05).
-    # An event with no provider is not filtered (it cannot be told apart).
+def provider_defines(event_id: int, provider: str = "") -> bool:
+    """Whether *provider* is the one that defines what *event_id* means.
+
+    Low-numbered Sysmon IDs (1-25) clash with Security IDs: only Sysmon's
+    count.  The other IDs mean what the map says only from the provider that
+    defines them: a 1102 from the RDP client log is not "audit log cleared",
+    a 7045 from an application is not a new service (Gemini audit 7-05).  An
+    event with no provider is not filtered (it cannot be told apart).  Used
+    for the sigma tags too (Claude audit 4, L5-10: 38 real EventSystem 4625
+    events were tagged "Brute Force").
+    """
+    try:
+        event_id = int(event_id)
+    except (TypeError, ValueError):
+        return False
     p = (provider or "").lower()
+    if event_id <= 25:
+        return _SYSMON_PROVIDER in p
     if p:
         scope = _EID_PROVIDER.get(event_id)
         if scope is None and 4600 <= event_id <= 4999:
             scope = ("security-auditing",)
         if scope is not None and not any(s in p for s in scope):
-            return []
+            return False
+    return True
+
+
+def get_attack_tags(event_id: int, provider: str = "") -> list[dict]:
+    """Return ATT&CK tags for a given event_id. Returns empty list if unmapped."""
+    if not provider_defines(event_id, provider):
+        return []
     return ATTACK_MAP.get(event_id, [])
 
 
@@ -179,6 +188,11 @@ _EID_PROVIDER: dict[int, tuple] = {
     7045: ("service control manager",),
     7040: ("service control manager",),
     4104: ("powershell",),                    # Windows PowerShell and PowerShell 7
+    7034: ("service control manager",),
+    7035: ("service control manager",),
+    7036: ("service control manager",),
+    # File-share audit events (Security log, outside 4600-4999) (L5-10).
+    **{_e: ("security-auditing",) for _e in range(5140, 5146)},
 }
 
 
@@ -206,37 +220,22 @@ def enrich_and_summarize(events: list[dict]) -> dict:
 
     Returns the same dict shape as build_attack_summary().
     """
-    by_tactic: dict[str, int]    = {}
-    by_technique: dict[str, dict] = {}
-    total_tagged = 0
+    acc = TagSummary()
 
     for ev in events:
         # Sigma rules take precedence for covered event IDs (field-level conditions).
         # Falls back to the static ATTACK_MAP for uncovered event IDs.
-        sigma_result = get_sigma_tags(ev)
+        sigma_result = (get_sigma_tags(ev)
+                        if provider_defines(ev.get("event_id", 0), ev.get("provider", "")) else [])
         if sigma_result is not None:
             tags = sigma_result
         else:
             tags = get_attack_tags(ev.get("event_id", 0), ev.get("provider", ""))
         ev["attack_tags"] = tags
         apply_context_rules(ev)          # lineage, entropy, confidence scoring
-        tags = ev["attack_tags"]         # re-read — context may have modified it
-        if tags:
-            total_tagged += 1
-            for tag in tags:
-                tactic = tag["tactic"]
-                tid    = tag["tid"]
-                name   = tag["name"]
-                by_tactic[tactic] = by_tactic.get(tactic, 0) + 1
-                if tid not in by_technique:
-                    by_technique[tid] = {"name": name, "tactic": tactic, "count": 0}
-                by_technique[tid]["count"] += 1
+        acc.add(ev["attack_tags"])       # re-read — context may have modified it
 
-    return {
-        "by_tactic":    by_tactic,
-        "by_technique": by_technique,
-        "total_tagged": total_tagged,
-    }
+    return acc.result()
 
 
 def build_attack_summary(events: list[dict]) -> dict:
@@ -250,27 +249,73 @@ def build_attack_summary(events: list[dict]) -> dict:
           "total_tagged":  int,
         }
     """
-    by_tactic: dict[str, int] = {}
-    by_technique: dict[str, dict] = {}
-    total_tagged = 0
-
+    acc = TagSummary()
     for ev in events:
-        tags = ev.get("attack_tags") or get_attack_tags(
+        acc.add(ev.get("attack_tags") or get_attack_tags(
             ev.get("event_id", 0), ev.get("provider", "")
-        )
-        if tags:
-            total_tagged += 1
-            for tag in tags:
-                tactic = tag["tactic"]
-                tid    = tag["tid"]
-                name   = tag["name"]
-                by_tactic[tactic] = by_tactic.get(tactic, 0) + 1
-                if tid not in by_technique:
-                    by_technique[tid] = {"name": name, "tactic": tactic, "count": 0}
-                by_technique[tid]["count"] += 1
+        ))
+    return acc.result()
 
-    return {
-        "by_tactic":    by_tactic,
-        "by_technique": by_technique,
-        "total_tagged": total_tagged,
-    }
+
+class TagSummary:
+    """Counts EVENTS per tactic and technique (Claude audit 4, L5-11).
+
+    It counted tags: an event with two Execution techniques counted twice
+    (13,517 shown, 13,337 events).  A technique was stored under the tactic
+    of its first event only, so the same ID under another tactic left that
+    row without a technique; now ``tactics`` holds the events per tactic
+    and ``tactic`` is the one with the most.  The name was the first
+    event's ("... (entropy 5.28)" for every T1027): it is now the name the
+    events share.
+    """
+
+    def __init__(self) -> None:
+        self.by_tactic: dict[str, int] = {}
+        self._tech: dict[str, dict] = {}
+        self.total_tagged = 0
+
+    def add(self, tags) -> None:
+        if not tags:
+            return
+        self.total_tagged += 1
+        tactics, pairs = set(), set()
+        for tag in tags:
+            tactic = tag.get("tactic", "") or ""
+            tid = tag.get("tid", "") or ""
+            name = tag.get("name", "") or tag.get("technique_name", "") or tid
+            if tactic:
+                tactics.add(tactic)
+            if tid:
+                t = self._tech.setdefault(tid, {"names": {}, "tactics": {}, "count": 0})
+                if (tid, None) not in pairs:
+                    t["count"] += 1
+                    t["names"][name] = t["names"].get(name, 0) + 1
+                    pairs.add((tid, None))
+                if tactic and (tid, tactic) not in pairs:
+                    t["tactics"][tactic] = t["tactics"].get(tactic, 0) + 1
+                    pairs.add((tid, tactic))
+        for tactic in tactics:
+            self.by_tactic[tactic] = self.by_tactic.get(tactic, 0) + 1
+
+    @staticmethod
+    def _name(names: dict) -> str:
+        if len(names) == 1:
+            return next(iter(names))
+        import re as _re
+        bases = {_re.sub(r"\s*\([^)]*\)\s*$", "", n).split(":")[0].strip() for n in names}
+        if len(bases) == 1:
+            return bases.pop()
+        return max(names.items(), key=lambda kv: kv[1])[0]
+
+    def result(self) -> dict:
+        by_technique = {}
+        for tid, t in self._tech.items():
+            tac = t["tactics"]
+            by_technique[tid] = {
+                "name": self._name(t["names"]),
+                "tactic": max(tac.items(), key=lambda kv: kv[1])[0] if tac else "",
+                "tactics": dict(tac),
+                "count": t["count"],
+            }
+        return {"by_tactic": dict(self.by_tactic), "by_technique": by_technique,
+                "total_tagged": self.total_tagged}

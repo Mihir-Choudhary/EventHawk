@@ -469,7 +469,8 @@ def export_pdf(
             story.append(Paragraph("Top Techniques", s_h2))
             tech_data = [["Technique ID", "Name", "Tactic", "Events"]]
             for tid, info in by_tech:
-                tech_data.append([tid, info["name"][:50], info["tactic"], f"{info['count']:,}"])
+                _tacs = ", ".join(sorted(info.get("tactics") or [info["tactic"]]))     # all its tactics (L5-11)
+                tech_data.append([tid, info["name"][:50], _tacs[:40], f"{info['count']:,}"])
             tech_table = Table(tech_data, colWidths=[2.5*cm, 7*cm, 4*cm, 2*cm])
             tech_table.setStyle(TableStyle([
                 ("BACKGROUND",  (0,0), (-1,0),  rl_colors.Color(*_C_ACCENT)),

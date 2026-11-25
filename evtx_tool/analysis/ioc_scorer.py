@@ -573,6 +573,28 @@ def _score_url(value: str) -> tuple[int, list[str]]:
     return min(100, score), reasons
 
 
+def _score_service(value: str) -> tuple[int, list[str]]:
+    """A service NAME (7045 / 4697 ServiceName), not a path.
+
+    It went through the process-path scorer: 323 of 325 real service IOCs
+    read "No path - possible LOLBin or injected process" and 240 were amber
+    because an ordinary long name has high letter entropy (Claude audit 4,
+    L5-14).  Tool-made service names are random mixed-case strings (the
+    case changes on about half the letters); CamelCase product names change
+    case only at word starts.  On the attack samples this flags the 17
+    random 16-character names and none on two benign baselines.
+    """
+    if "\\" in value or "/" in value:
+        return _score_process(value)               # a path recorded as the name
+    letters = [c for c in value if c.isalpha()]
+    if re.fullmatch(r"[A-Za-z0-9]{12,40}", value) and len(letters) >= 10:
+        changes = sum(1 for a, b in zip(letters, letters[1:]) if a.isupper() != b.isupper())
+        if changes / (len(letters) - 1) >= 0.4:
+            return 40, ["Service name looks randomly generated (letter case changes on "
+                        f"{changes} of {len(letters) - 1} letters), as tool-made service names do"]
+    return 10, ["Service — check its image path and who installed it"]
+
+
 def _score_hash(_value: str) -> tuple[int, list[str]]:
     # Hashes are scored 0 by default — threat intel enrichment overrides to 95
     return 0, ["Hash — use Threat Intel to check reputation"]
@@ -586,7 +608,7 @@ _SCORERS = {
     "processes":    _score_process,
     "filepaths":    _score_process,      # reuse — same path heuristics
     "dlls":         _score_process,
-    "services":     _score_process,
+    "services":     _score_service,
     "domains":      _score_domain,
     "commandlines": _score_cmdline,
     "registry":     _score_registry,

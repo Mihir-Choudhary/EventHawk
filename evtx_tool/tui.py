@@ -252,11 +252,13 @@ class EVTXParserTUI:
         return Panel(t, title="[bold]Progress[/bold]", border_style="green", padding=(0, 1))
 
     def _make_context_panel(self) -> Panel:
+        # The analyst's own text is escaped, never read as markup (C6-02).
+        from rich.markup import escape as _esc
         profiles_str = (
-            ", ".join(f"[bold magenta]{p}[/bold magenta]" for p in self._active_profiles)
+            ", ".join(f"[bold magenta]{_esc(str(p))}[/bold magenta]" for p in self._active_profiles)
             if self._active_profiles else "[dim]None — all events[/dim]"
         )
-        filters_str = self._active_filters or "[dim]None[/dim]"
+        filters_str = _esc(str(self._active_filters)) if self._active_filters else "[dim]None[/dim]"
 
         t = Table.grid(padding=(0, 1))
         t.add_column(style="dim", width=12)
@@ -302,13 +304,16 @@ class EVTXParserTUI:
             if is_suspicious:
                 eid_text.append(" [W]", style="bold red")
 
+            # Plain Text: a value from the log is never Rich markup (Codex
+            # audit 4, C6-02: "[red]HOST[/red]" lost its brackets, an
+            # unmatched "[/x]" raised MarkupError).
             table.add_row(
-                ts,
+                Text(str(ts)),
                 eid_text,
                 Text(lvl, style=lvl_color),
-                ev.get("channel", ""),
-                ev.get("computer", ""),
-                os.path.basename(str(ev.get("source_file") or "")),
+                Text(str(ev.get("channel", "") or "")),
+                Text(str(ev.get("computer", "") or "")),
+                Text(os.path.basename(str(ev.get("source_file") or ""))),
                 Text(key_data, style="dim"),
             )
 

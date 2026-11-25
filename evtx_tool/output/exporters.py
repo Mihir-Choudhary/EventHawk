@@ -1332,18 +1332,22 @@ def export_html(
                 f.write(f"<h4 style='color:{color}'>{_esc(tactic)} "
                         f"<span style='color:#4fc3f7'>({cnt:,})</span></h4>\n")
                 # List techniques under this tactic
-                for tid, info in sorted(by_technique.items(),
-                                        key=lambda x: -x[1]["count"]):
-                    if info["tactic"] != tactic:
+                # Every technique seen under this tactic, with its events
+                # under it (it listed a technique under its first tactic
+                # only, Claude audit 4, L5-11).
+                def _under(info, _t=tactic):
+                    return (info.get("tactics") or {info.get("tactic"): info.get("count", 0)}).get(_t, 0)
+                for tid, info in sorted(by_technique.items(), key=lambda x: -_under(x[1])):
+                    if not _under(info):
                         continue
-                    intensity = min(255, 80 + int(info["count"] / max(total_tagged,1) * 1200))
-                    cnt_val  = info['count']
+                    cnt_val  = _under(info)
+                    intensity = min(255, 80 + int(cnt_val / max(total_tagged,1) * 1200))
                     name_val = info['name']
                     opacity  = min(1.0, 0.5 + cnt_val / max(total_tagged, 1) * 2)
                     f.write(
                         f"<span class='technique-tag' "
                         f"style='background:{color};opacity:{opacity:.2f}' "
-                        f"title='{_esc(name_val)} ({cnt_val} hits)'>"
+                        f"title='{_esc(name_val)} ({cnt_val} events)'>"
                         f"{_esc(tid)}</span>\n"
                     )
                 f.write("</div>\n")

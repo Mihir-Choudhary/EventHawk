@@ -17083,6 +17083,7 @@ class MainWindow(QMainWindow):
                 hayabusa_path=self._hayabusa_path,
                 evtx_paths=getattr(self, "_last_parsed_files", []) or [],
             )
+            self._refresh_analysis_placeholders()
 
         def _on_failed(msg: str) -> None:
             self._close_hw_loading_dialog()
@@ -17101,6 +17102,7 @@ class MainWindow(QMainWindow):
         worker.finished_ok.connect(_on_ready)
         worker.failed.connect(_on_failed)
         worker.start()
+        self._refresh_analysis_placeholders()
 
     def _jm_launch_analysis(self, parquet_dir: str) -> None:
         """
@@ -17979,26 +17981,14 @@ class MainWindow(QMainWindow):
         # time: tactic names as MITRE writes them (the HTML/PDF reports look
         # them up so; lowercasing left the reports without tactic cards) and
         # total_tagged = events with a tag, not tags (Gemini audit 6-13 / 7-06).
-        by_tactic: dict[str, int] = {}
-        by_technique: dict[str, dict] = {}
-        total = 0
+        # Counts events, keeps each technique under all its tactics (L5-11).
+        from evtx_tool.analysis.attack_mapping import TagSummary
+        acc = TagSummary()
         for ev in events:
-            tags = ev.get("attack_tags") or []
-            if tags:
-                total += 1
-            for tag in tags:
-                tactic = tag.get("tactic", "") or ""
-                tid    = tag.get("tid", "")
-                name   = tag.get("name", "") or tag.get("technique_name", "") or tid
-                if tactic:
-                    by_tactic[tactic] = by_tactic.get(tactic, 0) + 1
-                if tid:
-                    if tid not in by_technique:
-                        by_technique[tid] = {"name": name, "tactic": tactic, "count": 0}
-                    by_technique[tid]["count"] += 1
-        if total == 0:
+            acc.add(ev.get("attack_tags") or [])
+        if acc.total_tagged == 0:
             return None
-        return {"total_tagged": total, "by_tactic": by_tactic, "by_technique": by_technique}
+        return acc.result()
 
     # ── ATT&CK tab populate ───────────────────────────────────────────────────
 
@@ -18028,6 +18018,11 @@ class MainWindow(QMainWindow):
                     "to map ATT&CK.")
             elif atk is not None:
                 self._lbl_attack_summary.setText("No events matched an ATT&CK technique.")
+            elif self._attack_summary is not None and self._view_mode == "separate":
+                # Mapping ran (the whole set has a summary); this file has no
+                # tagged event.  It said "was not run ... parse again"
+                # (Claude audit 4, L7-07).
+                self._lbl_attack_summary.setText("No events in this file matched an ATT&CK technique.")
             elif self._analysis_running() and self._chk_attack.isChecked():
                 # Mid-parse it said "was not run. Tick ATT&CK Mapping", with
                 # the box ticked: the IOC and Chains tabs already said "appear".
@@ -18064,9 +18059,13 @@ class MainWindow(QMainWindow):
             color = tactic_colors.get(tactic.lower(), COLORS["text_dim"])
 
             # Top technique for this tactic
+            # A technique counts under every tactic it was seen with (L5-11).
+            def _in_tactic(info, _t=tactic.lower()):
+                tac = info.get("tactics") or {info.get("tactic", ""): info.get("count", 0)}
+                return next((c for k, c in tac.items() if (k or "").lower() == _t), 0)
             top_tech = max(
-                [(tid, info) for tid, info in by_technique.items() if info.get("tactic","").lower() == tactic.lower()],
-                key=lambda x: x[1].get("count", 0),
+                [(tid, info) for tid, info in by_technique.items() if _in_tactic(info)],
+                key=lambda x: _in_tactic(x[1]),
                 default=(None, {}),
             )
 
@@ -18824,13 +18823,27 @@ class MainWindow(QMainWindow):
             logger.exception("IOC export failed: %s", path)
             QMessageBox.critical(self, "Export Failed", str(exc))
 
+    def _refresh_analysis_placeholders(self) -> None:
+        """Re-word the empty IOC / Chains / ATT&CK tabs for the current state
+        (running, or not run): they kept the text from before the analysis
+        started (Claude audit 4, L5-13)."""
+        for fn in (self._refresh_iocs_tab, self._refresh_chains_tab, self._refresh_attack_tab):
+            try:
+                fn()
+            except Exception:                                       # noqa: BLE001
+                logger.debug("placeholder refresh failed", exc_info=True)
+
     def _analysis_running(self) -> bool:
         """An analysis is running, or will once the parse in progress ends."""
         r = getattr(self, "_analysis_runner", None)
         try:
             if r is not None and r.is_running():
                 return True
-            for wk in (getattr(self, "_worker", None), getattr(self, "_hw_worker", None)):
+            # The Juggernaut rebuild before analysis counts too: the IOC and
+            # Chains tabs said "was not run ... parse again" while it ran
+            # (Claude audit 4, L5-13).
+            for wk in (getattr(self, "_worker", None), getattr(self, "_hw_worker", None),
+                       getattr(self, "_jm_mat_worker", None)):
                 if wk is not None and wk.isRunning():
                     return True
         except RuntimeError:
@@ -21787,6 +21800,14 @@ class MainWindow(QMainWindow):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+        # Their case notes too, as removing one bookmark does: the case and its
+        # pack still listed them as bookmarks (Claude audit 4, L6-03).
+        _dock = getattr(self, "_case_dock", None)
+        _refs = getattr(self, "_bookmark_refs", {})
+        for _key in list(self._bookmarked_keys):
+            _bref = _refs.pop(_key, None)
+            if _bref is not None and _dock is not None:
+                _dock.remove_bookmark_note(_bref)
         self._bookmarks.clear()
         self._bookmarked_keys.clear()
         self._refresh_bookmarks_tab()
