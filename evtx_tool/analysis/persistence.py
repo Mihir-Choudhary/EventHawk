@@ -358,11 +358,22 @@ def _hints(item: Item, sessions) -> list:
     return out
 
 
-def build(events, index=None, sessions=None, coverage=None) -> PersistenceResult:
-    """Persistence items from *events* (any events; the relevant ones are used)."""
+def build(events, index=None, sessions=None, coverage=None, identity=None) -> PersistenceResult:
+    """Persistence items from *events* (any events; the relevant ones are used).
+
+    Hosts are host identity's machines (*index*'s host map, else one built from
+    the events with *identity* -- the window's, which knows renames): keyed on
+    the raw Computer, "WS1" and "WS1.corp.example" were two hosts, and a service
+    created under one name and changed under the other read "creation not in
+    the logs" (Claude audit 4, L4-01)."""
     from evtx_tool.core.record_identity import collapse_copies
     evs = [e for e in events if relevant(e)]
     evs, _c = collapse_copies(evs)
+    if index is None or getattr(index, "hostmap", None) is None:
+        from types import SimpleNamespace
+        from evtx_tool.analysis.process_index import HostMap
+        index = SimpleNamespace(hostmap=HostMap(((e.get("computer"), e.get("source_file")) for e in evs),
+                                                identity=identity))
     evs.sort(key=lambda e: (iso_z(e.get("timestamp")), int(e.get("record_id") or 0)))
     groups: dict = {}
     unread = 0

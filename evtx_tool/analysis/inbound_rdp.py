@@ -56,7 +56,13 @@ def _host(event):
 
 def _user(data, security):
     if not security:
-        return str(data.get("User") or "").strip()
+        u = str(data.get("User") or "").strip()
+        if not u and str(data.get("Param1") or "").strip():
+            # RemoteConnectionManager 1149: Param1 user, Param2 domain (Claude
+            # audit 4, L1-02: every 1149 row showed no user).
+            name, dom = str(data.get("Param1")).strip(), str(data.get("Param2") or "").strip()
+            u = f"{dom}\\{name}" if dom and "\\" not in name else name
+        return u
     name = str(data.get("TargetUserName") or data.get("AccountName") or "").strip()
     domain = str(data.get("TargetDomainName") or data.get("AccountDomain") or "").strip()
     return f"{domain}\\{name}" if domain and name and "\\" not in name else name
@@ -228,7 +234,10 @@ def build_inbound_sessions(events, fields):
         # address that is a name, else the 4778/4779 ClientName), else the IP
         # as before (Gemini audit 8-14: a host name filled Remote IP, and
         # ClientName was never read).
-        _addrs = [str(r["data"].get(k) or "").strip() for r in records for k in ("Address", "IpAddress", "ClientAddress")]
+        # 1149 carries its source address in Param3 (Claude audit 4, L1-02).
+        _addrs = [str(r["data"].get(k) or "").strip() for r in records
+                  for k in (("Address", "IpAddress", "ClientAddress")
+                            + (("Param3",) if _eid(r["event"]) == 1149 else ()))]
         _addrs = [a for a in _addrs if a and a.upper() not in ("LOCAL", "-", "::1", "127.0.0.1", "UNKNOWN")]
         from evtx_tool.core.host_identity import is_ip_literal as _is_ip
         remote_ip = next((a for a in _addrs if _is_ip(a)), "")
@@ -241,7 +250,11 @@ def build_inbound_sessions(events, fields):
         proof += f"; {row['key'][1]} {row['key'][2] or 'Unavailable'}"
         if a and _eid(a['event'])==4624:proof += "; logon lifetime (may include disconnected time)"
         elif a:proof += "; connected interval"
-        else:proof += "; observation only"
+        else:
+            # No start and no end: name what was observed, and when (Claude
+            # audit 4, L1-03: the row showed no time and no event).
+            _o = records[0]
+            proof += f"; observation only: EID {_eid(_o['event'])} at {_fmt(_o['time'], True)}"
         out = dict(type="RDP Session",session_key=f"{row['key'][1]}:{row['key'][2]}",computer=display,
                    start_ts=_fmt(at),end_ts=_fmt(bt),start_ts_full=_fmt(at,True),end_ts_full=_fmt(bt,True),
                    duration=duration,duration_secs=seconds,user=row["user"],remote_host=remote,remote_ip=remote_ip,

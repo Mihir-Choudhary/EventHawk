@@ -6625,8 +6625,11 @@ class _JMExportWorker(QThread):
     _BATCH = 5_000
 
     def __init__(self, full_table, shard_paths, where_sql, params, order_sql,
-                 path, ext, row_limit, parent=None, custom_columns=()):
+                 path, ext, row_limit, parent=None, custom_columns=(), analysis=None):
         super().__init__(parent)
+        # {"attack_summary", "iocs", "chains"} for an export of everything,
+        # None otherwise (no section then claims an empty result).
+        self._analysis    = analysis or {}
         self._full_table  = full_table
         self._shard_paths = shard_paths
         self._where_sql   = where_sql
@@ -6934,8 +6937,12 @@ class _JMExportWorker(QThread):
         if self._custom:
             from evtx_tool.core.custom_columns import with_custom_columns
             events = with_custom_columns(events, self._custom)
-        return export(events, self._path, None,
-                      attack_summary=None, iocs=None, chains=[])
+        # The analysis of the whole dataset, as Normal mode's "All Files"
+        # export: chains=[] printed "Attack Chains: 0" in every Juggernaut
+        # report while the Chains tab listed them (Claude audit 4, L5-03).
+        a = self._analysis
+        return export(events, self._path, None, attack_summary=a.get("attack_summary"),
+                      iocs=a.get("iocs"), chains=a.get("chains"))
 
 
 class _ComputerNormJMWorker(QThread):
@@ -16027,12 +16034,12 @@ class MainWindow(QMainWindow):
     def _ps_events_for_node(self, node) -> list:
         """PowerShell events written by *node*'s PID on its host (ps_adapter checks the lifetime)."""
         from evtx_tool.analysis.ps_adapter import is_ps
-        from evtx_tool.analysis.process_index import host_of
+        from evtx_tool.analysis.process_index import host_of, hosts_compatible
         if node.pid is None:
             return []
         if self._hw_model is None:
             return [e for e in (self._events or []) if is_ps(e) and e.get("process_id") == node.pid
-                    and host_of(e) == node.host]
+                    and hosts_compatible(host_of(e), node.host)]
         try:
             evs = self._jm_rows_as_events(
                 "process_id = ? AND ((lower(provider) = 'microsoft-windows-powershell' AND event_id IN (4103, 4104)) "
@@ -16040,7 +16047,8 @@ class MainWindow(QMainWindow):
         except Exception:                                          # noqa: BLE001
             logger.exception("PowerShell lookup for the dossier failed")
             raise                                                  # the dossier says so (Codex B-05)
-        return [e for e in evs if host_of(e) == node.host]
+        # A short name and its FQDN are one machine (Claude audit 4, L3-02).
+        return [e for e in evs if hosts_compatible(host_of(e), node.host)]
 
     def _session_for_node(self, node):
         """The logon session of *node*'s Logon ID covering its start, or None."""
@@ -16059,7 +16067,9 @@ class MainWindow(QMainWindow):
             except Exception:                                      # noqa: BLE001
                 logger.exception("logon session lookup for the dossier failed")
                 raise                                              # the dossier says so (Codex B-05)
-        return session_for(build_sessions(evs), node.host, lid, node.start)
+        _win = getattr(self, "_dossier_win", None)
+        _hm = getattr(getattr(_win, "index", None), "hostmap", None) if _win is not None else None
+        return session_for(build_sessions(evs), node.host, lid, node.start, hostmap=_hm)
 
     def _open_process_dossier_for(self, ev: dict = None, search: str | None = None, logon=None) -> None:
         """Open the Process Dossier at the process an event belongs to (or a search)."""
@@ -16247,7 +16257,13 @@ class MainWindow(QMainWindow):
                 return
             self._v2_busy("Reading the logon sessions the items name…")
             logons = self._logon_events_for(events)
-            self._v2_build("Persistence", lambda: build(events, sessions=build_sessions(logons), coverage=cov),
+            try:
+                _ident = self._host_identity()     # one machine per host, renames included (L4-01)
+            except Exception:                      # noqa: BLE001 -- built from the events instead
+                logger.exception("host identity for Persistence")
+                _ident = None
+            self._v2_build("Persistence", lambda: build(events, sessions=build_sessions(logons), coverage=cov,
+                                                        identity=_ident),
                            lambda res: (self._store_save("persistence", res), _show(res, cov)))
 
         def _show(res, cov):
@@ -16269,7 +16285,12 @@ class MainWindow(QMainWindow):
         from evtx_tool.analysis.system_activity import build
         from evtx_tool.gui.system_activity_dialog import SystemActivityDialog
         try:
-            res = build(events)
+            try:
+                _ident = self._host_identity()     # one machine per host, renames included (L2-04)
+            except Exception:                      # noqa: BLE001 -- built from the events instead
+                logger.exception("host identity for System Activity")
+                _ident = None
+            res = build(events, identity=_ident)
         except Exception as exc:                                   # noqa: BLE001
             logger.exception("System Activity analysis failed")
             self._warn_blocking("System Activity", f"The analysis failed:\n{exc}")
@@ -19831,8 +19852,12 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self._warn_blocking("Export Failed", result[1], icon=QMessageBox.Icon.Critical)
+        _analysis = None
+        if scope == "combined":           # everything: the window's analysis (as Normal's All Files)
+            _analysis = {"attack_summary": self._attack_summary, "iocs": self._iocs,
+                         "chains": self._chains if getattr(self, "_chains_ran", False) else None}
         self._run_jm_export(table, where_sql, params, self._jm_export_order(order_model),
-                            path, ext, row_limit, total, _done)
+                            path, ext, row_limit, total, _done, analysis=_analysis)
 
     @staticmethod
     def _jm_export_order(model) -> str:
@@ -19874,7 +19899,7 @@ class MainWindow(QMainWindow):
         return _HTML_XML_MAX
 
     def _run_jm_export(self, table, where_sql, params, order_sql, path, ext,
-                       row_limit, total, on_done) -> None:
+                       row_limit, total, on_done, analysis=None) -> None:
         """Run one Juggernaut export on a worker with a cancellable progress
         dialog; *on_done* gets ("ok", count, path), ("cancelled",) or
         ("failed", message)."""
@@ -19897,6 +19922,7 @@ class MainWindow(QMainWindow):
             table, _shard_paths, where_sql, params,
             order_sql, path, ext, row_limit, parent=self,
             custom_columns=self._export_custom_columns(),
+            analysis=analysis,
         )
         self._jm_export_worker = worker   # keep a reference; QThread must outlive run()
 

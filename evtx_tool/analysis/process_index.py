@@ -152,7 +152,9 @@ class HostMap:
     group's smallest full name as its key, so the key does not depend on which
     spelling came first."""
 
-    def __init__(self, pairs):
+    def __init__(self, pairs, identity=None):
+        """*identity*: a HostIdentity to use (the window's, which knows the
+        renames) instead of one built from the names alone."""
         from evtx_tool.core.host_identity import HostIdentity, NameStat
         names = {}
         self._blank_files: set = set()
@@ -162,7 +164,8 @@ class HostMap:
                 names[(c, str(sf or ""))] = names.get((c, str(sf or "")), 0) + 1
             else:
                 self._blank_files.add(str(sf or ""))
-        self._hi = HostIdentity.build([NameStat(c, sf, n, "", "") for (c, sf), n in names.items()], [])
+        self._hi = identity if identity is not None else HostIdentity.build(
+            [NameStat(c, sf, n, "", "") for (c, sf), n in names.items()], [])
         self._cache: dict = {}
         self._raw = {c for c, _sf in names}
 
@@ -566,6 +569,11 @@ def build(core_events, activity_events=None, names=None) -> ProcessIndex:
             n = cands[0]
         if n.end is None:
             n.end, n.end_ev, n.end_bound, n.alive_until = ts, e, "end", ts
+            # An end stamped before the start (the clock was changed): keep it
+            # as evidence, but it cannot bound the lifetime -- it gave a negative
+            # "Lifetime" and an empty PID window (Claude audit 4, L3-01).
+            if n.start is not None and _dt(ts) is not None and _dt(n.start) is not None                     and _dt(ts) < _dt(n.start):
+                n.end_bound, n.alive_until = "end-before-start", None
         else:
             n.end_corroboration.append(e)        # a second record of the same end
 
@@ -930,6 +938,8 @@ def duration_text(n: ProcessNode) -> str:
     a, b = _dt(n.start), _dt(n.end)
     if a is None or b is None:
         return "Unavailable"
+    if b < a:
+        return "Unavailable (the end is logged before the start: the clock was probably changed)"
     return str(timedelta(seconds=round((b - a).total_seconds(), 3)))
 
 

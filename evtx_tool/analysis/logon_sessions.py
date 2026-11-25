@@ -501,13 +501,20 @@ def calc_duration(start: str, end: str) -> str:
         return "?"
 
 
-def session_for(sessions, host, logon_id, at):
-    """The session of *host* and *logon_id* that covers time *at* (ISO), or None."""
+def session_for(sessions, host, logon_id, at, hostmap=None):
+    """The session of *host* and *logon_id* that covers time *at* (ISO), or None.
+
+    A short name and its FQDN are one machine (process_index.hosts_compatible):
+    the process index keys "WS1.corp.example" while the 4624 recorded "WS1",
+    and the exact comparison found no session for any process (Claude audit 4,
+    L3-02)."""
     from evtx_tool.core.host_identity import name_key, iso_z
+    from evtx_tool.analysis.process_index import hosts_compatible
     h, lid, t = name_key(host)[0], str(logon_id or "").strip().lower(), iso_z(at)
     best = None
     for s in sessions:
-        if name_key(s.get("computer") or "")[0] != h or str(s.get("lid") or "").lower() != lid:
+        if (str(s.get("lid") or "").lower() != lid
+                or not hosts_compatible(name_key(s.get("computer") or "")[0], h, hostmap)):
             continue
         st = iso_z(s.get("start_ts"))
         en = iso_z(s.get("scope_end_ts") or "")

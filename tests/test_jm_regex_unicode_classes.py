@@ -49,7 +49,10 @@ def main() -> int:
                     got.add(v)
             check(f"{pat!r}{' (i)' if flags else ''}: same matches as Python", got == want,
                   f"only Python {sorted(want - got)}, only DuckDB {sorted(got - want)}")
-    for pat in (r"a\bb", r"x\By", r"[\W]", r"[^\s\D]"):
+    # Codex audit 4, C3-01: an edge \b is emulated only next to a word
+    # character; "\b$" matched strings ending in a NON-word character (0 of
+    # 40,963 real rows in Juggernaut).  These must be refused, not reversed.
+    for pat in (r"a\bb", r"x\By", r"[\W]", r"[^\s\D]", r"\b$", r"foo-\b", r"\b\W", r"\b.*", r"(?:|a)\b"):
         try:
             re2_unicode(pat)
             check(f"{pat!r}: refused (cannot be expressed in RE2)", False, "translated")

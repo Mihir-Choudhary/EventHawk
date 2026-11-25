@@ -565,6 +565,33 @@ _OUT = {"w": f"[{_W_IN}]", "W": f"[^{_W_IN}]", "d": _D_IN, "D": r"\P{Nd}", "s": 
 _IN = {"w": _W_IN, "d": _D_IN, "s": _S_IN}
 
 
+def _is_word_char(c: str) -> bool:
+    return c == "_" or c.isalnum()
+
+
+def _word_token_at(pat: str, j: int) -> bool:
+    """The token starting at *j* always matches one word character: a literal
+    letter / digit / "_" or \\w (then a leading \\b means "start or non-word
+    before it", which RE2 can say)."""
+    if j < len(pat) and _is_word_char(pat[j]):
+        return True
+    return pat[j:j + 2] == "\\w"
+
+
+def _word_token_before(pat: str, i: int) -> bool:
+    """The token ending just before *i* always matches one word character
+    (a literal one, not escaped, and not a quantifier's operand)."""
+    if i >= 2 and pat[i - 2:i] == "\\w" and (i < 3 or pat[i - 3] != "\\"):
+        return True
+    if i >= 1 and _is_word_char(pat[i - 1]):
+        k, back = i - 2, 0
+        while k >= 0 and pat[k] == "\\":
+            back += 1
+            k -= 1
+        return back % 2 == 0          # not an escape like \d or \b
+    return False
+
+
 def re2_unicode(pat: str) -> str:
     """*pat* (a Python regex) with its Unicode classes written for DuckDB/RE2.
 
@@ -581,9 +608,12 @@ def re2_unicode(pat: str) -> str:
             if e in "bB":
                 if in_class:
                     out.append(pat[i:i + 2])           # [\b] is a backspace in both
-                elif e == "b" and i == 0:
+                # Exact only next to a word character in the pattern: "\b$"
+                # became "a non-word character or the end", the reverse of a
+                # boundary, and hid every matching row (Codex audit 4, C3-01).
+                elif e == "b" and i == 0 and _word_token_at(pat, 2):
                     out.append(f"(?:^|[^{_W_IN}])")
-                elif e == "b" and i + 2 == n:
+                elif e == "b" and i + 2 == n and _word_token_before(pat, i):
                     out.append(f"(?:[^{_W_IN}]|$)")
                 else:
                     raise ValueError(

@@ -190,7 +190,7 @@ class _Host:
         self.events: list[tuple[datetime, dict]] = []
 
 
-def build(events) -> dict:
+def build(events, identity=None) -> dict:
     """{"hosts": [names], "rows": [...], "points": [...]} - see module doc.
 
     row:   host, layer (Power | Screen | Lock), state, start, end (naive UTC
@@ -201,6 +201,20 @@ def build(events) -> dict:
     """
     hosts: dict[str, _Host] = {}
     seen = set()
+    # One machine, one host: host identity joins "WS1" and "WS1.corp.example"
+    # (and, with the window's *identity*, a renamed machine's names).  Keyed on
+    # the raw Computer they were two "computers" with contradicting timelines
+    # (Claude audit 4, L2-04).
+    events = list(events)
+    if identity is None:
+        from evtx_tool.core.host_identity import HostIdentity, inputs_from_events
+        identity = HostIdentity.build(*inputs_from_events(events))
+
+    def _machine(raw: str) -> str:
+        try:
+            return identity.group_of(raw).display_name if raw and identity.knows(raw) else raw
+        except Exception:                                          # noqa: BLE001
+            return raw
     nth: dict = {}                       # (source file, content) -> occurrences so far
     for ev in events:
         if not relevant(ev):
@@ -218,7 +232,7 @@ def build(events) -> dict:
         if k in seen:
             continue
         seen.add(k)
-        h = str(ev.get("computer") or "").strip()
+        h = _machine(str(ev.get("computer") or "").strip())
         hosts.setdefault(h.lower(), _Host(h)).events.append((t, ev))
     rows, points = [], []
     # Restarts of every host, looked up by host key: a restart logged under

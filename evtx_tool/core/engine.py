@@ -632,24 +632,28 @@ class ProcessingEngine:
                         semaphore.release()
                     break
 
-                # Memory pressure: pause and GC (max 3 retries then proceed anyway)
-                if self._monitor.has_memory_pressure():
-                    mem_pauses = getattr(self, '_mem_pause_count', 0) + 1
-                    self._mem_pause_count = mem_pauses
-                    if mem_pauses <= 3:
-                        logger.warning("Memory pressure — pausing submissions, collecting garbage (attempt %d/3)", mem_pauses)
-                        self.state.update(phase="throttled")
-                        gc.collect()
-                        time.sleep(2.0)
-                        semaphore.release()
-                        continue
-                    else:
-                        # Proceed anyway after max retries — warn but don't block forever
-                        if mem_pauses == 4:
-                            logger.warning("Memory pressure persists — proceeding anyway to avoid stalling")
-                            self.state.append_warning("RAM pressure persists — continuing with reduced throughput",
+                # Memory pressure: pause and GC (up to 3 pauses), then submit
+                # THIS file anyway.  The pause used to `continue` the loop, on
+                # to the NEXT file: the file being submitted was never parsed,
+                # with no error or warning (Claude audit 4, L7-01: 129,206 of
+                # 130,028 events, "from 129 files").
+                mem_pauses = 0
+                while self._monitor.has_memory_pressure() and not self._stop_event.is_set():
+                    mem_pauses += 1
+                    if mem_pauses > 3:
+                        # Proceed after the pauses -- warn but don't block forever
+                        logger.warning("Memory pressure persists — proceeding anyway to avoid stalling")
+                        self.state.append_warning("RAM pressure persists — continuing with reduced throughput",
                                                   benign=True)
-                        self._mem_pause_count = 0  # reset for next file
+                        break
+                    logger.warning("Memory pressure — pausing submissions, collecting garbage (attempt %d/3)",
+                                   mem_pauses)
+                    self.state.update(phase="throttled")
+                    gc.collect()
+                    time.sleep(2.0)
+                if self._stop_event.is_set():
+                    semaphore.release()
+                    break
 
                 # CPU throttling: fewer files in flight, never cancelled work.
                 # It used to shut the pool down with cancel_futures=True and

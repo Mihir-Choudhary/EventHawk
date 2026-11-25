@@ -1247,8 +1247,13 @@ class ProcessDossierWindow(QWidget):
         from evtx_tool.core.host_identity import name_key
         self._last_list = ("logon", host, logon_id)
         h, lid = name_key(host)[0], str(logon_id or "").strip().lower()
-        nodes = sorted((n for n in self.index.nodes.values() if not n.placeholder and n.host == h
-                        and str(n.logon_id or "").strip().lower() == lid), key=lambda n: n.start or "")
+        # The session's Computer may be the short name of the index's key
+        # (Claude audit 4, L3-02): one machine, as the index's host map says.
+        from evtx_tool.analysis.process_index import hosts_compatible
+        hm = getattr(self.index, "hostmap", None)
+        nodes = sorted((n for n in self.index.nodes.values() if not n.placeholder
+                        and str(n.logon_id or "").strip().lower() == lid
+                        and hosts_compatible(n.host, h, hm)), key=lambda n: n.start or "")
         self._results.clear()
         self._notice.setVisible(False)
         self._fit_results()
