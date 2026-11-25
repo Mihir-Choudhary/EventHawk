@@ -132,7 +132,11 @@ def build_sessions(events: list[dict]) -> list[dict]:
     _kept: dict[tuple, list[dict]] = {}
     _unique: list[dict] = []
     for ev in events:
-        rid = ev.get("_record_id", ev.get("record_id"))
+        # Windows' EventRecordID first, as core.record_identity: an excerpt
+        # renumbers the header record number from 1 (Claude audit 4, L1-01).
+        rid = ev.get("event_record_id")
+        if rid is None or str(rid).strip() == "":
+            rid = ev.get("_record_id", ev.get("record_id"))
         if rid is None or str(rid).strip() == "":
             _unique.append(ev)
             continue

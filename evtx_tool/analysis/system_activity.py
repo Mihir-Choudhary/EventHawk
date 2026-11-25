@@ -153,6 +153,14 @@ def _data(ev) -> dict:
 def _params(ev) -> list:
     """The unnamed <Data> values of a classic event (User32 1074, EventLog 6008)."""
     d = _data(ev).get("Data")
+    if d is None and _data(ev).get("param1") is not None:
+        # Newer Windows names them param1..paramN: every 1074 read "by process
+        # , user , ..." on the main test machine (Claude audit 4, L2-02).
+        dd, out, i = _data(ev), [], 1
+        while f"param{i}" in dd:
+            out.append(dd[f"param{i}"])
+            i += 1
+        d = out
     if isinstance(d, dict):
         d = d.get("#text")
     if isinstance(d, list):

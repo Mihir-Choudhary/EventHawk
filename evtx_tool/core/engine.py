@@ -781,8 +781,19 @@ class ProcessingEngine:
         _salvaged = result.get("salvaged_records", 0)
         _salvage_unrec = result.get("salvage_unrecoverable_chunks", 0)
         _missing_exp = result.get("missing_vs_expected", 0)
+        # Cut also when the file ends inside a chunk or holds fewer chunks than
+        # its header declares: no stream error is raised then, and Missing
+        # Record IDs called the file "complete" (Claude audit 4, L6-01).
+        _cut = bool(_stream_err)
+        if not _cut:
+            try:
+                from evtx_tool.core.chunk_salvage import partial_tail as _pt
+                from evtx_tool.core.parser import check_evtx_truncation as _ct
+                _cut = _pt(filepath) is not None or bool(_ct(filepath))
+            except Exception:                                      # noqa: BLE001
+                pass
         self._note_outcome(filepath, records=total_rec, skipped=(skipped_rec or 0) + (_missing_exp or 0),
-                           cut=bool(_stream_err))
+                           cut=_cut)
         _fname = os.path.basename(result.get("filepath", "?"))
         # Re-log a worker-process salvage failure here in the PARENT so it
         # reaches the shared log file + terminal (the child's own logger has

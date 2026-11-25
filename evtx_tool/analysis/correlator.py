@@ -1006,33 +1006,65 @@ def _rule_log_clearing(idx: _EventIndex) -> list[dict]:
         if _is_security_channel(ev)
     ]
 
+    # Every 1102 / 517 is reported: a cleared log BEGINS with the clear, so
+    # requiring earlier activity hid 56 of 69 real clears (Claude audit 4,
+    # L5-01).  4719 (audit policy changed) is routine (Group Policy, updates):
+    # Medium, one chain per host per burst of changes less than 10 minutes
+    # apart, not one critical chain each (L5-02).
+    def _prior(computer, ts):
+        return [ev for ev in idx.by_computer.get(computer, [])
+                if ev.get("event_id") not in (1102, 517, 4719)
+                and _is_security_channel(ev)
+                and _ts_delta(ev.get("timestamp", ""), ts) <= 1800
+                and not _ts_ge(ev.get("timestamp", ""), ts)]
+
+    policy: dict = {}
     for clr in clear_events:
+        if clr.get("event_id") == 4719:
+            policy.setdefault(clr.get("computer", ""), []).append(clr)
+            continue
         computer = clr.get("computer", "")
         clr_ts   = clr.get("timestamp", "")
-        # Prior activity: Security-channel events only on the same computer within 30 min.
-        # FINDING-20: use by_computer index instead of scanning all_events — avoids an
-        # O(n_total) pass per clearing event; scans only events on the same computer.
-        prior = [
-            ev for ev in idx.by_computer.get(computer, [])
-            if ev.get("event_id") not in (1102, 517, 4719)
-            and _is_security_channel(ev)            # ← exclude noisy operational logs
-            and _ts_delta(ev.get("timestamp", ""), clr_ts) <= 1800
-            and not _ts_ge(ev.get("timestamp", ""), clr_ts)
-        ]
-        if prior:
-            eid_label = {1102: "1102 (log cleared)", 517: "517 (log cleared — legacy)",
-                         4719: "4719 (audit policy changed)"}.get(clr.get("event_id", 0), "?")
+        prior = _prior(computer, clr_ts)
+        eid_label = {1102: "1102 (log cleared)", 517: "517 (log cleared, legacy)"}.get(clr.get("event_id", 0), "?")
+        context = (f"after {len(prior)} Security-channel events within 30 minutes" if prior else
+                   "with no earlier Security events in the loaded logs (the log begins with the clear)")
+        chains.append(_chain(
+            name        = "Log Clearing / Audit Policy Change (Evidence Tampering)",
+            tactic      = "Defense Evasion",
+            severity    = "critical",
+            description = (
+                f"Security event {eid_label} on {computer} {context}. "
+                f"Attackers clear logs to remove forensic evidence. "
+                f"(Channel-validated: operational/diagnostic logs excluded.)"
+            ),
+            events      = prior + [clr],
+        ))
+
+    for computer, evs in policy.items():
+        evs = sorted(evs, key=lambda e: e.get("timestamp", ""))
+        bursts, cur = [], [evs[0]]
+        for e in evs[1:]:
+            if _ts_delta(e.get("timestamp", ""), cur[-1].get("timestamp", "")) < 600:
+                cur.append(e)
+            else:
+                bursts.append(cur)
+                cur = [e]
+        bursts.append(cur)
+        for b in bursts:
+            prior = _prior(computer, b[0].get("timestamp", ""))
+            if not prior:
+                continue          # as before: a policy change with nothing around it is not reported
             chains.append(_chain(
                 name        = "Log Clearing / Audit Policy Change (Evidence Tampering)",
                 tactic      = "Defense Evasion",
-                severity    = "critical",
+                severity    = "medium",
                 description = (
-                    f"Security event {eid_label} on {computer} "
-                    f"after {len(prior)} Security-channel events within 30 minutes. "
-                    f"Attackers clear logs to remove forensic evidence. "
-                    f"(Channel-validated — operational/diagnostic logs excluded.)"
+                    f"{len(b)} audit policy change(s) (4719) on {computer} after {len(prior)} Security-channel "
+                    f"events within 30 minutes. Often routine (Group Policy, updates); an attacker may "
+                    f"disable auditing before acting."
                 ),
-                events      = prior + [clr],
+                events      = prior + b,
             ))
     return chains
 

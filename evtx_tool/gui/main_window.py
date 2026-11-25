@@ -1967,6 +1967,10 @@ class _EventsTabWidget(QTabWidget):
         """Hide/show the tab bar *and* eliminate the reserved gap."""
         self._bar_collapsed = collapsed
         self.tabBar().setVisible(not collapsed)
+        # With the bar hidden the widget's focus went to the hidden bar and
+        # Tab stopped short of the grid (Claude audit 4, L7-02): take no
+        # focus of its own then, so Tab passes into the page (the grid).
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus if collapsed else Qt.FocusPolicy.TabFocus)
         self.updateGeometry()
         self.update()
 
@@ -3106,7 +3110,7 @@ class _MissingRecordIdDialog(QDialog):
 
     def __init__(self, total_missing: int, file_count: int,
                  sections: list[str], parent=None, id_label: str = "Record ID",
-                 unread_gap_files: int = 0):
+                 unread_gap_files: int = 0, unread_files: int = 0):
         super().__init__(parent)
         self.setWindowTitle(f"Missing {id_label} Analysis")
         self.setModal(True)
@@ -3121,7 +3125,13 @@ class _MissingRecordIdDialog(QDialog):
         root.setSpacing(10)
 
         # Summary header
-        if total_missing == 0:
+        if total_missing == 0 and unread_files:
+            summary_text = (
+                f"<span style='font-size:10pt;font-weight:bold;'>No gaps found in the records read</span>"
+                f" across {file_count} file(s); {unread_files} file(s) could not be read in full, so"
+                f" records lost from them may not show as gaps (marked below)."
+            )
+        elif total_missing == 0:
             summary_text = (
                 f"<span style='color:{tc('#2e6820')};font-size:10pt;font-weight:bold;'>"
                 f"No gaps found</span> &mdash; all {id_label} sequences are complete "
@@ -3607,6 +3617,18 @@ class _WifiHistoryDialog(QDialog):
         return f"{sec}.{frac_str}s"
 
     @staticmethod
+    def _event_reason(ed: dict, code: int, text_key: str) -> str:
+        """The event's own reason text (8003 Reason, 8002 FailureReason), with its
+        code; the code table only when the event has no text.  The codes are
+        Windows' own, not IEEE 802.11 reasons: decoding them as 802.11 showed
+        "AP too busy" where Windows said a policy disabled auto-connect (39 of
+        56 disconnects), and lost "PSK mismatch suspected" (Claude audit 4, L2-01)."""
+        text = str(ed.get(text_key) or "").strip()
+        if text and not text.lstrip("-").isdigit():
+            return f"{text} (code {code})" if code else text
+        return _WifiHistoryDialog._decode_reason(code)
+
+    @staticmethod
     def _decode_reason(code: int) -> str:
         """Decode a WLAN disconnect/failure reason code to a human-readable string.
 
@@ -3908,7 +3930,7 @@ class _WifiHistoryDialog(QDialog):
                         "auth": auth, "cipher": cipher,
                         "security_grade": _WifiHistoryDialog._derive_security(auth, cipher),
                         "channel": 0, "frequency_band": "Unknown", "phy_label": "",
-                        "disconnect_reason": _WifiHistoryDialog._decode_reason(reason_int),
+                        "disconnect_reason": _WifiHistoryDialog._event_reason(ed, reason_int, "FailureReason"),
                         "auth_failures": 0, "connect_eid": 8002,
                         "anomaly_flags": [], "notes": "",
                     })
@@ -3921,7 +3943,8 @@ class _WifiHistoryDialog(QDialog):
                         reason_int = int(reason_raw, 0) if reason_raw else 0
                     except (ValueError, TypeError):
                         reason_int = 0
-                    reason_str = _WifiHistoryDialog._decode_reason(reason_int)
+                    reason_str = _WifiHistoryDialog._event_reason(
+                        ed, reason_int, "FailureReason" if eid == 8002 else "Reason")
                     dur_label, dur_secs    = _WifiHistoryDialog._calc_duration(sess["connect_ts"], ts)
                     sess["disconnect_ts"]  = ts
                     sess["disconnect_ts_full"] = ts_full
@@ -11469,6 +11492,10 @@ class MainWindow(QMainWindow):
         files: list[str] = []
         seen: set[str] = set()
         unresolved: list[str] = []
+        # One physical file once: Windows paths are case-insensitive, and a
+        # file added as "C:\x\a.evtx" and "C:\X\A.EVTX" (or inside an added
+        # folder too) was parsed twice (Codex audit 4, C1-M01).
+        _key = lambda s: os.path.normcase(os.path.abspath(s))        # noqa: E731
         for i in range(self._file_list.count()):
             raw = self._file_list.item(i).data(Qt.ItemDataRole.UserRole)
             pp = Path(self._normalize_path(raw))
@@ -11477,14 +11504,14 @@ class MainWindow(QMainWindow):
                 for f in sorted(pp.rglob("*.evtx")):
                     matched += 1
                     s = str(f)
-                    if s not in seen:
-                        seen.add(s)
+                    if _key(s) not in seen:
+                        seen.add(_key(s))
                         files.append(s)
             elif pp.is_file() and pp.suffix.lower() == ".evtx":
                 matched = 1
                 s = str(pp)
-                if s not in seen:
-                    seen.add(s)
+                if _key(s) not in seen:
+                    seen.add(_key(s))
                     files.append(s)
             if matched == 0:
                 unresolved.append(str(raw))
@@ -21148,6 +21175,7 @@ class MainWindow(QMainWindow):
         except Exception:                                          # noqa: BLE001
             logger.exception("Missing Record IDs: parse outcomes unavailable")
         unread_gap_files = 0
+        unread_files = 0          # files with no gap that could not be read in full
 
         # Build report
         report_sections: list[str] = []
@@ -21207,6 +21235,14 @@ class MainWindow(QMainWindow):
                 )
                 if len(ranges) > 200:
                     section += f" <i>… and {len(ranges) - 200:,} more ranges</i>"
+            elif _ur:
+                # Not "complete": records lost from a cut file are not gaps
+                # when they came after the last one read (Claude audit 4, L6-01).
+                unread_files += 1
+                section += (
+                    f"&nbsp;&nbsp;<span style='font-weight:bold;'>"
+                    f"No gaps in the records read.</span>"
+                )
             else:
                 section += (
                     f"&nbsp;&nbsp;<span style='color:{tc('#2e6820')};font-weight:bold;'>"
@@ -21220,6 +21256,7 @@ class MainWindow(QMainWindow):
             sections=report_sections,
             parent=self,
             unread_gap_files=unread_gap_files,
+            unread_files=unread_files,
             id_label="Record Number" if field == "record_id" else "Event Record ID",
         )
         dlg.exec()

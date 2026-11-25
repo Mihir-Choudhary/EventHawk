@@ -245,8 +245,12 @@ def main() -> int:
     ]
     check("a log clear after attacker activity produces a chain",
           len(correlate(clear_after)) >= 1)
-    check("a lone log clear with no prior activity does NOT (no false positive)",
-          len(correlate([clear_after[-1]])) == 0)
+    # Changed deliberately (Claude audit 4, L5-01): a cleared log BEGINS with
+    # the clear, so requiring earlier activity hid 56 of 69 real clears.  A
+    # lone clear is reported, and says it had no earlier activity.
+    _lone = correlate([clear_after[-1]])
+    check("a lone log clear is reported too, saying there was no earlier activity",
+          len(_lone) == 1 and "no earlier" in _lone[0]["description"].lower())
 
     ok = sum(1 for _n, c, _d in CHECKS if c)
     print(f"\n{'='*62}\n{ok}/{len(CHECKS)} checks passed")

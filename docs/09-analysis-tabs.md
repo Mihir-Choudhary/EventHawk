@@ -71,7 +71,7 @@ An empty category can mean the logs lack those fields or the analysis did not ru
 | Network logon then service install | A network logon, then a service installed (7045 / 4697) on that computer within 2 minutes: the PsExec / Impacket pattern |
 | Scheduled task after logon | A logon, then a task created (4698) within 5 minutes on that computer |
 | Account created after reconnaissance | Group enumeration (4798 / 4799), then an account created (4720) within 10 minutes |
-| Log clearing | Security log cleared (1102) or audit policy changed (4719) after other activity |
+| Log clearing | Every Security log clear (1102 / 517), critical, with the Security activity of the 30 minutes before it when there is any; audit policy changes (4719) after other activity, Medium, one chain per burst (changes under 10 minutes apart) |
 | Shell then script block | cmd / PowerShell started by an unusual parent (4688), then a PowerShell script block (4104) within 60 seconds |
 | Privilege escalation by logon ID | A logon and its dangerous special privileges (4672), joined by the exact LogonId |
 | Process chain by logon ID | A network logon and the processes (4688) started under its LogonId |

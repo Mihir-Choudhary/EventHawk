@@ -85,7 +85,12 @@ def build_inbound_sessions(events, fields):
         data = fields(event)
         # Require a host or source and a record ID before treating two inputs as
         # copies. Include the payload: conflicting exports are separate evidence.
-        rid = event.get("record_id")
+        # Windows' EventRecordID first: a saved excerpt renumbers the header
+        # record number from 1 and keeps it (core.record_identity; Claude
+        # audit 4, L1-01: two excerpts' sessions were counted twice).
+        rid = event.get("event_record_id")
+        if rid is None or str(rid).strip() == "":
+            rid = event.get("record_id")
         identity = (_host(event), str(event.get("channel") or "").casefold(), eid,
                     # Identity uses all raw timestamp digits, independently of
                     # the datetime/display precision used to order intervals.
