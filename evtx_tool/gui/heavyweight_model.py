@@ -805,7 +805,11 @@ class ArrowTableModel(QAbstractTableModel):
                 overrides = getattr(self, "_header_overrides", {})
                 if section in overrides:
                     return overrides[section]
-                return self.column_title(section)
+                from evtx_tool.gui.models import timestamp_header
+                return timestamp_header(section, self.column_title(section))     # names the zone (L7-06)
+            if role == Qt.ItemDataRole.ToolTipRole and section == COL_TS:
+                from evtx_tool.gui.models import timestamp_header_tip
+                return timestamp_header_tip()
             if role == Qt.ItemDataRole.FontRole:
                 # Scaled with View > Text Size, as Normal mode's (models.header_font).
                 from evtx_tool.gui.models import header_font

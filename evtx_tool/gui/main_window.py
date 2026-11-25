@@ -11697,7 +11697,8 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Show a modal 'Please Wait' dialog that blocks the main window.
 
-        The dialog has no close button and cannot be dismissed manually.
+        The dialog has no close button; its Stop button stops the work, as the
+        main window's Stop does (that one is behind the modal dialog).
         Closed automatically by _close_hw_loading_dialog() when the operation
         completes (parse, filter, or sort).
 
@@ -11754,8 +11755,31 @@ class MainWindow(QMainWindow):
         bar.setFixedHeight(10)
         root.addWidget(bar)
 
+        # ── Stop ──────────────────────────────────────────────────────────────
+        # The dialog is modal, so the main window's Stop could not be clicked
+        # (Codex audit 4, C2-01: a real click left the stop flag false).  Its
+        # own Stop does the same thing, enabled while the main one is.
+        from PySide6.QtWidgets import QPushButton
+        stop_btn = QPushButton("Stop")
+        stop_btn.setToolTip("Stop the work in progress (same as the main window's Stop button)")
+        stop_btn.clicked.connect(lambda _=False: self._on_stop_clicked())
+        _main_stop = getattr(self, "_btn_stop", None)
+
+        def _sync_stop():
+            try:
+                stop_btn.setEnabled(bool(_main_stop is not None and _main_stop.isEnabled()))
+            except RuntimeError:
+                pass
+        _sync_stop()
+        _sync_t = QTimer(dlg)
+        _sync_t.setInterval(250)
+        _sync_t.timeout.connect(_sync_stop)
+        _sync_t.start()
+        root.addWidget(stop_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        self._hw_loading_stop_btn = stop_btn
+
         # ── Hint text ─────────────────────────────────────────────────────────
-        hint = QLabel("The window will unlock automatically when done.")
+        hint = QLabel("The window will unlock automatically when done, or press Stop.")
         hnt_f = hint.font()
         hnt_f.setPointSize(8)
         hint.setFont(hnt_f)
@@ -16799,14 +16823,27 @@ class MainWindow(QMainWindow):
             def run(self_w):
                 try:
                     res = attach(case, ctx)
-                    self_w.done.emit({k: v.state for k, v in res.items()}, gen)
+                    # The loaded events of bookmark notes: the window's own
+                    # bookmarks are rebuilt from them (Claude audit 4, L6-02).
+                    bms = []
+                    for n in case.notes:
+                        r = res.get(n.id)
+                        if ("bookmark" in (n.tags or []) and r is not None and r.state == "loaded"
+                                and isinstance(r.obj, dict)):
+                            bms.append((n.ref, r.obj))
+                    self_w.done.emit({"states": {k: v.state for k, v in res.items()}, "bookmarks": bms}, gen)
                 except Exception:                                  # noqa: BLE001
                     logger.exception("case re-attach failed")
-                    self_w.done.emit({}, gen)
+                    self_w.done.emit({"states": {}, "bookmarks": []}, gen)
+
+        def _done(out, g):
+            if not (g == getattr(self, "_dataset_gen", 0) and dock.case is case and seq == self._case_attach_seq):
+                return
+            dock.set_states(out["states"])
+            self._restore_case_bookmarks(out["bookmarks"])
 
         w = _W(self)
-        w.done.connect(lambda states, g: dock.set_states(states) if g == getattr(self, "_dataset_gen", 0)
-                       and dock.case is case and seq == self._case_attach_seq else None)
+        w.done.connect(_done)
         self._case_workers = self._reap_finished_workers(getattr(self, "_case_workers", []))
         self._case_workers.append(w)
         w.start()
@@ -17667,13 +17704,19 @@ class MainWindow(QMainWindow):
 
     def _render_event_detail(self, ev: dict) -> None:
         # Skip re-render when the same event + display mode is already shown.
-        detail_key = (ev.get("record_id"), ev.get("source_file"), self._detail_full_mode)
+        from evtx_tool.gui.models import _tz_state as _tzs
+        detail_key = (ev.get("record_id"), ev.get("source_file"), self._detail_full_mode,
+                      _tzs.get("version", 0))
         if detail_key == self._last_detail_key:
             return
         self._last_detail_key = detail_key
 
         C = COLORS
         ts  = apply_tz(ev.get("timestamp", ""))
+        if ts:
+            # Which zone: nothing in the window said (Claude audit 4, L7-06).
+            from evtx_tool.gui.models import display_zone_label
+            ts = f"{ts} ({display_zone_label()})"
         eid = ev.get("event_id", "")
         lvl = ev.get("level_name", "")
         lvl_colors = {
@@ -19372,8 +19415,8 @@ class MainWindow(QMainWindow):
         a_disp = apply_tz(anchor.get("timestamp"))
         # The anchor's date too: a collection spans months, and "17:53:08" alone
         # named no day (the table's own format, so it reads the same).
-        label = (f"⏱ {host_label} {self._around_window_label(before, after)} "
-                 f"{a_disp[:19]}")
+        _prefix = f"⏱ {host_label} {self._around_window_label(before, after)} "
+        label = f"{_prefix}{a_disp[:19]}"
         if filtered_from is None:
             source_line = "All loaded events"
         else:
@@ -19394,6 +19437,10 @@ class MainWindow(QMainWindow):
             source_line,
         ]
         tab_key = f"__around__{_uuid.uuid4().hex}"
+        # Re-titled on a zone / precision change (C4-02).
+        if not hasattr(self, "_around_titles"):
+            self._around_titles = {}
+        self._around_titles[tab_key] = (_prefix, anchor.get("timestamp"))
         # A snapshot of a proxy over event dicts (Normal mode, or a chain tab
         # in JM) is built from those dicts; only Arrow sources go the JM way.
         _status_before = getattr(self, "_status_seq", 0)
@@ -20874,6 +20921,50 @@ class MainWindow(QMainWindow):
         self._set_status(f"Timezone: {_labels.get(self._tz_mode, self._tz_mode)}"
                          + (f" ({_tz_unavailable} not available)" if _tz_unavailable else ""))
         self._refresh_v2_times()
+        self._retime_views()
+
+    def _retime_views(self) -> None:
+        """Re-draw the time text views keep as fixed strings, after a zone or
+        precision change: the Timestamp header names the zone (L7-06); a
+        chain's First Seen and expanded event times (Codex C4-01) and an
+        Around tab's title and tree entry (C4-02) kept the old zone."""
+        from PySide6.QtCore import Qt as _Qt
+        models = [getattr(self, "_event_model", None), getattr(self, "_hw_model", None)]
+        models += [st.model for st in self._file_tabs.values() if getattr(st, "model", None) is not None]
+        models += list(getattr(self, "_jm_file_models", []) or [])
+        for m in models:
+            try:
+                if m is not None:
+                    m.headerDataChanged.emit(_Qt.Orientation.Horizontal, 0, max(0, m.columnCount() - 1))
+            except Exception:                                       # noqa: BLE001
+                logger.debug("header refresh failed", exc_info=True)
+        try:
+            open_rows = {i for i in range(self._tree_chains.topLevelItemCount())
+                         if self._tree_chains.topLevelItem(i).isExpanded()}
+            self._refresh_chains_tab()
+            for i in open_rows:
+                it = self._tree_chains.topLevelItem(i)
+                if it is not None:
+                    it.setExpanded(True)
+        except Exception:                                           # noqa: BLE001
+            logger.exception("chains re-time failed")
+        for key, (prefix, raw_ts) in list(getattr(self, "_around_titles", {}).items()):
+            st = self._file_tabs.get(key)
+            if st is None:
+                self._around_titles.pop(key, None)
+                continue
+            label = f"{prefix}{apply_tz(raw_ts)[:19]}"
+            idx = self._events_tab_widget.indexOf(st.table)
+            if idx >= 0:
+                self._events_tab_widget.setTabText(idx, label)
+            stack = [self._file_tree.invisibleRootItem()]
+            while stack:
+                it = stack.pop()
+                for i in range(it.childCount()):
+                    c = it.child(i)
+                    if c.data(0, _Qt.ItemDataRole.UserRole) == key:
+                        c.setText(0, label)
+                    stack.append(c)
 
     def _refresh_detail_for_selection(self) -> None:
         """Re-render the Event Detail pane for the selected row after a
@@ -20923,6 +21014,8 @@ class MainWindow(QMainWindow):
             pass
         self._refresh_bookmarks_tab()
         self._refresh_v2_times()
+        self._refresh_iocs_tab()            # First / Last Seen (Codex C4-03)
+        self._retime_views()
 
         # Refresh merged model
         try:
@@ -21660,26 +21753,53 @@ class MainWindow(QMainWindow):
                     self._bookmark_refs[key] = _n.ref
                 except Exception:                                   # noqa: BLE001
                     logger.exception("bookmark could not be added to the case")
-            try:
-                from evtx_tool.analysis.event_descriptions import get_event_description
-                _summary = get_event_description(ev) or ""
-            except Exception:
-                _summary = ""
-            if not _summary:
-                _summary = f"{ev.get('provider', '')} {ev.get('channel', '')}".strip()
-            if not hasattr(self, "_bookmark_info"):
-                self._bookmark_info = {}
-            self._bookmark_info[key] = {"summary": _summary.replace("\n", " ")}
-            self._bookmarks.append({
-                "record_id":   rid,
-                "event_id":    ev.get("event_id", ""),
-                "timestamp":   ev.get("timestamp", ""),
-                "computer":    ev.get("computer", ""),
-                "source_file": sf,
-            })
+            self._add_bookmark_entry(ev, key)
         self._refresh_bookmarks_tab()
         self._update_bookmark_button(ev)
         self._update_bookmark_highlights()
+
+    def _add_bookmark_entry(self, ev: dict, key) -> None:
+        """The Bookmarks tab's row for *ev* (key = (source file, record id))."""
+        try:
+            from evtx_tool.analysis.event_descriptions import get_event_description
+            _summary = get_event_description(ev) or ""
+        except Exception:
+            _summary = ""
+        if not _summary:
+            _summary = f"{ev.get('provider', '')} {ev.get('channel', '')}".strip()
+        if not hasattr(self, "_bookmark_info"):
+            self._bookmark_info = {}
+        self._bookmark_info[key] = {"summary": _summary.replace("\n", " ")}
+        self._bookmarks.append({
+            "record_id":   key[1],
+            "event_id":    ev.get("event_id", ""),
+            "timestamp":   ev.get("timestamp", ""),
+            "computer":    ev.get("computer", ""),
+            "source_file": key[0],
+        })
+
+    def _restore_case_bookmarks(self, bookmarks) -> None:
+        """A case's bookmark notes that re-attached to loaded events are the
+        window's bookmarks again: tab row, row highlight and button.  Opening a
+        case or re-parsing left the Bookmarks tab empty although the notes were
+        "loaded" (Claude audit 4, L6-02)."""
+        added = False
+        for ref, ev in bookmarks or ():
+            try:
+                key = (ev.get("source_file", ""), int(ev.get("record_id")))
+            except (TypeError, ValueError):
+                continue
+            if key in self._bookmarked_keys:
+                continue
+            self._bookmarked_keys.add(key)
+            if not hasattr(self, "_bookmark_refs"):
+                self._bookmark_refs = {}
+            self._bookmark_refs[key] = ref
+            self._add_bookmark_entry(ev, key)
+            added = True
+        if added:
+            self._refresh_bookmarks_tab()
+            self._update_bookmark_highlights()
 
     def _update_bookmark_highlights(self) -> None:
         """Push current bookmarked keys to all models so rows are visually highlighted."""

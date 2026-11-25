@@ -435,6 +435,19 @@ def display_zone_label() -> str:
     return "UTC"
 
 
+def timestamp_header(section: int, title: str) -> str:
+    """The Timestamp column's heading names the zone it shows: nothing in
+    the main window said "local" or "UTC" (Claude audit 4, L7-06)."""
+    if section == COL_TS and title == "Timestamp":
+        return f"Timestamp ({display_zone_label()})"
+    return title
+
+
+def timestamp_header_tip() -> str:
+    return (f"Times are shown in {display_zone_label()}. Change it under View > Time Zone; "
+            "hover a time for the logged UTC value.")
+
+
 def _to_display_zone(raw_ts: str):
     """Parse a raw ISO-8601/UTC timestamp and convert it to the display zone.
 
@@ -618,7 +631,11 @@ class EventTableModel(QAbstractTableModel):
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal:
             if role == Qt.ItemDataRole.DisplayRole:
-                return self._header_overrides.get(section, self.column_title(section))
+                if section in self._header_overrides:
+                    return self._header_overrides[section]
+                return timestamp_header(section, self.column_title(section))
+            if role == Qt.ItemDataRole.ToolTipRole and section == COL_TS:
+                return timestamp_header_tip()
             if role == Qt.ItemDataRole.FontRole:
                 return header_font()
             if role == Qt.ItemDataRole.TextAlignmentRole:

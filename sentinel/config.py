@@ -75,6 +75,21 @@ class SentinelConfig:
             val = getattr(self, name)
             if not 0.0 <= val <= 1.0:
                 raise ValueError(f"Scoring weight {name} must be between 0 and 1 (got {val!r}).")
+        # A zero or negative surprisal cap made every score <= 0, so all 511
+        # real process creations went to Tier 1 with exit 0 (Codex audit 4,
+        # C7-01); the other bounds are checked the same way.
+        if not self.max_surprisal > 0:
+            raise ValueError(f"max_surprisal must be a positive number (got {self.max_surprisal!r}).")
+        if not self.drift_window_minutes > 0:
+            raise ValueError(f"drift_window_minutes must be positive (got {self.drift_window_minutes!r}).")
+        for name in ("drift_mild_threshold", "drift_significant_threshold", "stability_abort", "stability_warn"):
+            val = getattr(self, name)
+            if not 0.0 <= val <= 1.0:
+                raise ValueError(f"{name} must be between 0 and 1 (got {val!r}).")
+        if self.drift_mild_threshold > self.drift_significant_threshold:
+            raise ValueError("drift_mild_threshold must not be above drift_significant_threshold.")
+        if self.stability_abort > self.stability_warn:
+            raise ValueError("stability_abort must not be above stability_warn.")
         weight_sum = self.weight_cmdline + self.weight_lineage + self.weight_trie + self.weight_ppid
         if abs(weight_sum - 1.0) > 1e-6:
             raise ValueError(

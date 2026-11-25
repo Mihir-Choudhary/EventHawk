@@ -227,6 +227,16 @@ def _to_entry(val: str, accum: _Accum) -> dict:
 
 # ── Noise helpers ─────────────────────────────────────────────────────────────
 
+def _in_longer_dotted(text: str, start: int, end: int, digits: bool) -> bool:
+    """Whether text[start:end] is one piece of a longer dotted run: a "." and
+    a digit (an address in "1.3.6.1.4.1") or a "." and a name character (a
+    domain in "System.Net.WebClient") right before or after it (L5-09)."""
+    ok = str.isdigit if digits else (lambda c: c.isalnum() or c == "_")
+    after = end + 1 < len(text) and text[end] == "." and ok(text[end + 1])
+    before = start >= 2 and text[start - 1] == "." and ok(text[start - 2])
+    return after or (digits and before)
+
+
 def _clean_ip(ip: str) -> str | None:
     ip = ip.strip()
     if ip in _NOISE_IPS or ip.startswith("0."):
@@ -428,9 +438,17 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
 
         # ── Full-text scan for IPs/domains in free-form fields ────────────
         if eid in _NET_EIDS or eid in _PROCESS_EIDS:
-            text = " ".join(str(v)[:2000] for v in ed.values() if v)[:4000]
-            for ip in _RE_IPv4.findall(text):
-                c = _clean_ip(ip)
+            # Version fields hold four-part numbers, not addresses; a dotted
+            # number inside a longer one is an OID / version fragment, and a
+            # name that goes on as a longer dotted name is a .NET namespace
+            # ("System.Net.WebClient"), not a domain (Claude audit 4, L5-09:
+            # 12 of the 24 amber IPv4 rows were such fragments).
+            text = " ".join(str(v)[:2000] for k, v in ed.items()
+                            if v and "version" not in str(k).lower())[:4000]
+            for m in _RE_IPv4.finditer(text):
+                if _in_longer_dotted(text, m.start(), m.end(), digits=True):
+                    continue
+                c = _clean_ip(m.group(0))
                 if c:
                     _a(st_ipv4, c)
             for m in _RE_DOMAIN.finditer(text):
@@ -438,7 +456,8 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
                 # A file name in a path (after a backslash) or a Windows .com
                 # program is not a domain.
                 if (len(dom) > 4 and "." in dom and dom.lower() not in _WINDOWS_COM_PROGRAMS
-                        and not (m.start() > 0 and text[m.start() - 1] == "\\")):
+                        and not (m.start() > 0 and text[m.start() - 1] == "\\")
+                        and not _in_longer_dotted(text, m.start(), m.end(), digits=False)):
                     _a(st_domains, dom.lower())
 
         # ── DNS queries (Sysmon 22): the name asked, the addresses answered ─
@@ -457,6 +476,23 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
                 if not part.lower().startswith("::ffff:"):
                     for ip in _ipv6_values(part):
                         _a(st_ipv6, ip)
+
+        # ── BITS transfers (Bits-Client 59 / 60 / 61 "url") ──────────────
+        # The guide lists BITS as a URL and domain source, but URLs came only
+        # from command lines (Claude audit 4, L5-08: 77 distinct BITS URLs,
+        # 2 extracted, from other events).
+        if eid in (59, 60, 61) and "bits-client" in str(ev.get("provider") or "").lower():
+            burl = str(ed.get("url", "") or "").strip()
+            if re.match(r"(?i)^(https?|ftp)://", burl):
+                _a(st_urls, burl)
+                host = re.sub(r"(?i)^[a-z]+://", "", burl).split("/", 1)[0].split("@")[-1]
+                host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+                host = host.strip("[]").rstrip(".")
+                c = _clean_ip(host) if _RE_IPv4.fullmatch(host) else None
+                if c:
+                    _a(st_ipv4, c)
+                elif "." in host and _RE_DOMAIN.fullmatch(host):
+                    _a(st_domains, host.lower())
 
         # ── URLs ──────────────────────────────────────────────────────────
         if eid in _URL_EIDS:

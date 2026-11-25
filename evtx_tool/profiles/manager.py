@@ -286,9 +286,17 @@ class ProfileManager:
         dest = Path(dest_dir)
         dest.mkdir(parents=True, exist_ok=True)
         count = 0
+        used: set = set()
         for name, profile in self._cache.items():
             export_profile = {k: v for k, v in profile.items() if not k.startswith("_")}
             out_path = dest / self._name_to_filename(name)
+            # "C6:A" and "C6/A" have one safe file name: the second replaced
+            # the first, 2 reported, 1 written (Codex audit 4, C6-01).
+            if out_path.name.lower() in used:
+                import hashlib
+                h = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+                out_path = dest / (out_path.stem + f"_{h}.json")
+            used.add(out_path.name.lower())
             with open(out_path, "w", encoding="utf-8") as f:
                 f.write(fast_dumps(export_profile, indent=2))
             count += 1
