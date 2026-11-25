@@ -264,6 +264,10 @@ class BaselineTab(QWidget):
         self._progress_bar.setValue(0)
         self._progress_bar.show()
 
+        # The folder this build writes: Browse stayed usable during the build,
+        # and the finished build reported the field's new folder (Codex audit
+        # 4, C7-02: 511 events written to A, "baseline ready" for an empty B).
+        self._build_output = output_dir
         self._worker = _BuildWorker(evtx_dir, output_dir, sigma_dir, parent=self)
         self._worker.progress.connect(self._on_progress)
         self._worker.result.connect(self._on_finished)
@@ -298,7 +302,10 @@ class BaselineTab(QWidget):
             f"Done — {meta.event_count} events, stability={meta.stability_score:.2f}"
         )
         self._log(f"Baseline built successfully. Stability={meta.stability_score:.2f}")
-        output_dir = Path(self._output_edit.text())
+        output_dir = getattr(self, "_build_output", None) or Path(self._output_edit.text())
+        if str(output_dir) != self._output_edit.text().strip():
+            self._log(f"The output folder was changed during the build; the baseline is in {output_dir}.")
+            self._output_edit.setText(str(output_dir))
         self._artifact_dir = output_dir
         self.baseline_ready.emit(output_dir)
 

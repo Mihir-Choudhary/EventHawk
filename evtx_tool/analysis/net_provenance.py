@@ -119,7 +119,14 @@ class Row:
 
     @property
     def match_text(self) -> str:
-        return MATCH_TEXT.get(self.match, self.match)
+        t = MATCH_TEXT.get(self.match, self.match)
+        # A link through a lookup whose status was not success: its answers
+        # may be cached or stale; the text said nothing (Claude audit 4,
+        # L3-03: 54 of 274 such rows in one real log).
+        if self.failed and self.answers and self.match != "dns-only":
+            t += (f"; the lookup's status was {self.status or 'not success'}, not success, although it "
+                  "logged addresses")
+        return t
 
 
 @dataclass

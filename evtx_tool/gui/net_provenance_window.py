@@ -33,7 +33,8 @@ FILTERS = {
         "A connection with no matching lookup before it. It can be a false alarm: a hardcoded IP, an answer cached "
         "from before the log began, the hosts file, DNS over HTTPS, another process resolved it, or DNS events are "
         "not logged.", lambda r, fs: r.match == "connection-only" and not r.no_observed),
-    "Failed lookups": ("Lookups whose QueryStatus is not 0 (the name did not resolve).", lambda r, fs: r.failed),
+    "Failed lookups": ("Lookups whose QueryStatus is not 0. Some still logged addresses (a cached or partial "
+                       "answer): their links say so.", lambda r, fs: r.failed),
     "First seen per host": ("The first lookup of each domain on each host in the loaded logs.",
                             lambda r, fs: id(r) in fs),
     "Matched another process's lookup": ("A connection to an address only another process's lookup returned: a "

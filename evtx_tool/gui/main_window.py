@@ -5475,6 +5475,31 @@ class _RemoteAssistanceDialog(QDialog):
                                 if 0 <= _delta <= _CORR_SECS:
                                     if best_spill is None or _delta < best_spill:
                                         bucket, best_spill = _bkt, _delta
+                    # A Classic RA session begun (16) and not yet ended
+                    # (18 / 19) on this host takes its later events within
+                    # the keyed window, unless the host restarted between: an
+                    # 8-minute quiet spell after 21 split one real session in
+                    # two, its duration Unavailable although both ends were
+                    # logged (Claude audit 4, L1-04).
+                    if bucket is None and type_label == "Classic RA" and not _fresh_start:
+                        best_open: "float | None" = None
+                        for _i, (_ldt, _bkt) in enumerate(open_list):
+                            if _ldt is None or not _bkt.get("_has_start") or _bkt.get("_has_end"):
+                                continue
+                            _delta = (dt - _ldt).total_seconds()
+                            if not 0 <= _delta <= _KEY_CORR_SECS:
+                                continue
+                            try:
+                                _pw = _power.assess(_bkt.get("_power_host") or computer, _ldt, dt)
+                            except Exception:                       # noqa: BLE001
+                                _pw = {"kind": "uncertain"}
+                            if _pw is not None:
+                                continue                            # a restart (or doubt) between
+                            if best_open is None or _delta < best_open:
+                                best_open, best_idx2 = _delta, _i
+                        if best_open is not None:
+                            bucket = open_list[best_idx2][1]
+                            open_list[best_idx2] = (dt, bucket)
                 if bucket is None:
                     syn_key = _next_syn()
                     bucket  = _new_bucket(type_label, computer, syn_key,
@@ -18453,7 +18478,17 @@ class MainWindow(QMainWindow):
                 corr_tbl.setItem(r, 4, shared_item)
 
             from .icons import icon as _icon
-            self._ioc_tabs.addTab(corr_tbl, _icon("link", "text_dim", 14), f"Correlation ({len(pairs):,})")
+            # How many exist and how they were found (Claude audit 4, L5-06:
+            # it showed 100 with nothing saying more existed).
+            _tot = int(corr.get("total_pairs", len(pairs)) or len(pairs))
+            _lbl = f"Correlation ({len(pairs):,} of {_tot:,})" if _tot > len(pairs) else f"Correlation ({len(pairs):,})"
+            _skip = int(corr.get("skipped_contexts", 0) or 0)
+            corr_tbl.setToolTip(
+                "IOC values seen in the same event, strongest first"
+                + (f"; {len(pairs):,} of {_tot:,} pairs shown" if _tot > len(pairs) else "")
+                + (f"; {_skip:,} context(s) shared by more than 300 values were left out" if _skip else "")
+                + ".")
+            self._ioc_tabs.addTab(corr_tbl, _icon("link", "text_dim", 14), _lbl)
         self._fill_ioc_cat_combo()
 
     # ── IOC pivot / threat intel ──────────────────────────────────────────────

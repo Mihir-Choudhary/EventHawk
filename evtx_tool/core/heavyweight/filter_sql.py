@@ -592,7 +592,36 @@ def _word_token_before(pat: str, i: int) -> bool:
     return False
 
 
-def re2_unicode(pat: str) -> str:
+_I_EXTRA = "İı"      # what Python's IGNORECASE adds for i / I; RE2 does not (C3-03)
+
+
+def _class_covers_i(body: str) -> bool:
+    """Whether a [...] body (without the brackets and a leading ^) names i or
+    I, as a letter or inside a range."""
+    toks, j = [], 0
+    while j < len(body):
+        if body[j] == "\\" and j + 1 < len(body):
+            toks.append(None)                     # an escape: not a plain letter
+            j += 2
+            continue
+        toks.append(body[j])
+        j += 1
+    k = 0
+    while k < len(toks):
+        a = toks[k]
+        if a is not None and k + 2 < len(toks) and toks[k + 1] == "-" and toks[k + 2] is not None:
+            lo, hi = ord(a), ord(toks[k + 2])
+            if lo <= ord("i") <= hi or lo <= ord("I") <= hi:
+                return True
+            k += 3
+            continue
+        if a in ("i", "I"):
+            return True
+        k += 1
+    return False
+
+
+def re2_unicode(pat: str, ci: bool = False) -> str:
     """*pat* (a Python regex) with its Unicode classes written for DuckDB/RE2.
 
     A \\b at the very start or end becomes "start, or a non-word character"
@@ -601,8 +630,32 @@ def re2_unicode(pat: str) -> str:
     RE2 equivalent: ValueError, which the filter reports, rather than a
     different set of matches."""
     out, i, n, in_class = [], 0, len(pat), False
+    cls_start = 0
     while i < n:
         c = pat[i]
+        # Group names, inline flags and \p{...} names are copied as they are:
+        # an "i" there is not a letter to match.
+        if not in_class and c == "(" and pat.startswith("(?", i):
+            j = i + 2
+            if pat.startswith(("P<", "P="), j) or (j < n and pat[j] == "<" and not pat.startswith(("<=", "<!"), j)):
+                end = pat.find(">", j)
+                end = n - 1 if end < 0 else end
+                if pat.startswith("P=", j):
+                    end = pat.find(")", j)
+                    end = n - 1 if end < 0 else end - 1
+            else:
+                end = j - 1
+                while end + 1 < n and pat[end + 1].isalpha():
+                    end += 1
+            out.append(pat[i:end + 1])
+            i = end + 1
+            continue
+        if c == "\\" and i + 2 < n and pat[i + 1] in "pPN" and pat[i + 2] == "{":
+            end = pat.find("}", i)
+            end = n - 1 if end < 0 else end
+            out.append(pat[i:end + 1])
+            i = end + 1
+            continue
         if c == "\\" and i + 1 < n:
             e = pat[i + 1]
             if e in "bB":
@@ -635,9 +688,16 @@ def re2_unicode(pat: str) -> str:
         if in_class:
             if c == "]":
                 in_class = False
+                # Python's IGNORECASE: a class naming i / I also takes U+0130
+                # and U+0131; RE2's 'i' flag does not (Codex audit 4, C3-03).
+                if ci:
+                    body = "".join(out[cls_start:])
+                    if _class_covers_i(body[1:] if body.startswith("^") else body):
+                        out.append(_I_EXTRA)
         elif c == "[":
             in_class = True
             out.append(c)
+            cls_start = len(out)
             i += 1
             # A "]" or "^]" right after "[" is literal.
             if i < n and pat[i] == "^":
@@ -647,7 +707,10 @@ def re2_unicode(pat: str) -> str:
                 out.append("]")
                 i += 1
             continue
-        out.append(c)
+        if ci and not in_class and c in "iI":
+            out.append(f"[iI{_I_EXTRA}]")         # Python's IGNORECASE letters (C3-03)
+        else:
+            out.append(c)
         i += 1
     return "".join(out)
 
@@ -1073,7 +1136,7 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
                 else:
                     # As typed, with the 'i' flag: lowercasing the pattern
                     # changed \S, \D, \W and (?P<x>) (Gemini audit 3-01).
-                    params.append(re2_unicode(term))
+                    params.append(re2_unicode(term, ci=True))
                     return f"regexp_matches({_texpr}, ?, 'i')"
             else:
                 params.append(_lv(term))
@@ -1265,7 +1328,7 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
             # DuckDB native regex — case flag applied based on cs setting.
             # Use base_exprs (without lower wrap) so the regex sees the
             # original case when cs=True; the 'i' flag handles c-i matching.
-            raw_val = re2_unicode(str(cond.get("value", "")))
+            raw_val = re2_unicode(str(cond.get("value", "")), ci=not cs)
             raw_fields = [f"COALESCE({be}, '')" for be in base_exprs]
             if cs:
                 sub = " OR ".join(f"regexp_matches({rf}, ?)" for rf in raw_fields)
@@ -1392,7 +1455,7 @@ def text_config_to_parquet_sql(fc: dict) -> "tuple[str, list[Any]]":
                 params.append(re2_unicode(term))
                 return f"regexp_matches({_expr}, ?)"
             else:
-                params.append(re2_unicode(term))      # as typed + 'i' (Gemini audit 3-01)
+                params.append(re2_unicode(term, ci=True))      # as typed + 'i' (Gemini audit 3-01)
                 return f"regexp_matches({_expr}, ?, 'i')"
         else:
             params.append(_lv(term))

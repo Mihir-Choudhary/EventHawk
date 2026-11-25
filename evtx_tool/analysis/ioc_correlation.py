@@ -20,8 +20,10 @@ from itertools import combinations
 # IOC types to include in correlation analysis (skip meta keys)
 _SKIP_KEYS = frozenset({"summary", "correlation"})
 
-# Cap to avoid O(N²) explosion on very large IOC sets per type
-_MAX_PER_TYPE = 500
+# A context shared by more values than this is skipped (counted in the result).
+_MAX_FANOUT = 300
+# Pairs kept for the view (strongest first); the total is reported too.
+_MAX_PAIRS_SHOWN = 2000
 
 
 def correlate_iocs(iocs: dict) -> dict:
@@ -45,7 +47,7 @@ def correlate_iocs(iocs: dict) -> dict:
     for ioc_type, entries in iocs.items():
         if ioc_type in _SKIP_KEYS or not isinstance(entries, list):
             continue
-        for entry in entries[:_MAX_PER_TYPE]:
+        for entry in entries:
             if not isinstance(entry, dict):
                 continue
             value = entry.get("value", "")
@@ -84,44 +86,47 @@ def correlate_iocs(iocs: dict) -> dict:
                 flat.append((ioc_type, value, frozenset(ctx_pairs)))
 
     if len(flat) < 2:
-        return {"pairs": []}
+        return {"pairs": [], "total_pairs": 0, "types": sorted({t for t, _v, _c in flat})}
 
-    # Step 2: Find all pairs with non-empty intersection
-    # Guard against extreme combinatorial explosion
-    MAX_FLAT = 2000
-    if len(flat) > MAX_FLAT:
-        flat = flat[:MAX_FLAT]
+    # Step 2: pairs that share a context, through an index on the contexts.
+    # It took IOCs type by type up to 500 a type and 2,000 in all, so on the
+    # attack samples 11 of 18 categories were never considered, and kept the
+    # top 100 pairs without saying so (Claude audit 4, L5-06).  A context
+    # shared by more than _MAX_FANOUT values (a host every IOC was seen on)
+    # links everything to everything: it is skipped and counted.
+    by_ctx: dict = {}
+    for idx, (_t, _v, ctx) in enumerate(flat):
+        for c in ctx:
+            by_ctx.setdefault(c, []).append(idx)
+    shared: dict = {}
+    skipped = 0
+    for members in by_ctx.values():
+        if len(members) < 2:
+            continue
+        if len(members) > _MAX_FANOUT:
+            skipped += 1
+            continue
+        for a, b in combinations(members, 2):
+            if flat[a][0] == flat[b][0] and flat[a][1] == flat[b][1]:
+                continue
+            key = (a, b) if a < b else (b, a)
+            shared[key] = shared.get(key, 0) + 1
 
     pairs: list[dict] = []
-
-    for (type_a, val_a, ctx_a), (type_b, val_b, ctx_b) in combinations(flat, 2):
-        # Skip same type + same value
-        if type_a == type_b and val_a == val_b:
-            continue
-
-        shared = ctx_a & ctx_b
-        if not shared:
-            continue
-
-        n = len(shared)
-        if n > 10:
-            confidence = "high"
-        elif n >= 5:
-            confidence = "medium"
-        else:
-            confidence = "low"
-
+    for (a, b), n in shared.items():
+        confidence = "high" if n > 10 else "medium" if n >= 5 else "low"
         pairs.append({
-            "type_a":         type_a,
-            "value_a":        val_a,
-            "type_b":         type_b,
-            "value_b":        val_b,
+            "type_a":         flat[a][0],
+            "value_a":        flat[a][1],
+            "type_b":         flat[b][0],
+            "value_b":        flat[b][1],
             "shared_context": n,
             "confidence":     confidence,
         })
 
-    # Step 3: Sort by shared_context descending, keep top 100
-    pairs.sort(key=lambda p: p["shared_context"], reverse=True)
-    pairs = pairs[:100]
-
-    return {"pairs": pairs}
+    # Step 3: strongest first; the total is kept so the view can say how many
+    # are not shown.
+    pairs.sort(key=lambda p: (-p["shared_context"], p["type_a"], p["value_a"], p["type_b"], p["value_b"]))
+    total = len(pairs)
+    return {"pairs": pairs[:_MAX_PAIRS_SHOWN], "total_pairs": total,
+            "skipped_contexts": skipped, "types": sorted({t for t, _v, _c in flat})}

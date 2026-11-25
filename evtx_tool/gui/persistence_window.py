@@ -355,11 +355,22 @@ class PersistenceWindow(QWidget):
                 parts.append(f"Partly covered: {', '.join(pc)}.")
             if nc or pc:
                 parts.append("Click a mechanism below for what it needs and which hosts have it.")
+            if self.unread_note():
+                parts.append(self.unread_note())
             return " ".join(parts), st
         n = self.result.coverage.get(key)
         if n is None:
             return f"{LABELS[key]}: coverage not worked out, so nothing can be said either way.", State.UNAVAILABLE
         return persistence_mechanism_note(key, n, self._count(key)), n.state
+
+    def unread_note(self) -> str:
+        """Relevant events that gave no item: counted, but shown nowhere, so a
+        short list read as a clean one (Claude audit 4, L4-03)."""
+        n = int(getattr(self.result, "unread", 0) or 0)
+        if not n:
+            return ""
+        return (f"{n:,} relevant event{'s' if n != 1 else ''} could not be read (no service, task, job or "
+                "account name, or an unreadable record): not in these lists.")
 
     def set_mechanism(self, key: str) -> None:
         """Show only *key*'s items ("" = every mechanism); the banner says its coverage."""
@@ -566,6 +577,8 @@ class PersistenceWindow(QWidget):
         from evtx_tool.output.persistence_export import export
         lines = [f"{LABELS[m]}: {d['note']}" for m, d in self.coverage_rows().items()]
         lines += [x for x in (self.coverage_lines or []) if x.startswith("Inputs: ")]   # lost inputs (FH-06)
+        if self.unread_note():
+            lines.append("Not read: " + self.unread_note())                          # L4-03
         from evtx_tool.gui.models import display_zone_label
         q = self._search.text().strip()
         cf = self._items._col_filters
