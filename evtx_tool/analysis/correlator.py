@@ -318,15 +318,22 @@ class _LogonSessionIndex:
 
         # In time order: which session an event joins depends on what came
         # before it, and the caller's list is not always sorted.  A stable
-        # sort; when any time cannot be read the list is used as given.
+        # sort.  One event whose time cannot be read, or naive and aware times
+        # mixed, left the whole list unsorted, for every host (Gemini audit 4,
+        # GEM4-56): times are compared as instants (a naive time is UTC, as
+        # the logs store it) and an unreadable one goes last, in its order.
         _rel = [ev for ev in events if ev.get("event_id", 0) in (4624, 4672, 4688, 4634, 4647)]
-        _keys = [_ts(ev.get("timestamp", "")) for ev in _rel]
-        if None not in _keys:
-            try:
-                _rel = [ev for _k, _i, ev in sorted(zip(_keys, range(len(_rel)), _rel),
-                                                    key=lambda t: (t[0], t[1]))]
-            except TypeError:           # naive and aware times mixed
-                pass
+
+        def _instant(ev):
+            t = _ts(ev.get("timestamp", ""))
+            if t is None:
+                return None
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+            return t.timestamp()
+        _keys = [_instant(ev) for ev in _rel]
+        _rel = [ev for _k, _i, ev in sorted(zip(_keys, range(len(_rel)), _rel),
+                                            key=lambda t: (t[0] is None, t[0] or 0.0, t[1]))]
         for ev in _rel:
             eid = ev.get("event_id", 0)
             ed  = ev.get("event_data", {}) or {}

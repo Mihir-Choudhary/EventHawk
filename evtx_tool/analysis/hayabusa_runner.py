@@ -320,6 +320,37 @@ def _get_creation_flags() -> int:
     return 0
 
 
+def _hb_utc(ts) -> str:
+    """Hayabusa's "YYYY-MM-DD HH:MM:SS.fff +HH:MM" as canonical UTC
+    ("...T...Z").  Compared as text across offsets, first / last seen and the
+    chain order were wrong, and parse_event_ts read it as nothing (Gemini
+    audit 4, GEM4-23).  A value that does not parse is kept as it was."""
+    import re as _re
+    from datetime import datetime as _dtm, timezone as _tz
+    s = str(ts or "").strip()
+    if not s:
+        return ""
+    t = _re.sub(r"\s+(Z|[+-]\d{2}:?\d{2})$", r"\1", s).replace(" ", "T", 1)
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    try:
+        d = _dtm.fromisoformat(t)
+    except ValueError:
+        return s
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=_tz.utc)
+    return d.astimezone(_tz.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _hb_int(v):
+    """A numeric ID as int (Hayabusa mixes "4624" and 4624; sorting the mix
+    raised TypeError, GEM4-23); anything else unchanged."""
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return v
+
+
 def remap_staged_sources(dets: list, originals: dict) -> None:
     """Point detections and their events at the analyst's input files, not
     the staged copies (deleted after the run).
@@ -406,7 +437,7 @@ def parse_hayabusa_jsonl(jsonl_path: str, problems: list | None = None) -> list[
             continue
         rule_title = det.get("RuleTitle", "") or det.get("rule_title", "") or "Unknown Rule"
         computer = det.get("Computer", "") or det.get("computer", "") or "Unknown"
-        timestamp = det.get("Timestamp", "") or det.get("timestamp", "") or ""
+        timestamp = _hb_utc(det.get("Timestamp", "") or det.get("timestamp", "") or "")
         level = (det.get("Level", "") or det.get("level", "") or "info").lower()
         mitre = det.get("MitreTactics", "") or det.get("mitre_tactics", "") or ""
         details = det.get("Details", "") or det.get("details", "") or ""
@@ -439,13 +470,13 @@ def parse_hayabusa_jsonl(jsonl_path: str, problems: list | None = None) -> list[
             event_data_dict["Details"] = details
         normalized_ev = {
             "timestamp": timestamp,
-            "event_id": det.get("EventID", 0) or det.get("event_id", 0),
+            "event_id": _hb_int(det.get("EventID", 0) or det.get("event_id", 0)),
             "level_name": det.get("Level", "") or det.get("level", ""),
             "computer": computer,
             "channel": det.get("Channel", "") or det.get("channel", ""),
             "provider": det.get("Provider", "") or det.get("provider", "Hayabusa"),
             "user_id": det.get("UserId", "") or det.get("user_id", ""),
-            "record_id": det.get("RecordID", 0) or det.get("EventRecordID", 0) or det.get("record_id", 0),
+            "record_id": _hb_int(det.get("RecordID", 0) or det.get("EventRecordID", 0) or det.get("record_id", 0)),
             "source_file": det.get("SourceFile", "") or det.get("source_file", ""),
             "task": det.get("Task", 0) or det.get("task", 0),
             "opcode": det.get("Opcode", 0) or det.get("opcode", 0),

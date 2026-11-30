@@ -444,6 +444,24 @@ def _power_rows(host, evs):
         c = shutdowns_after[-1]
         off.append(_row(host, "Power", "Shut down", c[2], None, c[3], "Unavailable",
                         _find(host, c[3], c[1], c[2]), None, ["no later start is logged"]))
+    no_boot_downs = []
+    if not restarts:
+        # No start logged: the shutdowns were never collected, and the
+        # Timeline was empty while Moments listed them (Gemini audit 4,
+        # GEM4-72).  The records of one shutdown (13, 6006, 1100 written
+        # together) are one, as HostPower groups a startup; each is a period.
+        from evtx_tool.analysis.host_power import classify, _MERGE_SECS, _SHUTDOWN_RANK
+        groups = []
+        for d in sorted((c for c in (classify(e) for e in evs) if c and c[0] == "shutdown"),
+                        key=lambda c: (c[1], c[2])):
+            if groups and (d[1] - groups[-1][-1][2]).total_seconds() <= _MERGE_SECS:
+                groups[-1].append(d)
+            else:
+                groups.append([d])
+        no_boot_downs = [max(g, key=lambda d: (d[2], _SHUTDOWN_RANK.get(d[3], 0), d[3])) for g in groups]
+        for c in no_boot_downs:
+            off.append(_row(host, "Power", "Shut down", c[2], None, c[3], "Unavailable",
+                            _find(host, c[3], c[1], c[2]), None, ["no start is logged after it"]))
     # Before the first logged start (or with none at all) the machine is
     # still proven running from each logged wake.
     if restarts:
@@ -453,6 +471,11 @@ def _power_rows(host, evs):
                       _find(host, sd0[2], sd0[0], sd0[1]) if sd0 else None,
                       "" if sd0 else f"it stopped without a logged shutdown, before the start at {_fmt(b0)}",
                       sd0[0] if sd0 else b0))
+    elif no_boot_downs:
+        # Running up to the first shutdown; after it, its start is not logged,
+        # so nothing is claimed between shutdowns.
+        c = no_boot_downs[0]
+        on.append((None, None, None, c[1], c[3], _find(host, c[3], c[1], c[2]), "", c[1]))
     else:
         on.append((None, None, None, None, "Unavailable", None, "no start or shutdown is logged", None))
     # Split each on-period around the low-power periods inside it.

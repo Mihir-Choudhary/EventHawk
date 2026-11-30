@@ -541,9 +541,15 @@ def _display_local_ts_sql() -> str:
 def _sql_num(expr: str) -> str:
     """*expr* as a number, "0x"-hex included (DuckDB casts hex to BIGINT, not
     to DOUBLE); NaN / infinity are not numbers -- as core.filters.condition_number
-    (Gemini audit 3-16)."""
+    (Gemini audit 3-16).  Hex as Normal mode reads it: surrounding spaces and
+    a sign before it ("-0x10" = -16); the cast took neither, so a filter kept
+    a row in Normal mode and dropped it here (Gemini audit 4, GEM4-33).  Hex up
+    to 64 bits (UBIGINT)."""
+    s = f"trim(CAST({expr} AS VARCHAR))"
     return (f"(CASE WHEN isfinite(TRY_CAST({expr} AS DOUBLE)) THEN TRY_CAST({expr} AS DOUBLE) "
-            f"ELSE TRY_CAST(TRY_CAST({expr} AS BIGINT) AS DOUBLE) END)")
+            f"WHEN regexp_matches({s}, '^[+-]*0[xX]') THEN "
+            f"(CASE WHEN starts_with({s}, '-') THEN -1.0 ELSE 1.0 END) "
+            f"* TRY_CAST(TRY_CAST(ltrim({s}, '+-') AS UBIGINT) AS DOUBLE) END)")
 
 
 def _num_param(val) -> "float | None":

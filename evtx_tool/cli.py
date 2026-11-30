@@ -104,13 +104,13 @@ def _collect_evtx_files(paths: list[str], recursive: bool = True) -> list[str]:
                     if os.path.isfile(m) and m.lower().endswith(".evtx")]
             files.extend(logs)
             if not matches:
-                console.print(f"[yellow]Warning: {p} matched nothing[/yellow]")
+                console.print(f"[yellow]Warning: {_escape(str(p))} matched nothing[/yellow]")
             elif len(logs) < len(matches):
                 console.print(
-                    f"[yellow]Warning: {p}: {len(matches) - len(logs)} match(es) "
+                    f"[yellow]Warning: {_escape(str(p))}: {len(matches) - len(logs)} match(es) "
                     f"skipped (not .evtx files)[/yellow]")
         else:
-            console.print(f"[yellow]Warning: {p} not found or not an EVTX file[/yellow]")
+            console.print(f"[yellow]Warning: {_escape(str(p))} not found or not an EVTX file[/yellow]")
     # One physical file once: a path written in another case, or reached
     # through a junction or symlink, was parsed twice and every count doubled
     # (Gemini audit 4, GEM4-26; the GUI's C1-M01 / GEM4-02).
@@ -263,8 +263,19 @@ def _build_filter(
         if levels:
             fc["levels"] = list(dict.fromkeys(levels))
 
+    if date_from or date_to:
+        _to_range_mode(fc)
     if date_from: fc["date_from"] = _cli_bound(date_from, "--date-from")
     if date_to:   fc["date_to"]   = _cli_bound(date_to, "--date-to")
+    if date_from or date_to:
+        # A start after the end matched nothing and exited 0 as "0 events
+        # matched" (Gemini audit 4, GEM4-86): refused, as a high-to-low ID range.
+        from evtx_tool.core.time_window import parse_event_ts
+        lo, hi = parse_event_ts(fc.get("date_from") or ""), parse_event_ts(fc.get("date_to") or "")
+        if lo is not None and hi is not None and lo > hi:
+            raise click.BadParameter(
+                f"the start ({fc['date_from']}) is after the end ({fc['date_to']})",
+                param_hint="--date-from / --date-to")
     if user:      fc["users"]     = list(user)
     if computer:  fc["computers"] = list(computer)
     if source:    fc["sources"]   = list(source)
@@ -274,11 +285,35 @@ def _build_filter(
     return fc
 
 
+def _to_range_mode(fc: dict) -> dict:
+    """A saved GUI filter's date mode, as plain from / to bounds, before the
+    command line's own bounds join it.  A date-only filter kept its flag, so
+    the CLI's --date-from / --timeline-anchor times were cut to whole days and
+    every event of those days leaked in (Gemini audit 4, GEM4-25).  A
+    time-of-day or "separately" filter cannot be combined exactly with
+    command-line times: refused."""
+    from evtx_tool.core.filters import _date_mode
+    mode = _date_mode(fc)
+    if mode in ("time_only", "separate"):
+        raise click.UsageError(
+            "the filter file filters by time of day (or date and time separately); it cannot be combined "
+            "with --date-from / --date-to / --timeline-anchor. Remove one of them.")
+    if mode == "date_only":
+        if fc.get("date_from"):
+            fc["date_from"] = str(fc["date_from"])[:10] + "T00:00:00.000000Z"
+        if fc.get("date_to"):
+            fc["date_to"] = str(fc["date_to"])[:10] + "T23:59:59.999999Z"
+    for k in ("date_enabled", "time_enabled", "separately_enabled", "specific_day_enabled"):
+        fc.pop(k, None)
+    return fc
+
+
 def _intersect_window(fc: dict, anchor_bounds, user_from, user_to) -> dict:
     """fc's dates = the anchor's window within --date-from/--date-to and the
     saved filter's dates (latest start, earliest end); an empty result is an
     error, never a silent "everything"."""
     from evtx_tool.core.time_window import parse_event_ts
+    _to_range_mode(fc)
     starts = [anchor_bounds[0]] + ([_cli_bound(user_from, "--date-from")] if user_from else []) \
         + ([fc["date_from"]] if fc.get("date_from") else [])
     ends = [anchor_bounds[1]] + ([_cli_bound(user_to, "--date-to")] if user_to else []) \
@@ -513,7 +548,7 @@ def parse_cmd(
             fc = pm.build_filter(profile_names, base_filter=fc, strict=True)
         except ValueError as exc:
             # Never parse on with no profile when one was asked for (Codex C6-1).
-            console.print(f"[red]{exc}[/red]  (use a profile name from 'profiles list' or a profile .json file)")
+            console.print(f"[red]{_escape(str(exc))}[/red]  (use a profile name from 'profiles list' or a profile .json file)")
             sys.exit(2)
         console.print(f"[magenta]Profiles: {', '.join(profile_names)}[/magenta]")
         _pids = {e for g in fc.get("profile_groups") or [] for e in g.get("event_ids") or []}
@@ -561,13 +596,19 @@ def parse_cmd(
         tui.set_context(profiles=profile_names, filters=filter_str)
         engine._on_progress = tui.update_state
         tui.start()
+        # A failure in the engine was hidden: the finally block read
+        # all_events, never set, and raised UnboundLocalError instead
+        # (Gemini audit 4, GEM4-90).  The summary is printed after a run.
+        all_events, _ran = [], False
         try:
             all_events = engine.run(files, fc)
+            _ran = True
         finally:
             state_snap = engine.state.snapshot()
             tui.stop()
             time.sleep(0.4)
-            tui.print_summary(all_events, state_snap)
+            if _ran:
+                tui.print_summary(all_events, state_snap)
     n_failed = _print_engine_problems(engine)
 
     # ── Sort by timestamp (always -- required for timeline + correlation) ─
@@ -592,13 +633,13 @@ def parse_cmd(
 
     # ── Export ────────────────────────────────────────────────────────────
     if output:
-        count = export(
+        count = _export_or_exit(
             all_events, output, fmt,
             attack_summary = attack_summary,
             iocs           = iocs_result,
             chains         = chains,
         )
-        console.print(f"[green]Exported {count:,} events -> {output}[/green]")
+        console.print(f"[green]Exported {count:,} events -> {_escape(str(output))}[/green]")
     elif all_events:
         if len(all_events) <= 100:
             _print_events_table(all_events)
@@ -702,7 +743,7 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
         try:
             fc = pm.build_filter(profile_names, base_filter=fc, strict=True)
         except ValueError as exc:
-            console.print(f"[red]{exc}[/red]  (use a profile name from 'profiles list' or a profile .json file)")
+            console.print(f"[red]{_escape(str(exc))}[/red]  (use a profile name from 'profiles list' or a profile .json file)")
             sys.exit(2)
 
     # Parse both sets sequentially (each uses full thread pool)
@@ -718,22 +759,46 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
     console.print(f"[dim]  Incident: {len(inc_events):,} events[/dim]")
     _diff_stop_if_unreadable(engine_i, "Incident")
 
-    # Count per event ID
-    def _count_eids(evts: list[dict]) -> dict[int, int]:
-        d: dict[int, int] = {}
+    # Copies of one log (a folder holding "Security.evtx" and its copy) were
+    # counted twice: every Event ID "spiked" (Gemini audit 4 validation,
+    # VAL4-01).  Each side counts a record once.
+    from evtx_tool.core.record_identity import collapse_copies
+    base_events, _bc = collapse_copies(base_events)
+    inc_events, _ic = collapse_copies(inc_events)
+    for _label, _cp in (("Baseline", _bc), ("Incident", _ic)):
+        _n = sum(len(v) for v in _cp.values())
+        if _n:
+            console.print(f"[dim]  {_label}: {_n:,} copies of the same records counted once[/dim]")
+
+    # An Event ID means something only with its provider: Application's EID 1
+    # hid every Sysmon EID 1 (process creation) of the incident (VAL4-01).
+    def _key(ev: dict) -> tuple:
+        prov = str(ev.get("provider") or ev.get("channel") or "").strip()
+        return (prov.casefold(), ev.get("event_id", 0))
+
+    def _count_eids(evts: list[dict]) -> dict[tuple, int]:
+        d: dict[tuple, int] = {}
         for ev in evts:
-            eid = ev.get("event_id", 0)
-            d[eid] = d.get(eid, 0) + 1
+            k = _key(ev)
+            d[k] = d.get(k, 0) + 1
         return d
+
+    names: dict[tuple, str] = {}
+    for ev in (*base_events, *inc_events):
+        names.setdefault(_key(ev), str(ev.get("provider") or ev.get("channel") or "").strip())
+
+    def _prov(k) -> str:
+        return _escape(names.get(k) or "(no provider)")
 
     base_cnt = _count_eids(base_events)
     inc_cnt  = _count_eids(inc_events)
     base_set = set(base_cnt)
     inc_set  = set(inc_cnt)
 
-    new_eids     = sorted(inc_set - base_set)
-    missing_eids = sorted(base_set - inc_set)
-    common       = sorted(base_set & inc_set)
+    _order = lambda k: (str(k[1]), k[0]) if not isinstance(k[1], int) else (f"{k[1]:010d}", k[0])  # noqa: E731
+    new_eids     = sorted(inc_set - base_set, key=_order)
+    missing_eids = sorted(base_set - inc_set, key=_order)
+    common       = sorted(base_set & inc_set, key=_order)
 
     spikes = sorted(
         [(e, base_cnt[e], inc_cnt[e]) for e in common
@@ -747,17 +812,18 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
     )
 
     # ── Display results ───────────────────────────────────────────────────
-    console.print(f"\n[bold cyan]== DIFF REPORT ==[/bold cyan]")
-    console.print(f"  Baseline: {len(base_events):,} events | {len(base_set)} unique Event IDs")
-    console.print(f"  Incident: {len(inc_events):,} events | {len(inc_set)} unique Event IDs\n")
+    console.print("\n[bold cyan]== DIFF REPORT ==[/bold cyan]")
+    console.print(f"  Baseline: {len(base_events):,} events | {len(base_set)} unique provider + Event IDs")
+    console.print(f"  Incident: {len(inc_events):,} events | {len(inc_set)} unique provider + Event IDs\n")
 
     if new_eids:
         t = Table(title=f"NEW Event IDs ({len(new_eids)}) -- in incident only",
                   header_style="bold red", border_style="red")
         t.add_column("EventID", style="bold")
+        t.add_column("Provider")
         t.add_column("Count", justify="right")
-        for eid in new_eids:
-            t.add_row(str(eid), f"{inc_cnt[eid]:,}")
+        for k in new_eids:
+            t.add_row(str(k[1]), _prov(k), f"{inc_cnt[k]:,}")
         console.print(t)
 
     if missing_eids:
@@ -767,9 +833,10 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
             header_style="bold yellow", border_style="yellow"
         )
         t.add_column("EventID", style="bold")
+        t.add_column("Provider")
         t.add_column("Baseline Count", justify="right")
-        for eid in missing_eids:
-            t.add_row(str(eid), f"{base_cnt[eid]:,}")
+        for k in missing_eids:
+            t.add_row(str(k[1]), _prov(k), f"{base_cnt[k]:,}")
         console.print(t)
 
     if spikes:
@@ -778,11 +845,12 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
             header_style="bold magenta", border_style="magenta"
         )
         t.add_column("EventID", style="bold")
+        t.add_column("Provider")
         t.add_column("Baseline",  justify="right")
         t.add_column("Incident",  justify="right")
         t.add_column("Ratio",     justify="right")
-        for eid, b, i in spikes:
-            t.add_row(str(eid), f"{b:,}", f"{i:,}", f"{i/max(b,1):.1f}x")
+        for k, b, i in spikes:
+            t.add_row(str(k[1]), _prov(k), f"{b:,}", f"{i:,}", f"{i/max(b,1):.1f}x")
         console.print(t)
 
     if drops:
@@ -791,18 +859,16 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
             header_style="bold blue", border_style="blue"
         )
         t.add_column("EventID", style="bold")
+        t.add_column("Provider")
         t.add_column("Baseline", justify="right")
         t.add_column("Incident", justify="right")
-        for eid, b, i in drops:
-            t.add_row(str(eid), f"{b:,}", f"{i:,}")
+        for k, b, i in drops:
+            t.add_row(str(k[1]), _prov(k), f"{b:,}", f"{i:,}")
         console.print(t)
 
-    # Diff events = new + spiking event IDs from incident
-    spike_eids   = {eid for eid, _, _ in spikes}
-    diff_events  = [
-        ev for ev in inc_events
-        if ev.get("event_id", 0) in (set(new_eids) | spike_eids)
-    ]
+    # Diff events = new + spiking provider + Event IDs from incident
+    picked = set(new_eids) | {k for k, _, _ in spikes}
+    diff_events = [ev for ev in inc_events if _key(ev) in picked]
     diff_events.sort(key=lambda e: e.get("timestamp", ""))
     console.print(
         f"\n[green]{len(diff_events):,} diff events "
@@ -810,11 +876,30 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
     )
 
     if output:
-        count = export(diff_events, output, fmt)
-        console.print(f"[green]Exported {count:,} events -> {output}[/green]")
+        count = _export_or_exit(diff_events, output, fmt)
+        console.print(f"[green]Exported {count:,} events -> {_escape(str(output))}[/green]")
 
 
 # ── profiles command group ────────────────────────────────────────────────────
+
+def _export_or_exit(*args, **kwargs) -> int:
+    """export(), with a refused or failed write as one line and exit 1: writing
+    onto an .evtx file (refused, to protect evidence) dumped a traceback
+    (Gemini audit 4 validation, VAL4-06)."""
+    try:
+        return export(*args, **kwargs)
+    except (ValueError, OSError) as exc:
+        console.print(f"[red]Export failed: {_escape(str(exc))}[/red]")
+        raise SystemExit(1)
+
+
+def _profile_error(exc) -> None:
+    """A profile command's failure as one line and exit 1: a missing profile or
+    file, or a name that exists, dumped a Python traceback (GEM4-87)."""
+    msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+    console.print(f"[red]{_escape(str(msg))}[/red]")
+    raise SystemExit(1)
+
 
 @cli.group("profiles")
 def profiles_cmd():
@@ -845,9 +930,9 @@ def profiles_list(tag, search):
     t.add_column("Type", width=8)
     for i, p in enumerate(all_profiles, 1):
         ptype = "[yellow]custom[/yellow]" if p.get("_user_defined") else "[dim]built-in[/dim]"
-        t.add_row(str(i), p["name"], str(len(p.get("event_ids", []))),
-                  ", ".join(p.get("sources", [])[:2]),
-                  ", ".join(p.get("tags", [])[:3]), ptype)
+        t.add_row(str(i), Text(str(p["name"])), str(len(p.get("event_ids", []))),
+                  Text(", ".join(p.get("sources", [])[:2])),
+                  Text(", ".join(p.get("tags", [])[:3])), ptype)
     console.print(t)
 
 
@@ -861,23 +946,24 @@ def profiles_show(name):
         matches = pm.get_by_partial_name(name)
         profile = matches[0] if matches else None
     if not profile:
-        console.print(f"[red]Profile '{name}' not found.[/red]")
+        console.print(f"[red]Profile '{_escape(name)}' not found.[/red]")
         raise SystemExit(1)
-    console.print(f"\n[bold cyan]{profile['name']}[/bold cyan]")
-    console.print(f"[dim]{profile.get('description', '')}[/dim]\n")
+    console.print(f"\n[bold cyan]{_escape(str(profile['name']))}[/bold cyan]")
+    console.print(f"[dim]{_escape(str(profile.get('description', '')))}[/dim]\n")
     t = Table(show_header=False, box=None, padding=(0, 2))
     t.add_column(style="dim", width=18)
     t.add_column()
-    t.add_row("Version",     profile.get("version", ""))
-    t.add_row("Author",      profile.get("author", ""))
-    t.add_row("Tags",        ", ".join(profile.get("tags", [])))
-    t.add_row("Sources",     ", ".join(profile.get("sources", [])))
-    t.add_row("Target Logs", ", ".join(profile.get("target_logs", [])))
+    _t = lambda v: Text(str(v))     # profile text is printed as it is, never as markup (VAL4-06)  # noqa: E731
+    t.add_row("Version",     _t(profile.get("version", "")))
+    t.add_row("Author",      _t(profile.get("author", "")))
+    t.add_row("Tags",        _t(", ".join(profile.get("tags", []))))
+    t.add_row("Sources",     _t(", ".join(profile.get("sources", []))))
+    t.add_row("Target Logs", _t(", ".join(profile.get("target_logs", []))))
     ids = profile.get("event_ids", [])
     t.add_row("Event IDs", f"[cyan]{', '.join(map(str, sorted(ids)))}[/cyan]")
     t.add_row("Total IDs",   str(len(ids)))
     if profile.get("keywords"):
-        t.add_row("Keywords", ", ".join(profile["keywords"]))
+        t.add_row("Keywords", _t(", ".join(profile["keywords"])))
     console.print(t)
 
 
@@ -897,9 +983,12 @@ def profiles_create(name, description, event_ids, sources, tags):
         raise click.BadParameter("; ".join(errs), param_hint="--event-ids")
     srcs = [s.strip() for s in sources.split(",") if s.strip()]
     tlst = [t.strip() for t in tags.split(",") if t.strip()]
-    p    = pm.create({"name": name, "description": description,
-                      "event_ids": ids, "sources": srcs, "tags": tlst})
-    console.print(f"[green]Created profile: {p['name']}[/green]")
+    try:
+        p = pm.create({"name": name, "description": description,
+                       "event_ids": ids, "sources": srcs, "tags": tlst})
+    except (ValueError, OSError) as exc:
+        _profile_error(exc)
+    console.print(f"[green]Created profile: {_escape(str(p['name']))}[/green]")
 
 
 @profiles_cmd.command("delete")
@@ -909,9 +998,11 @@ def profiles_delete(name):
     """Delete a custom profile."""
     pm = ProfileManager()
     if pm.delete(name):
-        console.print(f"[green]Deleted: {name}[/green]")
+        console.print(f"[green]Deleted: {_escape(name)}[/green]")
     else:
-        console.print(f"[red]Cannot delete '{name}' (not found or built-in).[/red]")
+        # It exited 0, as if deleted (Gemini audit 4, GEM4-87).
+        console.print(f"[red]Cannot delete '{_escape(name)}' (not found or built-in).[/red]")
+        raise SystemExit(1)
 
 
 @profiles_cmd.command("export")
@@ -919,8 +1010,11 @@ def profiles_delete(name):
 @click.argument("dest")
 def profiles_export_cmd(name, dest):
     """Export a profile to a JSON file."""
-    ProfileManager().export_profile(name, dest)
-    console.print(f"[green]Exported '{name}' -> {dest}[/green]")
+    try:
+        ProfileManager().export_profile(name, dest)
+    except (KeyError, ValueError, OSError) as exc:
+        _profile_error(exc)
+    console.print(f"[green]Exported '{_escape(name)}' -> {_escape(str(dest))}[/green]")
 
 
 @profiles_cmd.command("import")
@@ -928,16 +1022,22 @@ def profiles_export_cmd(name, dest):
 @click.option("--overwrite", is_flag=True, default=False)
 def profiles_import_cmd(src, overwrite):
     """Import a profile from a JSON file."""
-    p = ProfileManager().import_profile(src, overwrite=overwrite)
-    console.print(f"[green]Imported: {p['name']}[/green]")
+    try:
+        p = ProfileManager().import_profile(src, overwrite=overwrite)
+    except (KeyError, ValueError, OSError) as exc:       # json errors are ValueErrors
+        _profile_error(exc)
+    console.print(f"[green]Imported: {_escape(str(p['name']))}[/green]")
 
 
 @profiles_cmd.command("export-all")
 @click.argument("dest_dir")
 def profiles_export_all(dest_dir):
     """Export all profiles to a directory."""
-    count = ProfileManager().export_all(dest_dir)
-    console.print(f"[green]Exported {count} profiles -> {dest_dir}[/green]")
+    try:
+        count = ProfileManager().export_all(dest_dir)
+    except (ValueError, OSError) as exc:
+        _profile_error(exc)
+    console.print(f"[green]Exported {count} profiles -> {_escape(str(dest_dir))}[/green]")
 
 
 # ── benchmark command ─────────────────────────────────────────────────────────
@@ -1056,7 +1156,8 @@ def interactive(paths):
                                default="html")
 
     cpu_count   = os.cpu_count() or 2
-    max_threads = click.prompt("Max threads", default=max(1, cpu_count-1), type=int)
+    # 0 or fewer threads was accepted (GEM4-90): asked again until 1 or more.
+    max_threads = click.prompt("Max threads", default=max(1, cpu_count-1), type=click.IntRange(min=1))
 
     console.print("\n[dim]Starting analysis...[/dim]\n")
     engine = ProcessingEngine(max_workers=max_threads)
@@ -1064,13 +1165,16 @@ def interactive(paths):
     tui.set_context(profiles=selected, filters="")
     engine._on_progress = tui.update_state
     tui.start()
+    all_events, _ran = [], False                  # GEM4-90, as in parse
     try:
         all_events = engine.run(files, fc)
+        _ran = True
     finally:
         state = engine.state.snapshot()
         tui.stop()
         time.sleep(0.4)
-        tui.print_summary(all_events, state)
+        if _ran:
+            tui.print_summary(all_events, state)
     # Unreadable files are named, and the run exits 1, as parse does: the
     # wizard printed nothing and exited 0 (a run that read nothing looked
     # like a clean "no events").
@@ -1082,10 +1186,10 @@ def interactive(paths):
     )
 
     if output:
-        count = export(all_events, output, fmt,
+        count = _export_or_exit(all_events, output, fmt,
                        attack_summary=attack_summary,
                        iocs=iocs_result, chains=chains)
-        console.print(f"[green]Exported {count:,} events -> {output}[/green]")
+        console.print(f"[green]Exported {count:,} events -> {_escape(str(output))}[/green]")
     else:
         # "blank for console": the events are shown, as parse does (11-14).
         _print_events_table(all_events)

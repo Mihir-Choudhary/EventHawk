@@ -52,11 +52,14 @@ AUTOSTART_KEYS = (
 # 4657 and some Sysmon records: 3 of 227 service values in the public samples).
 SERVICE_VALUE = re.compile(
     r"\\(?:currentcontrolset|controlset\d{3})\\services\\([^\\]+)\\(imagepath|parameters\\servicedll)$", re.I)
+# The service's own key (Sysmon 12 DeleteKey): deleting it removes the service
+# (Gemini audit 4, GEM4-70).  Its subkeys (Enum, Security) are not the service.
+SERVICE_KEY = re.compile(r"\\(?:currentcontrolset|controlset\d{3})\\services\\([^\\]+)$", re.I)
 STARTUP_DIR = "\\start menu\\programs\\startup\\"
 
 _IDS = {
     SCM: {7045, 7040},
-    SECURITY: {4697, 4698, 4699, 4700, 4701, 4702, 4720, 4722, 4724, 4726, 4738, 4728, 4729, 4732, 4733, 4756, 4757,
+    SECURITY: {4697, 4698, 4699, 4700, 4701, 4702, 4720, 4722, 4724, 4725, 4726, 4738, 4728, 4729, 4732, 4733, 4756, 4757,
                4657},
     TASKSCHED: {106, 140, 141},
     WMI: {5861},
@@ -148,7 +151,9 @@ def relevant(ev) -> bool:
     if p == SYSMON and e in (11, 23, 26):
         return STARTUP_DIR in _s(ev.get("event_data"), "TargetFilename").lower()
     if p == SYSMON and e in (12, 13, 14):
-        return _autostart(_s(ev.get("event_data"), "TargetObject"))
+        ed = ev.get("event_data")
+        return _autostart(_s(ed, "TargetObject")) or (
+            e == 12 and "delete" in _s(ed, "EventType").lower() and bool(SERVICE_KEY.search(_s(ed, "TargetObject"))))
     if p == SECURITY and e == 4657:
         # The value path, not the key alone: AppInit_DLLs, AutoRun,
         # UserInitMprLogonScript and a service's ImagePath are values.
@@ -257,7 +262,9 @@ def _classify(ev):
         name = _s(ed, "TaskName")
         act = {106: "created", 141: "deleted"}.get(e, "modified")
         return "tasks", (name.lower(),), name, act, "", _s(ed, "UserContext") or _s(ed, "UserName"), None
-    if p == SECURITY and e in (4720, 4722, 4724, 4726, 4738):
+    # 4725 (disabled) is a change, as 4722 / 4738: unread, a created-then-disabled
+    # account read "created" and one only disabled was not listed (GEM4-71).
+    if p == SECURITY and e in (4720, 4722, 4724, 4725, 4726, 4738):
         name = f"{_s(ed, 'TargetDomainName')}\\{_s(ed, 'TargetUserName')}".strip("\\")
         # "-" (or "S-1-0-0") is no SID: two accounts logged with it were one
         # item named for the first (Claude audit 4, L4-04).
@@ -287,8 +294,13 @@ def _classify(ev):
         act = "deleted" if "delete" in et else ("created" if "create" in et else "modified")
         m = SERVICE_VALUE.search(path.lower())
         if m:
-            return "services", (m.group(1),), m.group(1), "modified", _s(ed, "Details"), _s(ed, "User"), \
-                _s(ed, "ProcessGuid")
+            # A deleted ImagePath / ServiceDll is a deletion, as 4657 records it
+            # (GEM4-70: it read "modified"); a value set is a modification.
+            return ("services", (m.group(1),), m.group(1), "deleted" if act == "deleted" else "modified",
+                    _s(ed, "Details"), _s(ed, "User"), _s(ed, "ProcessGuid"))
+        k = SERVICE_KEY.search(path.lower())
+        if k and act == "deleted":
+            return "services", (k.group(1),), k.group(1), "deleted", "", _s(ed, "User"), _s(ed, "ProcessGuid")
         return "autostart", (path.lower(),), path, act, _s(ed, "Details"), _s(ed, "User"), _s(ed, "ProcessGuid")
     if p == SYSMON and e in (11, 23, 26):
         path = _s(ed, "TargetFilename")

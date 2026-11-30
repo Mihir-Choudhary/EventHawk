@@ -1242,18 +1242,29 @@ class ProcessDossierWindow(QWidget):
         if _auto_open and len(groups) == 1 and len(groups[0].instances) == 1:
             self.open_ref(groups[0].instances[0].ref)
 
-    def open_logon(self, host: str, logon_id: str) -> list:
-        """List the processes of one logon session (host + Logon ID); returns them."""
+    def open_logon(self, host: str, logon_id: str, session: dict | None = None) -> list:
+        """List the processes of one logon session (host + Logon ID); returns them.
+
+        *session* (a logon_sessions session) limits the list to its time scope
+        and keys a blank Computer by its file: a Logon ID is unique only within
+        a boot, and every session that reused it was listed (Gemini audit 4,
+        GEM4-20).  A process whose start time is unknown cannot be placed in
+        or out of the scope and stays listed."""
         from evtx_tool.core.host_identity import name_key
-        self._last_list = ("logon", host, logon_id)
+        from evtx_tool.analysis.logon_sessions import session_covers, session_host_key
+        self._last_list = ("logon", host, logon_id, session)
         h, lid = name_key(host)[0], str(logon_id or "").strip().lower()
+        if session is not None:
+            h = session_host_key(session)
         # The session's Computer may be the short name of the index's key
         # (Claude audit 4, L3-02): one machine, as the index's host map says.
         from evtx_tool.analysis.process_index import hosts_compatible
         hm = getattr(self.index, "hostmap", None)
         nodes = sorted((n for n in self.index.nodes.values() if not n.placeholder
                         and str(n.logon_id or "").strip().lower() == lid
-                        and hosts_compatible(n.host, h, hm)), key=lambda n: n.start or "")
+                        and hosts_compatible(n.host, h, hm)
+                        and (session is None or not n.start or session_covers(session, n.start))),
+                       key=lambda n: n.start or "")
         self._results.clear()
         self._notice.setVisible(False)
         self._fit_results()
@@ -1347,7 +1358,7 @@ class ProcessDossierWindow(QWidget):
                     if r.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole + 2) in opened:
                         r.topLevelItem(i).setExpanded(True)
             else:
-                self.open_logon(last[1], last[2])
+                self.open_logon(last[1], last[2], last[3] if len(last) > 3 else None)
         if getattr(self, "_summary_image", None):
             pend = self._pending_program
             self.show_summary(self._summary_image, _from_process=True)

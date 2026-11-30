@@ -138,12 +138,22 @@ class MetricsTab(QWidget):
         significant: float = HostDriftMonitor.SIGNIFICANT_DRIFT,
     ) -> None:
         """Summarize max JSD per host from scored events."""
+        # Per machine as the engine keys its drift monitors (lineage.host_key):
+        # by the raw name, "WORKSTATION1" and "workstation1" were two rows
+        # (Gemini audit 4, GEM4-80).  The row names every spelling seen.
+        from sentinel.analysis.lineage import host_key
         host_max_jsd: dict[str, float] = {}
+        names: dict[str, list] = {}
         for ev in scored_events:
-            host = ev.raw.host
-            host_max_jsd[host] = max(host_max_jsd.get(host, 0.0), ev.host_drift)
+            raw = str(ev.raw.host or "")
+            k = host_key(raw)
+            host_max_jsd[k] = max(host_max_jsd.get(k, 0.0), ev.host_drift)
+            seen = names.setdefault(k, [])
+            if raw not in seen:
+                seen.append(raw)
 
-        rows = sorted(host_max_jsd.items(), key=lambda x: x[1], reverse=True)
+        rows = sorted(((" / ".join(names[k]), j) for k, j in host_max_jsd.items()),
+                      key=lambda x: x[1], reverse=True)
         self._drift_table.setRowCount(len(rows))
         for r, (host, jsd) in enumerate(rows):
             if jsd >= significant:

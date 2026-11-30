@@ -2623,6 +2623,10 @@ def _fmt_ts_precision(raw_ts: object, digits: int) -> str:
     ts = str(raw_ts or "").strip()
     if not ts:
         return ""
+    if not (len(ts) >= 10 and ts[:4].isdigit() and ts[4] == "-"):
+        # Not a time ("Unavailable", "Active"): shown as it is, never
+        # "Unavailable.000" (Gemini audit 4, GEM4-69).
+        return ts
     ts = ts.rstrip("Z").replace("T", " ")
     head, _, frac = ts.partition(".")
     head = head[:19]
@@ -3128,7 +3132,7 @@ class _LogonSessionDialog(QDialog):
                 act_case.triggered.connect(lambda: _mw._add_session_to_case(sess))
                 act_pd = menu.addAction("🔍  Processes in this session (Process Dossier)")
                 act_pd.triggered.connect(lambda: _mw._open_process_dossier_for(
-                    logon=(sess.get("computer") or "", sess.get("lid") or "")))
+                    logon=(sess.get("computer") or "", sess.get("lid") or "", sess)))
 
             menu.addSeparator()
 
@@ -10927,6 +10931,7 @@ class MainWindow(QMainWindow):
         self._apply_default_col_widths(file_view)
         self._apply_col_visibility(file_view, self._visible_cols)
         file_view.selectionModel().selectionChanged.connect(self._on_hw_row_selected)
+        file_model.modelReset.connect(self._on_hw_model_reset)      # GEM4-35
         file_model.busy_started.connect(self._on_hw_filter_busy_started)
         file_model.busy_finished.connect(self._on_hw_filter_busy_finished)
         self._connect_jm_model_signals(file_model)
@@ -12487,6 +12492,7 @@ class MainWindow(QMainWindow):
             tbl.horizontalHeader().setSortIndicatorShown(False)
             self._apply_col_visibility(tbl, self._visible_cols)
             tbl.selectionModel().selectionChanged.connect(self._on_hw_row_selected)
+            mdl.modelReset.connect(self._on_hw_model_reset)           # GEM4-35
             mdl.busy_started.connect(self._on_hw_filter_busy_started)
             mdl.busy_finished.connect(self._on_hw_filter_busy_finished)
             self._connect_jm_model_signals(mdl)
@@ -12786,12 +12792,19 @@ class MainWindow(QMainWindow):
             _logger.warning("_query_jm_metadata_sync failed: %s", exc)
         return meta
 
+    def _on_hw_model_reset(self) -> None:
+        """A Juggernaut model reset (a filter applied) drops the selection
+        without selectionChanged: the pane kept the last event (Gemini audit
+        4, GEM4-35).  Checked once the reset has settled."""
+        QTimer.singleShot(0, self._on_hw_row_selected)
+
     def _on_hw_row_selected(self) -> None:
         """Handle row selection in Juggernaut Mode — fetch event via active tab's model."""
         if self._hw_model is None:
             return
         indexes = self._active_table.selectionModel().selectedRows()
         if not indexes:
+            self._clear_detail_pane()          # GEM4-35
             return
         # In separate-tabs mode each file tab has its own ArrowTableModel.
         # Use the model directly set on the active QTableView so row indices
@@ -15397,11 +15410,20 @@ class MainWindow(QMainWindow):
         else:
             self._lbl_count.setText(f"{filtered:,} / {total:,} events")
 
+    def _clear_detail_pane(self) -> None:
+        """No row selected (cleared, or filtered to nothing): the pane shows its
+        placeholder, not the last event, which read as the selected one
+        (Gemini audit 4, GEM4-35)."""
+        if hasattr(self, "_detail_browser"):
+            self._detail_browser.clear()
+        self._last_detail_key = None
+
     def _on_row_selected(self) -> None:
         table = self._active_table
         proxy = self._active_proxy
         indexes = table.selectionModel().selectedRows()
         if not indexes:
+            self._clear_detail_pane()
             return
         proxy_row = indexes[0].row()
         ev = proxy.get_source_event(proxy_row)
@@ -16269,14 +16291,23 @@ class MainWindow(QMainWindow):
         lid = str(node.logon_id or "").strip().lower()
         if not lid or not node.start:
             return None
+        # The host's boots too: a Logon ID is unique only within a boot, and
+        # without them a session left open before a reboot took the processes
+        # started after it (Gemini audit 4, GEM4-20).
+        def _boot(e):
+            eid, ch = e.get("event_id"), str(e.get("channel") or "").casefold()
+            return ((eid == 4608 and ch == "security")
+                    or (eid == 12 and e.get("provider") == "Microsoft-Windows-Kernel-General"))
         if self._hw_model is None:
-            evs = [e for e in (self._events or []) if e.get("event_id") in (4624, 4634, 4647)
-                   and str((e.get("event_data") or {}).get("TargetLogonId") or "").strip().lower() == lid]
+            evs = [e for e in (self._events or []) if _boot(e) or (e.get("event_id") in (4624, 4634, 4647)
+                   and str((e.get("event_data") or {}).get("TargetLogonId") or "").strip().lower() == lid)]
         else:
             try:
                 evs = self._jm_rows_as_events(
-                    "event_id IN (4624, 4634, 4647) AND lower(provider) = 'microsoft-windows-security-auditing' "
-                    "AND lower(json_extract_string(event_data_json, '$.TargetLogonId')) = ?", [lid])
+                    "(event_id IN (4624, 4634, 4647) AND lower(provider) = 'microsoft-windows-security-auditing' "
+                    "AND lower(json_extract_string(event_data_json, '$.TargetLogonId')) = ?) "
+                    "OR (event_id = 4608 AND lower(channel) = 'security') "
+                    "OR (event_id = 12 AND provider = 'Microsoft-Windows-Kernel-General')", [lid])
             except Exception:                                      # noqa: BLE001
                 logger.exception("logon session lookup for the dossier failed")
                 raise                                              # the dossier says so (Codex B-05)
@@ -18074,6 +18105,10 @@ class MainWindow(QMainWindow):
         lines.append(_hr())
         lines.append(_section("EVENT DATA"))
         edata = ev.get("event_data") or {}
+        if not isinstance(edata, dict):
+            # Data that is not named fields (a bare value or a list) is shown
+            # as it is; .items() on it crashed the pane (Gemini audit 4, GEM4-37).
+            edata = {"(data)": edata}
 
         # Load semantic field→desc_key mapping (non-fatal if normalizer absent)
         try:
@@ -18969,6 +19004,23 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
+        if not os.path.splitext(path)[1]:
+            # A name with no extension got the plain text export whatever
+            # format was chosen (Gemini audit 4, GEM4-39): it gets the chosen
+            # format's extension.  The Save dialog never saw that name, so the
+            # question about replacing a file is asked here.
+            sf = selected_filter or ""
+            ext = (".csv" if sf.startswith("CSV") else ".json" if ("STIX" in sf or "MISP" in sf)
+                   else ".yar" if "YARA" in sf else ".txt")
+            path += ext
+            if os.path.exists(path):
+                reply = QMessageBox.question(
+                    self, "Replace File?",
+                    f"{os.path.basename(path)} already exists in\n{os.path.dirname(path)}\n\nReplace it?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No)
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
 
         # Determine format from extension + selected filter
         pl = path.lower()
@@ -19856,6 +19908,7 @@ class MainWindow(QMainWindow):
         view.horizontalHeader().setSortIndicatorShown(False)
         self._apply_col_visibility(view, self._visible_cols)
         view.selectionModel().selectionChanged.connect(self._on_hw_row_selected)
+        model.modelReset.connect(self._on_hw_model_reset)           # GEM4-35
         model.busy_started.connect(self._on_hw_filter_busy_started)
         model.busy_finished.connect(self._on_hw_filter_busy_finished)
         self._connect_jm_model_signals(model)

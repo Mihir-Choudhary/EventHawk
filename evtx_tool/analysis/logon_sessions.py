@@ -66,19 +66,36 @@ def build_sessions(events: list[dict]) -> list[dict]:
 
     # Sessions pair on the host key: a 4624 from "HOST-A" and its 4634 from
     # "host-a" were two orphans (Gemini audit 4, GEM4-18).
-    from evtx_tool.analysis.host_power import host_key as _hkey
+    from evtx_tool.analysis.host_power import host_key as _host_key_only
+
+    def _hkey(computer: str, source_file: object = None) -> str:
+        """The host key; a blank Computer is its own host per file, as the
+        process index keys it (Gemini audit 4, GEM4-63)."""
+        if str(computer or "").strip():
+            return _host_key_only(computer)
+        import os as _os
+        return "\x00blank " + _os.path.normcase(str(source_file or ""))
+
+    def _ev_key(ev: dict) -> str:
+        return _hkey(ev.get("computer"), ev.get("source_file") or ev.get("_source_file"))
 
     def _latest_session(computer: str, lid: str, boot_epoch: int) -> dict | None:
-        sessions = raw.get((_hkey(computer), lid), [])
+        sessions = raw.get((computer, lid), [])
         for session in reversed(sessions):
             if session.get("boot_epoch") == boot_epoch:
                 return session
         return None
 
     def _new_session(computer: str, lid: str, boot_epoch: int) -> dict:
-        sessions = raw.setdefault((_hkey(computer), lid), [])
+        # *computer* is the host key; the session keeps the name as logged
+        sessions = raw.setdefault((computer, lid), [])
+        n = len(sessions)
+        if not _computer_raw[0].strip():
+            # blank Computer: one host per file, but one name (""): number its
+            # sessions across the files so each key stays unique (GEM4-63)
+            n = _blank_n[lid] = _blank_n.get(lid, -1) + 1
         sess = {
-            "session_key":    (computer, lid, len(sessions)),
+            "session_key":    (_computer_raw[0], lid, n),
             "logon":          None,
             "privs":          [],
             "procs":          [],
@@ -144,7 +161,7 @@ def build_sessions(events: list[dict]) -> list[dict]:
         if rid is None or str(rid).strip() == "":
             _unique.append(ev)
             continue
-        ident = (str(ev.get("computer") or "").strip().lower(),
+        ident = (_ev_key(ev),
                  str(ev.get("channel") or "").strip().lower(),
                  str(ev.get("event_id") or ""),
                  str(ev.get("timestamp") or "").strip(),
@@ -181,12 +198,11 @@ def build_sessions(events: list[dict]) -> list[dict]:
     _epoch_by_computer: dict[str, int] = {}
     _boots_by_computer: dict[str, list[str]] = {}   # start times, in epoch order
     # Per host key, so a boot logged as "host" or "HOST.corp" splits a
-    # LogonId of "HOST" too (Gemini audit 8-03).
-    from evtx_tool.analysis.host_power import host_key as _host_key
+    # LogonId of "HOST" too (Gemini audit 8-03); a blank one per file (GEM4-63).
     for _pos, _ev in sorted(enumerate(events), key=lambda item: (
-        _host_key(item[1].get("computer")), _boot_ts(item[1]), item[0]
+        _ev_key(item[1]), _boot_ts(item[1]), item[0]
     )):
-        _computer = _host_key(_ev.get("computer"))
+        _computer = _ev_key(_ev)
         _epoch = _epoch_by_computer.get(_computer, 0)
         if _is_boot(_ev):
             _epoch += 1
@@ -205,10 +221,17 @@ def build_sessions(events: list[dict]) -> list[dict]:
         return bool(t) and t > _norm_ts(off.get("timestamp", ""))
 
     from evtx_tool.analysis.event_scope import in_scope as _in_scope, SECURITY_AUDITING as _SECA
-    for ev in events:
+    # In time order, whatever order the logs were loaded in: an archive loaded
+    # after the active log put a later logon first, and the later session's
+    # scope ended before it began (Gemini audit 4, GEM4-68).  Ties and events
+    # without a time keep their loaded order.
+    _computer_raw = [""]
+    _blank_n: dict = {}
+    for _pos, ev in sorted(enumerate(events), key=lambda item: (_boot_ts(item[1]), item[0])):
         eid      = ev.get("event_id", 0)
         ed       = ev.get("event_data", {}) or {}
-        computer = str(ev.get("computer", "") or "")
+        _computer_raw[0] = str(ev.get("computer", "") or "")
+        computer = _ev_key(ev)                 # the host key (GEM4-18, GEM4-63)
         boot_epoch = _boot_epoch.get(id(ev), 0)
         # Security-Auditing's IDs only from it, in the Security log: an
         # application writing 4624 elsewhere opened sessions (8-06).
@@ -375,7 +398,7 @@ def build_sessions(events: list[dict]) -> list[dict]:
             filt_end, filt_incl = scope_end_ts, scope_end_inclusive
             if not explicit_end_norm:
                 _bounds = [t for t in (next_start_ts,) if t]
-                _boots = _boots_by_computer.get(_host_key(computer), [])
+                _boots = _boots_by_computer.get(_hostkey, [])
                 _ep = sess.get("boot_epoch", 0)
                 if _ep < len(_boots) and _boots[_ep]:
                     _bounds.append(_boots[_ep])
@@ -432,6 +455,9 @@ def build_sessions(events: list[dict]) -> list[dict]:
                 "priv_count":          len(sess.get("privs", [])),
                 "has_dangerous":       has_dangerous,
                 "logon_ev":            logon_ev,
+                # the file of its logon (or logoff): a blank Computer is keyed per file (GEM4-20)
+                "source_file":         str((logon_ev or logoff_ev or {}).get("source_file")
+                                           or (logon_ev or logoff_ev or {}).get("_source_file") or ""),
                 "related_keys":        frozenset(sess["related_keys"]),
                 "linked_related_keys": frozenset(sess["related_keys"]),
                 "linked_lid":          sess.get("linked_lid", ""),
@@ -521,17 +547,46 @@ def session_for(sessions, host, logon_id, at, hostmap=None):
     the process index keys "WS1.corp.example" while the 4624 recorded "WS1",
     and the exact comparison found no session for any process (Claude audit 4,
     L3-02)."""
-    from evtx_tool.core.host_identity import name_key, iso_z
-    from evtx_tool.analysis.process_index import hosts_compatible
-    h, lid, t = name_key(host)[0], str(logon_id or "").strip().lower(), iso_z(at)
+    from evtx_tool.core.host_identity import iso_z, name_key
+    from evtx_tool.analysis.process_index import UNKNOWN, hosts_compatible
+    lid = str(logon_id or "").strip().lower()
+    host = str(host or "")
+    if not host.startswith(UNKNOWN):            # a blank-host key names its file: keep it whole
+        host = name_key(host)[0]
     best = None
     for s in sessions:
         if (str(s.get("lid") or "").lower() != lid
-                or not hosts_compatible(name_key(s.get("computer") or "")[0], h, hostmap)):
+                or not hosts_compatible(session_host_key(s), host, hostmap)
+                or not session_covers(s, at)):
             continue
-        st = iso_z(s.get("start_ts"))
-        en = iso_z(s.get("scope_end_ts") or "")
-        if st and st <= t and (not en or t <= en):
-            if best is None or st > iso_z(best.get("start_ts")):
-                best = s
+        if best is None or iso_z(s.get("start_ts")) > iso_z(best.get("start_ts")):
+            best = s
     return best
+
+
+def session_host_key(sess) -> str:
+    """The process-index host key of *sess*: its Computer normalised, or -- a
+    blank Computer -- the unknown host of the file its logon came from, as
+    process_index keys a blank Computer per file (Gemini audit 4, GEM4-20)."""
+    from evtx_tool.core.host_identity import name_key
+    from evtx_tool.analysis.process_index import UNKNOWN, _unknown_key
+    key = name_key(str(sess.get("computer") or ""))[0]
+    if key == UNKNOWN:
+        return _unknown_key(sess.get("source_file"))
+    return key
+
+
+def session_covers(sess, at) -> bool:
+    """True when time *at* falls in *sess*'s scope.  The scope is kept in whole
+    seconds (as the session filter in both modes), so *at* is compared at the
+    second: a process at .500 before a logoff at .900 of the same second is in
+    the session (Gemini audit 4, GEM4-20)."""
+    from evtx_tool.core.host_identity import iso_z
+    t = iso_z(at)[:19]
+    st = iso_z(sess.get("scope_start_ts") or sess.get("start_ts"))[:19]
+    en = iso_z(sess.get("scope_end_ts") or "")[:19]
+    if not t or not st or t < st:
+        return False
+    if not en:
+        return True
+    return t <= en if sess.get("scope_end_inclusive", True) else t < en
