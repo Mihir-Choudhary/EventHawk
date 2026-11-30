@@ -1029,9 +1029,17 @@ def write_csv_timeline(
                 ts, eid, etype, pid, s_id, usid, uname,
                 command, sbid, sb_href, detail,
                 ev.get("computer", ""), ev.get("source_file", ""),
+                ev.get("timestamp", ""),
             ))
 
-    all_rows.sort(key=lambda r: r[0])
+    # By the instant, not the text: "10:00+00:00" sorted before "15:00+09:00"
+    # (06:00 UTC) (Gemini audit 4, GEM4-85).  An unreadable time goes last.
+    from evtx_tool.core.time_window import parse_event_ts as _pts
+
+    def _when(r):
+        t = _pts(r[13] or "")
+        return (1, 0.0, str(r[0])) if t is None else (0, t.timestamp(), "")
+    all_rows.sort(key=_when)
 
     for row_data in all_rows:
         row_num = ws.max_row + 1

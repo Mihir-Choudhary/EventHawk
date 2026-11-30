@@ -27,7 +27,8 @@ def check(name, cond, detail=""):
 
 def ev(rid, eid, data):
     return {"record_id": rid, "event_id": eid, "timestamp": "2026-01-01T00:00:00.000000Z", "computer": "H",
-            "channel": "Security", "provider": "P", "source_file": "s.evtx", "event_data": data}
+            "channel": "Security", "provider": "Microsoft-Windows-Security-Auditing",  # the defining provider (VAL4-15)
+            "source_file": "s.evtx", "event_data": data}
 
 
 def main() -> int:

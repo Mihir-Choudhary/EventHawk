@@ -11,8 +11,8 @@ Expected:
 - an untouched baseline loads;
 - a baseline whose meta file was edited is refused (RuntimeError), as is one
   whose checksum file has no entry for the meta file;
-- a blank or short SENTINEL_ARTIFACT_KEY is not used as the key (the stored
-  secret is used instead); a 16-byte hex key is used.
+- a blank SENTINEL_ARTIFACT_KEY counts as unset (the stored secret is used);
+  a short one is refused (ValueError, VAL4-07); a 16-byte hex key is used.
 Synthetic artifacts only.
 """
 import json
@@ -45,7 +45,8 @@ def build(P, d: Path, sign_meta: bool) -> None:
         (d / f).write_bytes(pickle.dumps({}))
     (d / P._DB_FILE).write_bytes(b"")
     key = P._artifact_key(d)
-    names = list(P._PICKLE_FILES) + ([P._META_FILE] if sign_meta else [])
+    # baseline.db is signed by a real build (VAL4-08), as the pickles are
+    names = list(P._PICKLE_FILES) + [P._DB_FILE] + ([P._META_FILE] if sign_meta else [])
     P._save_checksums(d, {f: P._hmac_file(d / f, key) for f in names})
 
 
@@ -81,14 +82,19 @@ def main() -> int:
     check("a checksum file with no entry for the meta file is refused", e is not None, repr(e))
 
     stored = P._artifact_key(d)
+    # Spaces only count as unset (the stored secret); a short key is refused:
+    # it used to fall back silently (Gemini audit 4 validation, VAL4-07).
     for label, val in (("blank", "   "), ("1-byte", "ab"), ("15-byte", "ab" * 15)):
         os.environ["SENTINEL_ARTIFACT_KEY"] = val
         try:
             k = P._artifact_key(d)
+        except ValueError:
+            k = "refused"
         finally:
             os.environ.pop("SENTINEL_ARTIFACT_KEY", None)
-        check(f"a {label} SENTINEL_ARTIFACT_KEY is not used as the key", k == stored and len(k) >= 16,
-              f"len {len(k)}")
+        want = stored if label == "blank" else "refused"
+        check(f"a {label} SENTINEL_ARTIFACT_KEY is not used as the key", k == want,
+              f"got {k if isinstance(k, str) else len(k)}")
     os.environ["SENTINEL_ARTIFACT_KEY"] = "cd" * 16
     try:
         k = P._artifact_key(d)

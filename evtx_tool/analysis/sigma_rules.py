@@ -166,6 +166,9 @@ _SIGMA_RULES: list[dict] = [
         "selection": {"event_id": "4624", "LogonType": "3"},
         "filter_any": [
             {"TargetUserName_is_any": ["anonymous logon"]},
+            # Computer accounts' own network logons: every one was tagged
+            # (Gemini audit 4, GEM4-51), as Interactive already leaves out.
+            {"TargetUserName_endswith": "$"},
         ],
         "condition": "selection and not filter",
         "tags": [
@@ -295,6 +298,63 @@ _SIGMA_RULES: list[dict] = [
         "condition": "selection",
         "tags": [{"tactic": "Execution", "tid": "T1059.001",
                   "name": "Command and Scripting Interpreter: PowerShell"}],
+        "confidence": "medium",
+    },
+    # PowerShell command-line patterns, as Sysmon 1 reads them: 4688 read no
+    # command line, so an encoded command was the generic medium tag (GEM4-54).
+    {
+        "name":      "Process Create: PowerShell Encoded Command",
+        "selection": {
+            "event_id": "4688",
+            "NewProcessName_endswith": ["\\powershell.exe", "\\pwsh.exe"],
+            "CommandLine_contains_any": ["-enc ", "-encodedcommand", " -e "],
+        },
+        "condition": "selection",
+        "tags": [{"tactic": "Execution", "tid": "T1059.001",
+                  "name": "PowerShell: Encoded Command (Obfuscation Indicator)"}],
+        "confidence": "high",
+    },
+    {
+        "name":      "Process Create: PowerShell Download Cradle",
+        "selection": {
+            "event_id": "4688",
+            "NewProcessName_endswith": ["\\powershell.exe", "\\pwsh.exe"],
+            "CommandLine_contains_any": [
+                "downloadstring", "downloadfile", "webclient",
+                "invoke-webrequest", "iwr ", "system.net.webclient",
+                "new-object net.", "curl ", "wget ",
+            ],
+        },
+        "condition": "selection",
+        "tags": [
+            {"tactic": "Execution",          "tid": "T1059.001", "name": "PowerShell: Download Cradle"},
+            {"tactic": "Command and Control", "tid": "T1105",     "name": "Ingress Tool Transfer"},
+        ],
+        "confidence": "high",
+    },
+    {
+        "name":      "Process Create: PowerShell Invoke-Expression",
+        "selection": {
+            "event_id": "4688",
+            "NewProcessName_endswith": ["\\powershell.exe", "\\pwsh.exe"],
+            "CommandLine_contains_any": ["iex(", "iex (", "| iex", "|iex", "invoke-expression"],
+        },
+        "condition": "selection",
+        "tags": [{"tactic": "Execution", "tid": "T1059.001",
+                  "name": "PowerShell: Invoke-Expression (Code Injection Indicator)"}],
+        "confidence": "high",
+    },
+    {
+        "name":      "Process Create: PowerShell ExecutionPolicy Bypass",
+        "selection": {
+            "event_id": "4688",
+            "NewProcessName_endswith": ["\\powershell.exe", "\\pwsh.exe"],
+            "CommandLine_contains_any": ["bypass", "-nop ", "-noprofile", "-windowstyle hidden",
+                                         "-executionpolicy bypass"],
+        },
+        "condition": "selection",
+        "tags": [{"tactic": "Defense Evasion", "tid": "T1059.001",
+                  "name": "PowerShell: Execution Policy Bypass / Hidden Window"}],
         "confidence": "medium",
     },
     # Windows Command Shell — T1059.003 (lower confidence when user-initiated)
@@ -459,7 +519,11 @@ _SIGMA_RULES: list[dict] = [
         },
         "condition": "selection",
         "tags": [{"tactic": "Defense Evasion", "tid": "T1059.001",
-                  "name": "PowerShell: Execution Policy Bypass / Hidden Window"}],
+                  "name": "PowerShell: Execution Policy Bypass / Hidden Window"},
+                 # the generic rule is filtered out on "bypass": its Execution
+                 # tag went with it (GEM4-54)
+                 {"tactic": "Execution", "tid": "T1059.001",
+                  "name": "Command and Scripting Interpreter: PowerShell"}],
         "confidence": "medium",
     },
     # PowerShell generic (no suspicious CommandLine pattern)
@@ -521,7 +585,14 @@ _SIGMA_RULES: list[dict] = [
             {"Image_endswith_any": [
                 "\\powershell.exe", "\\pwsh.exe", "\\cmd.exe",
                 "\\wscript.exe", "\\cscript.exe",
-                "\\conhost.exe", "\\svchost.exe",
+                "\\conhost.exe",
+                # the system binaries 4688 suppresses (GEM4-54: 61 events)
+                "\\svchost.exe", "\\dllhost.exe", "\\msiexec.exe",
+                "\\spoolsv.exe", "\\wermgr.exe", "\\tiworker.exe",
+                "\\taskhostw.exe", "\\taskhost.exe", "\\smss.exe",
+                "\\csrss.exe", "\\winlogon.exe", "\\wininit.exe",
+                "\\lsass.exe", "\\services.exe", "\\searchindexer.exe",
+                "\\audiodg.exe", "\\dwm.exe",
             ]},
         ],
         "condition": "selection and not filter",

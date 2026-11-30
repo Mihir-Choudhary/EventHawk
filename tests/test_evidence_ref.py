@@ -74,8 +74,20 @@ def main() -> int:
         noid2 = dict(hdr_only, record_id=None)
         rf2 = R.ref_for_event(noid2, file_digest=R.file_digest(f1))
         check("no record number at all: kind 'event-file'", rf2.kind == "event-file", rf2)
-        check("... and it stays unresolved, never guessed",
-              R.resolve(rf2, R.ResolveContext(events=[noid2])).state == "unresolved")
+        # Found exactly by file, content, time, Event ID, channel and host
+        # (VAL4-09: it could never resolve); never guessed: a record with the
+        # same data at another time is not it, and a ref saved before those
+        # parts were kept (3 parts) stays unresolved.
+        other = dict(noid2, timestamp="2026-02-02T00:00:00.000000Z")
+        res2 = R.resolve(rf2, R.ResolveContext(events=[other, noid2]))
+        check("... and it resolves to exactly that record", res2.state == "loaded" and res2.matches == [noid2],
+              res2.state)
+        check("... not to a record with the same data at another time",
+              R.resolve(rf2, R.ResolveContext(events=[other])).state == "not-loaded")
+        old = R.EvidenceRef("event-file", rf2.key[:3])
+        check("an event-file ref saved before (3 parts) stays unresolved, never guessed",
+              R.resolve(old, R.ResolveContext(events=[noid2])).state == "unresolved")
+        check("and still loads from a saved case", R.EvidenceRef.from_json(old.to_json()) == old)
         f2 = os.path.join(tmp, "b", "Security.evtx")
         os.makedirs(os.path.dirname(f2))
         with open(f2, "wb") as fh:

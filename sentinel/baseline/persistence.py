@@ -49,7 +49,11 @@ _PICKLE_FILES = (_FREQ_FILE, _TRIE_FILE, _FUSE_FILE)
 _HASH_FILE = "known_hashes.json"
 # Files covered by artifact_checksums.json.  The meta file holds the tier
 # boundaries: unsigned, editing suppress_max silenced every alert (Gemini 10-01).
-_SIGNED_FILES = _PICKLE_FILES + (_META_FILE, _HASH_FILE)
+# baseline.db holds every baseline event (command lines, users, hosts): it
+# was written after the checksums and never signed (Gemini audit 4
+# validation, VAL4-08).  A baseline built before it was signed has no entry
+# for it and is refused, with "Re-build the baseline".
+_SIGNED_FILES = _PICKLE_FILES + (_META_FILE, _HASH_FILE, _DB_FILE)
 _MIN_ENV_KEY_BYTES = 16
 
 
@@ -105,18 +109,21 @@ def _artifact_key(directory: Path) -> bytes:
     compute that, so whoever could write to the folder could change the
     baseline and its checksums together (audit SA-6).
     """
-    env_key = os.environ.get("SENTINEL_ARTIFACT_KEY", "")
+    env_key = os.environ.get("SENTINEL_ARTIFACT_KEY", "").strip()      # spaces only: not set
     if env_key:
+        # A key that is set but unusable is an error: falling back to this
+        # computer's secret signed baselines the team's shared key could not
+        # check, with only a log line (Gemini audit 4 validation, VAL4-07).
         try:
             k = bytes.fromhex(env_key)
         except ValueError:
-            logger.warning("SENTINEL_ARTIFACT_KEY is not valid hex; falling back to the stored secret")
-        else:
-            # A blank value gave an EMPTY key, and 1 byte was accepted (Gemini 10-01).
-            if len(k) >= _MIN_ENV_KEY_BYTES:
-                return k
-            logger.warning("SENTINEL_ARTIFACT_KEY is shorter than %d bytes; falling back to the stored "
-                           "secret", _MIN_ENV_KEY_BYTES)
+            raise ValueError("SENTINEL_ARTIFACT_KEY is set but is not hexadecimal. "
+                             "Set it to at least 32 hex digits, or unset it.") from None
+        # A blank value gave an EMPTY key, and 1 byte was accepted (Gemini 10-01).
+        if len(k) < _MIN_ENV_KEY_BYTES:
+            raise ValueError(f"SENTINEL_ARTIFACT_KEY is shorter than {_MIN_ENV_KEY_BYTES} bytes "
+                             f"({_MIN_ENV_KEY_BYTES * 2} hex digits). Set a longer key, or unset it.")
+        return k
     return hmac.new(_user_secret(), str(directory.resolve()).encode(), hashlib.sha256).digest()
 
 
@@ -228,23 +235,24 @@ def save_artifacts(
     with open(directory / _HASH_FILE, "w", encoding="utf-8") as fh:
         json.dump({k: sorted(v) for k, v in sorted(hashes.items())}, fh, indent=1)
 
-    # Compute and save HMAC-SHA256 checksums for the pickles and the meta file
+    # SQLite normalized event store: written first, so it is signed too (VAL4-08)
+    db_path = directory / _DB_FILE
+    _save_to_sqlite(db_path, normalized_events)
+    logger.info("Saved baseline SQLite DB → %s", db_path)
+
+    # Compute and save HMAC-SHA256 checksums for every signed file
     checksums = {
         fname: _hmac_file(directory / fname, key)
         for fname in _SIGNED_FILES
     }
     _save_checksums(directory, checksums)
 
-    # SQLite normalized event store
-    db_path = directory / _DB_FILE
-    _save_to_sqlite(db_path, normalized_events)
-    logger.info("Saved baseline SQLite DB → %s", db_path)
-
 
 def _save_to_sqlite(db_path: Path, events: list["NormalizedEvent"]) -> None:
     con = sqlite3.connect(str(db_path))
     try:
-        con.execute("PRAGMA journal_mode=WAL")
+        # One file, complete when closed: it is signed right after (VAL4-08)
+        con.execute("PRAGMA journal_mode=DELETE")
         con.execute("PRAGMA synchronous=NORMAL")
         # B18: Drop old data on re-build to avoid stale events accumulating
         con.execute("DROP TABLE IF EXISTS baseline_events")

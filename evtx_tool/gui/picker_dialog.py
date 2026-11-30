@@ -70,7 +70,10 @@ class PickerDialog(QDialog):
             else:
                 item_val.setCheckState(Qt.CheckState.Unchecked)
 
-            item_cnt = QStandardItem(str(count))
+            # A number, so the column sorts by value: as text it sorted
+            # 9, 85, 5, 2, 1000 (Gemini audit 4 validation, VAL4-17).
+            item_cnt = QStandardItem()
+            item_cnt.setData(int(count), Qt.ItemDataRole.DisplayRole)
             item_cnt.setEditable(False)
             item_cnt.setTextAlignment(
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -81,6 +84,12 @@ class PickerDialog(QDialog):
             self._model.appendRow([item_val, item_cnt])
 
         # ── Proxy for search ──────────────────────────────────────────────
+        # Ticks the analyst makes while a search is shown are kept when the
+        # search is cleared (VAL4-17: they were overwritten by the ticks from
+        # before the search); the search's own automatic ticks are not.
+        self._auto_ticking = False
+        self._search_edits: dict = {}
+        self._model.itemChanged.connect(self._on_item_changed)
         self._proxy = QSortFilterProxyModel()
         self._proxy.setSourceModel(self._model)
         self._proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -185,19 +194,33 @@ class PickerDialog(QDialog):
 
     # ── Actions ───────────────────────────────────────────────────────────────
 
+    def _on_item_changed(self, item) -> None:
+        if (not self._auto_ticking and item.column() == 0
+                and getattr(self, "_ticks_before_search", None) is not None):
+            self._search_edits[item.row()] = item.checkState()
+
     def _on_search_changed(self, text: str) -> None:
         """Update filter and auto-select matching items (Excel-like behavior)."""
         self._proxy.setFilterFixedString(text)
+        self._auto_ticking = True
+        try:
+            self._apply_search_ticks(text)
+        finally:
+            self._auto_ticking = False
+
+    def _apply_search_ticks(self, text: str) -> None:
         if not text:
             # Search cleared: put back the ticks from before the search.  This
             # ticked EVERY item, losing the analyst's selection (Gemini 3-12).
+            # The analyst's own ticks made during the search win (VAL4-17).
             saved = getattr(self, "_ticks_before_search", None)
             self._ticks_before_search = None
+            edits, self._search_edits = self._search_edits, {}
             if saved is not None:
                 for row in range(self._model.rowCount()):
                     item = self._model.item(row, 0)
                     if item:
-                        item.setCheckState(saved.get(row, item.checkState()))
+                        item.setCheckState(edits.get(row, saved.get(row, item.checkState())))
             return
         if getattr(self, "_ticks_before_search", None) is None:
             self._ticks_before_search = {

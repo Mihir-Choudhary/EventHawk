@@ -220,7 +220,8 @@ def main() -> int:
     def sev(rid, eid, ts, **ed):
         return {"record_id": rid, "event_id": eid, "timestamp": ts,
                 "computer": "WS01", "channel": "Security",
-                "provider": "Microsoft-Windows-Security-Auditing",
+                # 1102 is written by the Eventlog provider, as on Windows (GEM4-59)
+                "provider": "Microsoft-Windows-Eventlog" if eid == 1102 else "Microsoft-Windows-Security-Auditing",
                 "source_file": "Security.evtx", "event_data": ed}
 
     brute = [sev(i, 4625, f"2025-06-10T09:00:{i:02d}.000000Z",

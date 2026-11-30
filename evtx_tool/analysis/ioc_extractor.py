@@ -131,6 +131,7 @@ _WINDOWS_COM_PROGRAMS = frozenset({
 _TASK_EIDS     = frozenset({4698, 4699, 4700, 4702})
 _SHARE_EIDS    = frozenset({5140, 5145})
 _DLL_EIDS      = frozenset({7})                       # Sysmon ImageLoaded
+_DEFENDER_EIDS = frozenset({1116, 1117, 1118, 1119})   # Defender detections (GEM4-41)
 
 
 # ── Accumulator ───────────────────────────────────────────────────────────────
@@ -273,6 +274,20 @@ def _get_user(ed: dict) -> str:
 
 # ── Main extraction function ──────────────────────────────────────────────────
 
+from evtx_tool.analysis.attack_mapping import provider_defines  # noqa: E402
+
+
+def _ed_views(ed: dict, cap: int = 64) -> list:
+    """*ed* as one dict per value of its repeated fields (lists): view i has
+    item i of each list.  An event with no lists is one view, itself."""
+    lists = {k: v for k, v in ed.items() if isinstance(v, list)}
+    if not lists:
+        return [ed]
+    n = min(max(len(v) for v in lists.values()), cap)
+    return [{k: (v[i] if i < len(v) else None) if k in lists else v for k, v in ed.items()}
+            for i in range(n)]
+
+
 def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
     """
     Scan all events and extract IOCs with full context.
@@ -330,7 +345,18 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
 
         eid       = ev.get("event_id")      # None when absent; 0 is a real ID
         record_id = int(ev.get("record_id", 0) or 0)
-        ed        = ev.get("event_data", {}) or {}
+        ev_ed     = ev.get("event_data", {}) or {}
+        if not isinstance(ev_ed, dict):
+            ev_ed = {"Data": ev_ed}
+        if any(isinstance(v, dict) for v in ev_ed.values()):
+            # Fields nested in <UserData> (1102 / 104 keep SubjectUserName in
+            # <LogFileCleared>) read as the filters read them; the top-level
+            # ones win a name clash (Gemini audit 4, GEM4-44).
+            from evtx_tool.core.filters import _flatten_fields_into
+            _flat: dict = {}
+            _flatten_fields_into(ev_ed, _flat)
+            ev_ed = {**_flat, **{k: v for k, v in ev_ed.items() if not isinstance(v, dict)}}
+        ed        = _ed_views(ev_ed)[0]
         ts        = ev.get("timestamp", "") or ev.get("TimeCreated", "") or ""
         comp      = ev.get("computer", "") or ""
         src       = os.path.basename(
@@ -360,215 +386,252 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
             _seen_here.add(k)
             _accum(store, key, ts, eid, record_id, user, comp, src, rkeys)
 
-        # ── Computer name ─────────────────────────────────────────────────
-        if comp and comp not in _NOISE_COMPUTERS:
-            _a(st_computers, comp)
+        # A repeated <Data Name=...> is kept as a list (record_json): each
+        # value is scanned on its own.  str(list) made IOCs such as
+        # "['SYSTEM', 'attacker']" (Gemini audit 4 validation, VAL4-03).
+        # _seen_here is per event, so a value is still counted once.
+        # The Event-ID branches only from the provider that defines the ID:
+        # an application's EID 1 / 7 / 17 / 4698 gave processes, DLLs, pipes
+        # and tasks (Gemini audit 4 validation, VAL4-15).  Users, addresses
+        # and hashes are read from any log.
+        _defines = provider_defines(eid, ev.get("provider", "") or "")
+        for ed in _ed_views(ev_ed):
+            # ── Computer name ─────────────────────────────────────────────────
+            if comp and comp not in _NOISE_COMPUTERS:
+                _a(st_computers, comp)
 
-        # ── User fields ───────────────────────────────────────────────────
-        for ufield in ("SubjectUserName", "TargetUserName", "UserName",
-                       "AccountName", "SamAccountName"):
-            val = ed.get(ufield, "")
-            if val:
-                u = _clean_user(str(val))
-                if u:
-                    _a(st_users, u)
-        _su = _sysmon_user(ed)                 # Sysmon "User" (GEM4-13)
-        if _su:
-            _a(st_users, _su)
+            # ── User fields ───────────────────────────────────────────────────
+            for ufield in ("SubjectUserName", "TargetUserName", "UserName",
+                           "AccountName", "SamAccountName"):
+                val = ed.get(ufield, "")
+                if val:
+                    u = _clean_user(str(val))
+                    if u:
+                        _a(st_users, u)
+            _su = _sysmon_user(ed)                 # Sysmon "User" (GEM4-13)
+            if _su:
+                _a(st_users, _su)
 
-        # ── IP address fields ─────────────────────────────────────────────
-        # Firewall (5156 / 5158 SourceAddress, DestAddress), RdpCoreTS 131
-        # ClientIP ("ip:port") and RemoteConnectionManager 1149 Param3 were
-        # not read (Claude audit 4, L5-07).
-        _ipfields = ("IpAddress", "SourceNetworkAddress", "CallerIPAddress",
-                     "RemoteAddress", "WorkstationName", "DestinationIp",
-                     "SourceIp", "ClientAddress", "SourceAddress", "DestAddress", "ClientIP")
-        if eid == 1149 and "remoteconnectionmanager" in str(ev.get("provider") or "").lower():
-            _ipfields = _ipfields + ("Param3",)
-        for ipfield in _ipfields:
-            val = str(ed.get(ipfield, "") or "")
-            if val:
-                for ip in _RE_IPv4.findall(val):
-                    c = _clean_ip(ip)
+            # ── IP address fields ─────────────────────────────────────────────
+            # Firewall (5156 / 5158 SourceAddress, DestAddress), RdpCoreTS 131
+            # ClientIP ("ip:port") and RemoteConnectionManager 1149 Param3 were
+            # not read (Claude audit 4, L5-07).
+            _ipfields = ("IpAddress", "SourceNetworkAddress", "CallerIPAddress",
+                         "RemoteAddress", "WorkstationName", "DestinationIp",
+                         "SourceIp", "ClientAddress", "SourceAddress", "DestAddress", "ClientIP")
+            if eid == 1149 and "remoteconnectionmanager" in str(ev.get("provider") or "").lower():
+                _ipfields = _ipfields + ("Param3",)
+            for ipfield in _ipfields:
+                val = str(ed.get(ipfield, "") or "")
+                if val:
+                    for ip in _RE_IPv4.findall(val):
+                        c = _clean_ip(ip)
+                        if c:
+                            _a(st_ipv4, c)
+                    for ip in _ipv6_values(val):
+                        _a(st_ipv6, ip)
+
+            # ── Process / command-line ────────────────────────────────────────
+            if _defines and eid in _PROCESS_EIDS:
+                for cmdfield in ("CommandLine", "ProcessCommandLine"):
+                    cmd = ed.get(cmdfield, "")
+                    if cmd:
+                        # Whole: cut to 500 characters, the part after the cut
+                        # was never scored (an -EncodedCommand there scored 0)
+                        # (Gemini audit 7-07).
+                        _a(st_commandlines, str(cmd))
+                for imgfield in ("Image", "NewProcessName", "ApplicationPath"):
+                    img = ed.get(imgfield, "")
+                    if img:
+                        _a(st_processes, str(img))
+
+            # ── File paths ────────────────────────────────────────────────────
+            if _defines and eid in _FILE_EIDS:
+                for ffield in ("TargetFilename", "ObjectName", "FileName"):
+                    val = ed.get(ffield, "")
+                    if val and ("\\" in str(val) or "/" in str(val)):
+                        _a(st_filepaths, str(val))
+
+            # ── Registry ──────────────────────────────────────────────────────
+            if _defines and eid in _REG_EIDS:
+                for rfield in ("ObjectName", "KeyPath", "TargetObject"):
+                    val = ed.get(rfield, "")
+                    if val:
+                        vs = str(val)
+                        if "HKEY" in vs.upper() or "\\SOFTWARE\\" in vs.upper() \
+                                or "\\SYSTEM\\" in vs.upper():
+                            _a(st_registry, vs)
+
+            # ── Windows Defender detections (1116-1119) ─────────────────────
+            # The detected file(s), the process and the user were not read:
+            # 266 real detections gave no IOC (Gemini audit 4, GEM4-41).
+            # Path is "file:_C:\..." (or "process:_", "containerfile:_"),
+            # several separated by ";".  Defender's provider only.
+            if eid in _DEFENDER_EIDS and "defender" in str(ev.get("provider") or "").lower():
+                for part in str(ed.get("Path") or "").split(";"):
+                    fp = part.strip()
+                    if "_" in fp[:20] and fp.split("_", 1)[0].rstrip(":").isalpha():
+                        fp = fp.split("_", 1)[1]
+                    if fp and ("\\" in fp or "/" in fp):
+                        _a(st_filepaths, fp)
+                pn = str(ed.get("Process Name") or "").strip()
+                if pn and pn.lower() != "unknown":
+                    _a(st_processes, pn)
+                du = str(ed.get("Detection User") or "").strip()
+                if du:
+                    u = _clean_user(du.rsplit("\\", 1)[-1])
+                    if u:
+                        _a(st_users, u)
+
+            # ── Hash fields ───────────────────────────────────────────────────
+            for hfield in ("Hashes", "Hash", "FileHash", "ImageHash", "MD5", "SHA256"):
+                val = str(ed.get(hfield, "") or "")
+                if not val or not _RE_HEX32_QUICK.search(val):
+                    continue
+                for part in val.replace(",", " ").split():
+                    if "=" in part:
+                        algo, part = part.split("=", 1)
+                        # IMPHASH is a digest of the PE import table, not of the
+                        # file: as an "MD5" it became a false file-hash IOC
+                        # (Gemini audit 7-09).  Only file digests are kept.
+                        if algo.strip().lower() not in ("md5", "sha1", "sha256"):
+                            continue
+                    found256 = _RE_SHA256.findall(part)
+                    for h in found256:
+                        _a(st_sha256, h.lower())
+                    part_s1 = _RE_SHA256.sub("", part)
+                    found1 = _RE_SHA1.findall(part_s1)
+                    for h in found1:
+                        _a(st_sha1, h.lower())
+                    part_s2 = _RE_SHA1.sub("", part_s1)
+                    sha256_pfx = {m[:32] for m in found256}
+                    sha1_pfx   = {m[:32] for m in found1}
+                    for m in _RE_MD5.findall(part_s2):
+                        if m not in sha256_pfx and m not in sha1_pfx:
+                            _a(st_md5, m.lower())
+
+            # ── Full-text scan for IPs/domains in free-form fields ────────────
+            # Addresses in the text are kept from any provider (an IP in a BITS
+            # job is still an address); domains only from the defining one
+            # (VAL4-15: a servicing log's EID 1 gave a domain).
+            if eid in _NET_EIDS or eid in _PROCESS_EIDS or eid in _SCRIPT_EIDS:
+                # Version fields hold four-part numbers, not addresses; a dotted
+                # number inside a longer one is an OID / version fragment, and a
+                # name that goes on as a longer dotted name is a .NET namespace
+                # ("System.Net.WebClient"), not a domain (Claude audit 4, L5-09:
+                # 12 of the 24 amber IPv4 rows were such fragments).
+                # 2,000 characters a field / 4,000 in all hid an address after
+                # 2,100 characters of a command line (L5-07): 64k a field now.
+                text = " ".join(str(v)[:65536] for k, v in ed.items()
+                                if v and "version" not in str(k).lower())[:262144]
+                for m in _RE_IPv4.finditer(text):
+                    if _in_longer_dotted(text, m.start(), m.end(), digits=True):
+                        continue
+                    c = _clean_ip(m.group(0))
                     if c:
                         _a(st_ipv4, c)
-                for ip in _ipv6_values(val):
-                    _a(st_ipv6, ip)
+                # Script text gives addresses only: its dotted names are mostly
+                # code ("event.id", "rect.top"), measured on the attack samples.
+                for m in (() if eid in _SCRIPT_EIDS or not _defines else _RE_DOMAIN.finditer(text)):
+                    dom = m.group(0)
+                    # A file name in a path (after a backslash) or a Windows .com
+                    # program is not a domain.
+                    if (len(dom) > 4 and "." in dom and dom.lower() not in _WINDOWS_COM_PROGRAMS
+                            and not (m.start() > 0 and text[m.start() - 1] == "\\")
+                            and not _in_longer_dotted(text, m.start(), m.end(), digits=False)):
+                        _a(st_domains, dom.lower())
 
-        # ── Process / command-line ────────────────────────────────────────
-        if eid in _PROCESS_EIDS:
-            for cmdfield in ("CommandLine", "ProcessCommandLine"):
-                cmd = ed.get(cmdfield, "")
-                if cmd:
-                    # Whole: cut to 500 characters, the part after the cut
-                    # was never scored (an -EncodedCommand there scored 0)
-                    # (Gemini audit 7-07).
-                    _a(st_commandlines, str(cmd))
-            for imgfield in ("Image", "NewProcessName", "ApplicationPath"):
-                img = ed.get(imgfield, "")
+            # ── DNS queries (Sysmon 22): the name asked, the addresses answered ─
+            if eid == _DNS_EID and "sysmon" in (str(ev.get("provider") or "") + str(ev.get("channel") or "")).lower():
+                q = str(ed.get("QueryName", "") or "").strip().rstrip(".")
+                if "." in q and " " not in q:
+                    _a(st_domains, q.lower())
+                for part in str(ed.get("QueryResults", "") or "").split(";"):
+                    part = part.strip()
+                    if not part or part.lower().startswith("type:"):
+                        continue
+                    for ip in _RE_IPv4.findall(part):
+                        c = _clean_ip(ip)
+                        if c:
+                            _a(st_ipv4, c)
+                    if not part.lower().startswith("::ffff:"):
+                        for ip in _ipv6_values(part):
+                            _a(st_ipv6, ip)
+
+            # ── BITS transfers (Bits-Client 59 / 60 / 61 "url") ──────────────
+            # The guide lists BITS as a URL and domain source, but URLs came only
+            # from command lines (Claude audit 4, L5-08: 77 distinct BITS URLs,
+            # 2 extracted, from other events).
+            if eid in (59, 60, 61) and "bits-client" in str(ev.get("provider") or "").lower():
+                burl = str(ed.get("url", "") or "").strip()
+                if re.match(r"(?i)^(https?|ftp)://", burl):
+                    _a(st_urls, burl)
+                    host = re.sub(r"(?i)^[a-z]+://", "", burl).split("/", 1)[0].split("@")[-1]
+                    host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+                    host = host.strip("[]").rstrip(".")
+                    c = _clean_ip(host) if _RE_IPv4.fullmatch(host) else None
+                    if c:
+                        _a(st_ipv4, c)
+                    elif "." in host and _RE_DOMAIN.fullmatch(host):
+                        _a(st_domains, host.lower())
+
+            # ── URLs ──────────────────────────────────────────────────────────
+            if _defines and eid in _URL_EIDS:
+                for ufield in ("CommandLine", "ProcessCommandLine", "ScriptBlockText",
+                               "CommandName", "Parameters"):
+                    val = ed.get(ufield, "")
+                    if not val:
+                        continue
+                    for url in _RE_URL.findall(str(val)):
+                        # Strip trailing punctuation that's unlikely part of URL
+                        url = url.rstrip(".,;:)'\"")
+                        if len(url) >= 10:
+                            _a(st_urls, url)
+
+            # ── Named pipes (Sysmon EID 17/18) ───────────────────────────────
+            if _defines and eid in _PIPE_EIDS:
+                pipe = ed.get("PipeName", "") or ed.get("pipeName", "")
+                if pipe:
+                    # By its last part: Sysmon writes "\Device\NamedPipe\lsass"
+                    # and the noise list holds "\lsass" (Gemini audit 4, GEM4-45).
+                    p = "\\" + str(pipe).lower().rstrip("\\").rsplit("\\", 1)[-1]
+                    if p not in _NOISE_PIPES:
+                        _a(st_named_pipes, str(pipe))
+
+            # ── Services (EID 7045 — new service installed) ───────────────────
+            if _defines and eid in _SERVICE_EIDS:
+                svc_name = ed.get("ServiceName", "") or ed.get("serviceName", "")
+                if svc_name:
+                    _a(st_services, str(svc_name))
+                # Also log the service binary path as a process (7045 ImagePath,
+                # 4697 ServiceFileName)
+                img = (ed.get("ImagePath", "") or ed.get("imagePath", "")
+                       or ed.get("ServiceFileName", "") or ed.get("serviceFileName", ""))
                 if img:
                     _a(st_processes, str(img))
 
-        # ── File paths ────────────────────────────────────────────────────
-        if eid in _FILE_EIDS:
-            for ffield in ("TargetFilename", "ObjectName", "FileName"):
-                val = ed.get(ffield, "")
-                if val and ("\\" in str(val) or "/" in str(val)):
-                    _a(st_filepaths, str(val))
+            # ── Scheduled tasks (EID 4698/4699/4700/4702) ────────────────────
+            if _defines and eid in _TASK_EIDS:
+                task = ed.get("TaskName", "") or ed.get("taskName", "")
+                if task:
+                    _a(st_tasks, str(task))
 
-        # ── Registry ──────────────────────────────────────────────────────
-        if eid in _REG_EIDS:
-            for rfield in ("ObjectName", "KeyPath", "TargetObject"):
-                val = ed.get(rfield, "")
-                if val:
-                    vs = str(val)
-                    if "HKEY" in vs.upper() or "\\SOFTWARE\\" in vs.upper() \
-                            or "\\SYSTEM\\" in vs.upper():
-                        _a(st_registry, vs)
+            # ── Network shares (EID 5140/5145) ────────────────────────────────
+            if _defines and eid in _SHARE_EIDS:
+                share = ed.get("ShareName", "") or ed.get("shareName", "")
+                # By its last part: 5140 / 5145 write "\\*\IPC$" (GEM4-45).
+                if share and str(share).lower().rstrip("\\").rsplit("\\", 1)[-1] not in _NOISE_SHARES:
+                    _a(st_shares, str(share))
 
-        # ── Hash fields ───────────────────────────────────────────────────
-        for hfield in ("Hashes", "Hash", "FileHash", "ImageHash", "MD5", "SHA256"):
-            val = str(ed.get(hfield, "") or "")
-            if not val or not _RE_HEX32_QUICK.search(val):
-                continue
-            for part in val.replace(",", " ").split():
-                if "=" in part:
-                    algo, part = part.split("=", 1)
-                    # IMPHASH is a digest of the PE import table, not of the
-                    # file: as an "MD5" it became a false file-hash IOC
-                    # (Gemini audit 7-09).  Only file digests are kept.
-                    if algo.strip().lower() not in ("md5", "sha1", "sha256"):
-                        continue
-                found256 = _RE_SHA256.findall(part)
-                for h in found256:
-                    _a(st_sha256, h.lower())
-                part_s1 = _RE_SHA256.sub("", part)
-                found1 = _RE_SHA1.findall(part_s1)
-                for h in found1:
-                    _a(st_sha1, h.lower())
-                part_s2 = _RE_SHA1.sub("", part_s1)
-                sha256_pfx = {m[:32] for m in found256}
-                sha1_pfx   = {m[:32] for m in found1}
-                for m in _RE_MD5.findall(part_s2):
-                    if m not in sha256_pfx and m not in sha1_pfx:
-                        _a(st_md5, m.lower())
-
-        # ── Full-text scan for IPs/domains in free-form fields ────────────
-        if eid in _NET_EIDS or eid in _PROCESS_EIDS or eid in _SCRIPT_EIDS:
-            # Version fields hold four-part numbers, not addresses; a dotted
-            # number inside a longer one is an OID / version fragment, and a
-            # name that goes on as a longer dotted name is a .NET namespace
-            # ("System.Net.WebClient"), not a domain (Claude audit 4, L5-09:
-            # 12 of the 24 amber IPv4 rows were such fragments).
-            # 2,000 characters a field / 4,000 in all hid an address after
-            # 2,100 characters of a command line (L5-07): 64k a field now.
-            text = " ".join(str(v)[:65536] for k, v in ed.items()
-                            if v and "version" not in str(k).lower())[:262144]
-            for m in _RE_IPv4.finditer(text):
-                if _in_longer_dotted(text, m.start(), m.end(), digits=True):
-                    continue
-                c = _clean_ip(m.group(0))
-                if c:
-                    _a(st_ipv4, c)
-            # Script text gives addresses only: its dotted names are mostly
-            # code ("event.id", "rect.top"), measured on the attack samples.
-            for m in (() if eid in _SCRIPT_EIDS else _RE_DOMAIN.finditer(text)):
-                dom = m.group(0)
-                # A file name in a path (after a backslash) or a Windows .com
-                # program is not a domain.
-                if (len(dom) > 4 and "." in dom and dom.lower() not in _WINDOWS_COM_PROGRAMS
-                        and not (m.start() > 0 and text[m.start() - 1] == "\\")
-                        and not _in_longer_dotted(text, m.start(), m.end(), digits=False)):
-                    _a(st_domains, dom.lower())
-
-        # ── DNS queries (Sysmon 22): the name asked, the addresses answered ─
-        if eid == _DNS_EID and "sysmon" in (str(ev.get("provider") or "") + str(ev.get("channel") or "")).lower():
-            q = str(ed.get("QueryName", "") or "").strip().rstrip(".")
-            if "." in q and " " not in q:
-                _a(st_domains, q.lower())
-            for part in str(ed.get("QueryResults", "") or "").split(";"):
-                part = part.strip()
-                if not part or part.lower().startswith("type:"):
-                    continue
-                for ip in _RE_IPv4.findall(part):
-                    c = _clean_ip(ip)
-                    if c:
-                        _a(st_ipv4, c)
-                if not part.lower().startswith("::ffff:"):
-                    for ip in _ipv6_values(part):
-                        _a(st_ipv6, ip)
-
-        # ── BITS transfers (Bits-Client 59 / 60 / 61 "url") ──────────────
-        # The guide lists BITS as a URL and domain source, but URLs came only
-        # from command lines (Claude audit 4, L5-08: 77 distinct BITS URLs,
-        # 2 extracted, from other events).
-        if eid in (59, 60, 61) and "bits-client" in str(ev.get("provider") or "").lower():
-            burl = str(ed.get("url", "") or "").strip()
-            if re.match(r"(?i)^(https?|ftp)://", burl):
-                _a(st_urls, burl)
-                host = re.sub(r"(?i)^[a-z]+://", "", burl).split("/", 1)[0].split("@")[-1]
-                host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-                host = host.strip("[]").rstrip(".")
-                c = _clean_ip(host) if _RE_IPv4.fullmatch(host) else None
-                if c:
-                    _a(st_ipv4, c)
-                elif "." in host and _RE_DOMAIN.fullmatch(host):
-                    _a(st_domains, host.lower())
-
-        # ── URLs ──────────────────────────────────────────────────────────
-        if eid in _URL_EIDS:
-            for ufield in ("CommandLine", "ProcessCommandLine", "ScriptBlockText",
-                           "CommandName", "Parameters"):
-                val = ed.get(ufield, "")
-                if not val:
-                    continue
-                for url in _RE_URL.findall(str(val)):
-                    # Strip trailing punctuation that's unlikely part of URL
-                    url = url.rstrip(".,;:)'\"")
-                    if len(url) >= 10:
-                        _a(st_urls, url)
-
-        # ── Named pipes (Sysmon EID 17/18) ───────────────────────────────
-        if eid in _PIPE_EIDS:
-            pipe = ed.get("PipeName", "") or ed.get("pipeName", "")
-            if pipe:
-                p = str(pipe).lower()
-                if p not in _NOISE_PIPES:
-                    _a(st_named_pipes, str(pipe))
-
-        # ── Services (EID 7045 — new service installed) ───────────────────
-        if eid in _SERVICE_EIDS:
-            svc_name = ed.get("ServiceName", "") or ed.get("serviceName", "")
-            if svc_name:
-                _a(st_services, str(svc_name))
-            # Also log the service binary path as a process (7045 ImagePath,
-            # 4697 ServiceFileName)
-            img = (ed.get("ImagePath", "") or ed.get("imagePath", "")
-                   or ed.get("ServiceFileName", "") or ed.get("serviceFileName", ""))
-            if img:
-                _a(st_processes, str(img))
-
-        # ── Scheduled tasks (EID 4698/4699/4700/4702) ────────────────────
-        if eid in _TASK_EIDS:
-            task = ed.get("TaskName", "") or ed.get("taskName", "")
-            if task:
-                _a(st_tasks, str(task))
-
-        # ── Network shares (EID 5140/5145) ────────────────────────────────
-        if eid in _SHARE_EIDS:
-            share = ed.get("ShareName", "") or ed.get("shareName", "")
-            if share and share.lower() not in _NOISE_SHARES:
-                _a(st_shares, str(share))
-
-        # ── DLLs (Sysmon EID 7 — ImageLoaded, non-system only) ───────────
-        if eid in _DLL_EIDS:
-            img = ed.get("ImageLoaded", "") or ed.get("imageLoaded", "")
-            if img:
-                vs = str(img)
-                vl = vs.lower()
-                # Only include if .dll extension AND not a standard system DLL
-                if vl.endswith(".dll") and not any(sp in vl for sp in _SYSTEM_PATHS):
-                    _a(st_dlls, vs)
+            # ── DLLs (Sysmon EID 7 — ImageLoaded, non-system only) ───────────
+            if _defines and eid in _DLL_EIDS:
+                img = ed.get("ImageLoaded", "") or ed.get("imageLoaded", "")
+                if img:
+                    vs = str(img)
+                    vl = vs.lower()
+                    # Only include if .dll extension AND not a standard system DLL
+                    if vl.endswith(".dll") and not any(sp in vl for sp in _SYSTEM_PATHS):
+                        _a(st_dlls, vs)
 
     # ── Conversion: _Accum → IOCEntry, sort by value ─────────────────────────
     def _finalize(store: dict) -> list[dict]:

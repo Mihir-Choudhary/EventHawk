@@ -348,7 +348,7 @@ def apply_tz(raw_ts: str) -> str:
         )
 
 
-from evtx_tool.core.filters import SYSTEM_XML_NAMES          # noqa: E402
+from evtx_tool.core.filters import SYSTEM_XML_NAMES, ci_lower  # noqa: E402
 _SYSTEM_XML_NAMES_LC = SYSTEM_XML_NAMES.lower()
 
 # (time-zone version, memo) as ONE tuple, swapped whole: a background
@@ -837,7 +837,7 @@ class EventTableModel(QAbstractTableModel):
         for k, v in ev.items():
             if k.endswith("_desc") and v:
                 parts.append(str(v))
-        return " ".join(parts).lower()
+        return ci_lower(" ".join(parts))
 
     # ── Fast Python-level sorting (avoids 7M lessThan() C++→Python calls) ────
 
@@ -1088,7 +1088,7 @@ class EventTableModel(QAbstractTableModel):
         events, out, build = self._events, self._adv_partial, self.build_adv_search_str
         i = start
         while i < end:
-            out.append(build(events[i]).lower())
+            out.append(ci_lower(build(events[i])))
             i += 1
             if not (i & 31) and _time.perf_counter() >= deadline:
                 break                 # time is up: let the window paint and take input
@@ -1111,7 +1111,7 @@ class EventTableModel(QAbstractTableModel):
             partial = getattr(self, "_adv_partial", None) or []
             self._stop_adv_build()
             for ev in self._events[len(partial):]:
-                partial.append(self.build_adv_search_str(ev).lower())
+                partial.append(ci_lower(self.build_adv_search_str(ev)))
             self._adv_search_cache = partial
         if 0 <= row < len(self._adv_search_cache):
             return self._adv_search_cache[row]
@@ -1443,7 +1443,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         self._quick_includes = incl
 
     def set_filter_text(self, text: str) -> None:
-        new = text.strip().lower()
+        new = ci_lower(text.strip())
         if new == self._filter_text:
             return        # no change: a full pass is ~13 s of frozen window on 460k rows
         self._filter_text = new
@@ -1522,7 +1522,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
 
         cs = cfg.get("case_sensitive", False)
         self._adv_case_sensitive = cs
-        _low = (lambda s: s) if cs else (lambda s: s.lower())
+        _low = (lambda s: s) if cs else ci_lower
 
         # Event ID sets
         self._adv_eid_include, self._adv_eid_exclude = parse_event_id_expression(
@@ -1735,7 +1735,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
                 _variants = expand_condition_value(name, val)
                 if len(_variants) > 1:
                     if not cs:
-                        _variants = [v.lower() for v in _variants]
+                        _variants = [ci_lower(v) for v in _variants]
                     entry["variants"] = frozenset(_variants)
             if op == "regex":
                 try:
@@ -2388,7 +2388,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
                 candidates.extend(_condition_candidates(primary))
                 raw_candidates = list(candidates)      # for regex: as logged (C3-02)
                 if not self._adv_case_sensitive:
-                    candidates = [c.lower() for c in candidates]
+                    candidates = [ci_lower(c) for c in candidates]
                 cv = cond["value"]
                 op = cond["operator"]
                 # Set of hex/decimal variants for PID-like fields, or None if

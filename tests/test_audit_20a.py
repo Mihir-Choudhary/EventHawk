@@ -106,8 +106,10 @@ def a4():
     print("A-4: a lookup and a connection linked by a weaker row are not 'no observed'")
     q = ev(SYS, 22, T(1), QueryName="a.example", QueryResults="192.0.2.5;", QueryStatus="0", ProcessGuid="",
            ProcessId="77", Image="p")
+    # Another PID: with no process start, the same PID is now "same process
+    # (inferred)" (Gemini audit 4, GEM4-65); a weak link needs two PIDs.
     c = ev(SYS, 3, T(1, 5), DestinationIp="192.0.2.5", DestinationPort="443", Protocol="tcp", Initiated="true",
-           ProcessGuid="", ProcessId="77", Image="p")
+           ProcessGuid="", ProcessId="78", Image="p")
     rows = N.build(P.build([q, c]), [q, c]).rows
     kinds = sorted(r.match for r in rows)
     check("no 'Resolved, no observed connection' and no 'Connected, no prior lookup observed' beside the link",

@@ -184,8 +184,16 @@ class ParseWorker(QThread):
             try:
                 from evtx_tool.analysis.attack_mapping import enrich_and_summarize
                 attack_summary = enrich_and_summarize(events)
-            except Exception:
+                _nf = (attack_summary or {}).get("context_rule_failures")
+                if _nf:
+                    self.parse_warnings.append(
+                        f"ATT&CK context rules could not read {_nf:,} event(s); those events keep their "
+                        "plain ATT&CK tags (see the log)")
+            except Exception as exc:                            # noqa: BLE001
+                # It was only logged: the ATT&CK tab sat on its placeholder
+                # and every event had no tags, with no warning (VAL4-03).
                 logger.warning("ATT&CK enrichment failed", exc_info=True)
+                self.parse_warnings.append(f"ATT&CK mapping failed; no event was tagged: {exc}")
 
         # ── 4.5. Semantic normalization (non-destructive _desc keys) ─────────
         # Translates raw hex/int codes to human-readable descriptions.

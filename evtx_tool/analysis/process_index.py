@@ -252,6 +252,7 @@ class ProcessNode:
     start_ev: dict | None = None
     end_ev: dict | None = None
     cmdline: str | None = None               # None = Unavailable (not logged)
+    cmdline_source: str = ""                 # "" = the start event's own; else where it came from
     user: str = ""
     logon_id: str = ""
     parent_image: str = ""
@@ -508,6 +509,14 @@ def build(core_events, activity_events=None, names=None) -> ProcessIndex:
         s = idx.nodes[sref]
         if len(secs) == 1 and len(cand_sec.get(secs[0].ref, [])) == 1:
             s.corroboration.append(secs[0].start_ev)
+            if s.cmdline is None and secs[0].cmdline is not None:
+                # Sysmon logged no command line, its 4688 did: one process,
+                # paired one to one, so it is this process's (Gemini audit 4,
+                # GEM4-61: it was lost).  Where it came from is kept.
+                s.cmdline = secs[0].cmdline
+                s.cmdline_source = "Security 4688 (corroborated)"
+            if not s.logon_id and secs[0].logon_id:
+                s.logon_id = secs[0].logon_id
             del idx.nodes[secs[0].ref]
         else:
             s.corroboration_ambiguous.extend(x.start_ev for x in secs)
@@ -574,7 +583,11 @@ def build(core_events, activity_events=None, names=None) -> ProcessIndex:
             # as evidence, but it cannot bound the lifetime -- it gave a negative
             # "Lifetime" and an empty PID window (Claude audit 4, L3-01).
             if n.start is not None and _dt(ts) is not None and _dt(n.start) is not None                     and _dt(ts) < _dt(n.start):
-                n.end_bound, n.alive_until = "end-before-start", None
+                # It keeps the bound it has without that end (the next boot or
+                # the PID's next start): with none it stayed alive forever and
+                # made the children of a later process with its PID ambiguous
+                # (Gemini audit 4, GEM4-66).
+                n.alive_until, n.end_bound = _bound(n)
         else:
             n.end_corroboration.append(e)        # a second record of the same end
 

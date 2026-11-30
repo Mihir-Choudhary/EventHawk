@@ -44,6 +44,9 @@ def identity_pairs(node, index, fmt_ts=lambda t: t or "") -> list:
     cmd = node.cmdline
     rows.append(("Command line", cmd if cmd else (CMDLINE_MISSING if node.source == "security" else
                                                   "Unavailable (not in this event)")))
+    if cmd and getattr(node, "cmdline_source", ""):
+        # Taken from the paired event, not this one (GEM4-61)
+        rows.append(("Command line from", node.cmdline_source))
     if cmd:
         from evtx_tool.analysis.ps_extractor.event_parsers import decode_encoded_command
         dec = decode_encoded_command(cmd)

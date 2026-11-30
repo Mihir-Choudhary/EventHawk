@@ -162,13 +162,65 @@ def _new_skips() -> dict[str, int]:
     return {"corrupt": 0, "oversize": 0, "unparsed": 0}
 
 
+def _records(path_str: str, evtx_mod, skips: dict):
+    """The file's records: the parser's own pass, then EventHawk's chunk
+    salvage when that pass stopped early or the last chunk is cut short.
+    Sentinel had no salvage: a damaged first chunk gave 0 of 64 target events
+    that EventHawk recovers, a cut-short last chunk lost its complete records
+    (Gemini audit 4 validation, VAL4-11).
+
+    Sets skips["open_error"] when nothing could be read, else
+    skips["salvage_note"] (a sentence) when salvage was needed."""
+    from evtx_tool.core.chunk_salvage import IdRuns, partial_tail, salvage_records_json
+    emitted = IdRuns()
+    seen, err = 0, None
+    try:
+        for record in evtx_mod.PyEvtxParser(path_str).records_json():
+            if isinstance(record, Exception):
+                skips["corrupt"] += 1
+                continue
+            seen += 1
+            rid = record.get("event_record_id")
+            if rid is not None:
+                emitted.add(rid)
+            yield record
+    except Exception as exc:                                       # noqa: BLE001
+        err = exc
+    cut = partial_tail(path_str) is not None
+    salvaged = 0
+    if err is not None or cut:
+        try:
+            gen = salvage_records_json(path_str, already_emitted=emitted)
+            while True:
+                try:
+                    record = next(gen)
+                except StopIteration:
+                    break
+                salvaged += 1
+                yield record
+        except Exception as exc:                                   # noqa: BLE001
+            if err is None:
+                err = exc
+    if err is not None and seen == 0 and salvaged == 0:
+        skips["open_error"] = _read_error_text(err, 0)
+    elif err is not None:
+        skips["salvage_note"] = (f"{err} -- the parser read {seen} record(s); chunk salvage recovered "
+                                 f"{salvaged} more")
+    elif salvaged:
+        skips["salvage_note"] = (f"its last chunk is cut short; {salvaged} complete record(s) recovered "
+                                 f"from it")
+
+
 def _warn_skipped(name: str, skips: dict[str, int]) -> None:
     """One WARNING per file for records that could not be scored.
 
     These used to be dropped with no trace (or at DEBUG), so an analyst had
     no way to know the result was built on an incomplete log.
     """
-    if any(skips.values()):
+    note = skips.pop("salvage_note", None)
+    if note:
+        logger.warning("%s: damaged: %s", name, note)               # VAL4-11
+    if any(skips.get(k) for k in ("corrupt", "oversize", "unparsed")):
         logger.warning(
             "%s: skipped %d corrupt, %d oversized (>1 MB) and %d unparseable "
             "record(s); they are not in this analysis",
@@ -216,11 +268,7 @@ def _parse_path_worker(path_str: str) -> tuple[int, int, list, dict]:
     _TARGET_IDS = {4688, 4689, 1, 5, 8, 10}
 
     try:
-        parser = _evtx_mod.PyEvtxParser(str(path))
-        for record in parser.records_json():
-            if isinstance(record, Exception):
-                skips["corrupt"] += 1
-                continue
+        for record in _records(str(path), _evtx_mod, skips):      # with salvage (VAL4-11)
             seen += 1
             try:
                 raw_data = record["data"]
@@ -367,18 +415,11 @@ def _parse_single_evtx(path: Path, evtx_mod) -> tuple[int, int, list[RawEvent]]:
     matched = 0
     skips = _new_skips()
 
-    parser = evtx_mod.PyEvtxParser(str(path))
-
     # An error raised by the iterator itself ends the file early.  It used to
     # escape from here and discard every event already read from the file.
+    # The records come with EventHawk's chunk salvage (VAL4-11).
     try:
-        for record in parser.records_json():
-            # records_json() yields dicts OR RuntimeError objects — must check type
-            if isinstance(record, Exception):
-                skips["corrupt"] += 1
-                logger.debug("Corrupt record in %s: %s", path.name, record)
-                continue
-
+        for record in _records(str(path), evtx_mod, skips):
             seen += 1
             try:
                 raw_data = record["data"]
@@ -403,6 +444,11 @@ def _parse_single_evtx(path: Path, evtx_mod) -> tuple[int, int, list[RawEvent]]:
     except Exception as exc:
         logger.warning("Could not read %s: %s", path.name, _read_error_text(exc, seen))
 
+    open_error = skips.pop("open_error", None)
+    if open_error:
+        # Nothing could be read, even with salvage: a failed file, as before
+        # (the caller lists it in the failures).
+        raise RuntimeError(open_error)
     _warn_skipped(path.name, skips)
     return seen, matched, events
 

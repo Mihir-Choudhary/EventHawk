@@ -51,6 +51,20 @@ def _ts(ts_str: str) -> datetime | None:
     return parse_event_ts(ts_str)
 
 
+def _ts_key(ts) -> tuple:
+    """Sort key for a timestamp string by the instant it names (a naive time is
+    UTC); an unreadable one sorts last.  min / max / sorted on the text put
+    "15:00+09:00" (06:00Z) after "06:05Z": first and last seen swapped, a
+    brute force missed and one 4719 burst split in two (Gemini audit 4,
+    GEM4-57)."""
+    t = _ts(ts)
+    if t is None:
+        return (1, 0.0, str(ts or ""))
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return (0, t.timestamp(), "")
+
+
 def _ts_delta(a: str, b: str) -> float:
     """Seconds between two ISO timestamp strings. Returns large number on error."""
     ta, tb = _ts(a), _ts(b)
@@ -131,8 +145,10 @@ def _is_system_user(user: str) -> bool:
     # NT AUTHORITY\ and NT SERVICE\ prefix accounts (e.g. "nt authority\\system")
     if u.startswith("nt authority\\") or u.startswith("nt service\\"):
         return True
-    # Computer/machine accounts always end with $ in Active Directory
-    if u.endswith("$"):
+    # Computer/machine accounts always end with $ in Active Directory -- also
+    # written as a UPN ("dc01$@corp.example") or "DOMAIN\dc01$": those fired
+    # Kerberoasting chains on machine accounts (Gemini audit 4, GEM4-55).
+    if u.endswith("$") or u.split("@", 1)[0].endswith("$"):
         return True
     # Windows' per-session virtual accounts: Window Manager (DWM-n) and Font
     # Driver Host (UMFD-n), logged on with high privileges at every boot.
@@ -354,8 +370,11 @@ class _LogonSessionIndex:
                     # belong to an earlier session whose logon is not in the
                     # logs, not to this one -- a 4688 five minutes before the
                     # 4624 was chained as "logon -> process" (Gemini audit 4,
-                    # GEM4-01).  Events in the logon's own second (Windows
-                    # writes its 4672 then) move with it.
+                    # GEM4-01).  Events just before the logon move with it:
+                    # Windows writes its 4672 up to ~3.3 s earlier; 1 s left
+                    # those privileges off the logon (Gemini audit 4
+                    # validation, VAL4-10).  Same window as Logon Sessions.
+                    from evtx_tool.analysis.logon_sessions import PRIV_BEFORE_LOGON_SECS
                     old = sess
                     sess = _new(k)
                     t_on = _ts(ev.get("timestamp", ""))
@@ -363,8 +382,11 @@ class _LogonSessionIndex:
                         keep, move = [], []
                         for x in old[kind]:
                             t_x = _ts(x.get("timestamp", ""))
-                            same = (t_on is not None and t_x is not None
-                                    and abs((t_on - t_x).total_seconds()) <= 1.0)
+                            d = (t_on - t_x).total_seconds() if t_on is not None and t_x is not None else None
+                            # the 4672 window for privileges; a process start
+                            # keeps the logon's own second (GEM4-01)
+                            same = d is not None and (0.0 <= d <= PRIV_BEFORE_LOGON_SECS if kind == "privs"
+                                                      else abs(d) <= 1.0)
                             (move if same else keep).append(x)
                         old[kind], sess[kind] = keep, move
                 sess["logon"] = ev
@@ -626,8 +648,8 @@ def _chain(name: str, tactic: str, severity: str, description: str,
            events: list[dict], extra: dict | None = None) -> dict:
     """Build a standardised chain result dict."""
     ts_list = [ev.get("timestamp", "") for ev in events if ev.get("timestamp")]
-    first_ts = min(ts_list) if ts_list else ""
-    last_ts  = max(ts_list) if ts_list else ""
+    first_ts = min(ts_list, key=_ts_key) if ts_list else ""
+    last_ts  = max(ts_list, key=_ts_key) if ts_list else ""
     computers = sorted({ev.get("computer", "") for ev in events if ev.get("computer")})
     users     = sorted({u for ev in events if (u := _get_user(ev))})
     c = {
@@ -714,7 +736,7 @@ def _rule_brute_force_success(idx: _EventIndex) -> list[dict]:
                     if len(before) >= 5 and _ts_delta(before[-1]["timestamp"], ev["timestamp"]) <= 120:
                         matching_success.append(ev)
                 if matching_success:
-                    first_ok = min(matching_success, key=lambda e: e["timestamp"])
+                    first_ok = min(matching_success, key=lambda e: _ts_key(e["timestamp"]))
                     window = [f for f in window if _ts_ge(first_ok["timestamp"], f["timestamp"])]
                     chain_events = window + matching_success
                     chains.append(_chain(
@@ -750,7 +772,8 @@ def _rule_network_logon_service_install(idx: _EventIndex) -> list[dict]:
 
         # Skip loopback source — PSExec / admin tools running locally on the same
         # machine are common legitimate operations, not lateral movement.
-        src_ip = str(ed_logon.get("IpAddress", "") or "").strip()
+        # Or SourceNetworkAddress, where some logons give the source (GEM4-59)
+        src_ip = str(ed_logon.get("IpAddress", "") or ed_logon.get("SourceNetworkAddress", "") or "").strip()
         if src_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "-", ""):
             continue
 
@@ -907,13 +930,15 @@ def _rule_kerberoasting(idx: _EventIndex) -> list[dict]:
         if _is_rc4(_get_ticket_enc(ev))
         and _status_ok((ev.get("event_data") or {}).get("Status"))
         # Requesting user must not be a machine/system account
-        and not _is_system_user(_get_user(ev))
+        and _get_user(ev) and not _is_system_user(_get_user(ev))     # "-" is no user (GEM4-59)
         # Service name (SPN) must not be a machine account or built-in principal.
         # Machine SPNs end with $ (e.g. "HOST/DC01$"); krbtgt is a TGT renewal.
         # These produce benign RC4 tickets and should never trigger Kerberoasting.
         and not str((ev.get("event_data") or {}).get("ServiceName", "")).strip().endswith("$")
         and str((ev.get("event_data") or {}).get("ServiceName", "")).strip().lower()
             not in ("krbtgt", "", "kadmin/changepw", "krbtgt/")
+        # A cross-realm TGT ("krbtgt/SUB.CORP") is a trust ticket (GEM4-59)
+        and not str((ev.get("event_data") or {}).get("ServiceName", "")).strip().lower().startswith("krbtgt/")
     ]
 
     if len(rc4_tickets) < 3:
@@ -1121,7 +1146,7 @@ def _rule_log_clearing(idx: _EventIndex) -> list[dict]:
         ))
 
     for computer, evs in policy.items():
-        evs = sorted(evs, key=lambda e: e.get("timestamp", ""))
+        evs = sorted(evs, key=lambda e: _ts_key(e.get("timestamp", "")))
         bursts, cur = [], [evs[0]]
         for e in evs[1:]:
             if _ts_delta(e.get("timestamp", ""), cur[-1].get("timestamp", "")) < 600:
@@ -1203,7 +1228,12 @@ def _rule_account_created_after_recon(idx: _EventIndex) -> list[dict]:
     for recon in recons:
         computer    = recon.get("computer", "")
         recon_ts    = recon.get("timestamp", "")
-        recon_actor = _get_user(recon)
+        # The subject that enumerated: a blank one cannot be the same actor as
+        # anyone, and SYSTEM -> SYSTEM is the machine's own work (GEM4-59).
+        _rs = str((recon.get("event_data") or {}).get("SubjectUserName") or "").strip()
+        recon_actor = "" if _rs in ("", "-") else _rs.lower()
+        if not recon_actor or _is_system_user(recon_actor):
+            continue
         # Perf fix #1: lookup creates on this computer only
         creates = idx.get_by_computer_eid(computer, 4720)
         # Same-actor filter: require the subject performing the group enumeration
@@ -1214,7 +1244,7 @@ def _rule_account_created_after_recon(idx: _EventIndex) -> list[dict]:
             c for c in creates
             if _ts_delta(recon_ts, c.get("timestamp", "")) <= 600
             and _ts_ge(c.get("timestamp", ""), recon_ts)
-            and (not recon_actor or _get_user(c) == recon_actor)
+            and _get_user(c) == recon_actor
         ]
         if matches:
             chains.append(_chain(
@@ -1250,7 +1280,7 @@ def _rule_password_spray(idx: _EventIndex) -> list[dict]:
         if _get_logon_type(ev) == "2":
             continue  # interactive console failure — not spray
         user = _get_user(ev)
-        if _is_system_user(user):
+        if not user or _is_system_user(user):      # "-" is no user (GEM4-59)
             continue
         # And by source IP, as the rule says: grouped by computer only, twenty
         # users' typos from twenty workstations read as one spray (Gemini 7-11).
@@ -1309,12 +1339,15 @@ def _rule_ps_exec_chain(idx: _EventIndex) -> list[dict]:
                     and (pe.get("event_data") or {}).get("Image")]
     # One spawn logged by both Security and Sysmon is one chain: same host,
     # same program and parent, same second.
-    seen_spawns: set = set()
+    seen_spawns: list = []         # (host, child, parent), PID, time
 
     for pe, _img_key, _parent_key in proc_events:
         ed = pe.get("event_data", {}) or {}
-        new_proc = (ed.get(_img_key) or "").lower()
-        parent   = (ed.get(_parent_key) or "").lower()
+        # A repeated <Data Name=...> is a list: read as text (VAL4-03: .lower()
+        # on it ended correlation).
+        new_proc, parent = (" ".join(str(x) for x in v if x is not None) if isinstance(v, (list, tuple))
+                            else str(v or "") for v in (ed.get(_img_key), ed.get(_parent_key)))
+        new_proc, parent = new_proc.lower(), parent.lower()
         _np_base = new_proc.replace("/", "\\").rsplit("\\", 1)[-1]
         if not ("powershell" in _np_base or _np_base == "pwsh.exe" or "cmd" in _np_base):
             continue      # pwsh.exe is PowerShell 7 (Gemini audit 7-13)
@@ -1327,7 +1360,10 @@ def _rule_ps_exec_chain(idx: _EventIndex) -> list[dict]:
         # Policy scripts; analysts should check the specific service hosted.
         suspicious_parents = ("wmiprvse", "wscript", "mshta", "svchost", "dllhost",
                               "winword", "excel", "outlook", "msiexec")
-        if not any(p in parent for p in suspicious_parents):
+        # The parent's program name, not any part of its path: a folder named
+        # "wscript_user" matched "wscript" (Gemini audit 4, GEM4-58).
+        _pb = parent.replace("/", "\\").rsplit("\\", 1)[-1]
+        if (_pb[:-4] if _pb.endswith(".exe") else _pb) not in suspicious_parents:
             continue
 
         computer = pe.get("computer", "")
@@ -1347,11 +1383,27 @@ def _rule_ps_exec_chain(idx: _EventIndex) -> list[dict]:
             and (not b.get("provider") or "powershell" in str(b.get("provider")).lower())
         ]
         if related_ps:
-            _spawn = (str(computer).strip().lower(), _np_base,
-                      parent.replace("/", "\\").rsplit("\\", 1)[-1], str(pe_ts)[:19])
-            if _spawn in seen_spawns:
+            # One spawn: the host, programs and PID within a second.  "The same
+            # second" merged two spawns at .100 and .200 and split one logged
+            # at .999 (4688) and .002 (Sysmon) (GEM4-58).  4688's PID is hex,
+            # Sysmon's decimal: compared as numbers.
+            _pid_raw = ed.get("NewProcessId") if _img_key == "NewProcessName" else ed.get("ProcessId")
+            try:
+                _pid = int(str(_pid_raw).strip(), 0) if str(_pid_raw or "").strip() else None
+            except ValueError:
+                _pid = None
+            _key = (str(computer).strip().lower(), _np_base, _pb)
+            _t = _ts(pe_ts)
+            dup = False
+            for k2, pid2, t2 in seen_spawns:
+                if k2 != _key or (_pid is not None and pid2 is not None and _pid != pid2):
+                    continue
+                if _t is not None and t2 is not None and abs((_t - t2).total_seconds()) <= 1.0:
+                    dup = True
+                    break
+            if dup:
                 continue
-            seen_spawns.add(_spawn)
+            seen_spawns.append((_key, _pid, _t))
             chains.append(_chain(
                 name        = "Suspicious Process Spawn -> PowerShell Execution",
                 tactic      = "Execution",
@@ -1666,6 +1718,19 @@ def correlate(events: list[dict], progress_fn: object = None,
         return []
 
     events = _collapse_copies(events)
+    # IDs above 25 count only from the provider that defines them: an
+    # application writing 4624 / 4799 / 4720 fired the Security rules (Gemini
+    # audit 4, GEM4-59).  By provider, not channel: forwarded Security events
+    # sit in ForwardedEvents.  A blank provider is kept (it cannot be told).
+    from evtx_tool.analysis.attack_mapping import provider_defines as _pdef
+
+    def _defined(e):
+        try:
+            eid = int(e.get("event_id") or 0)
+        except (TypeError, ValueError):
+            return True
+        return eid <= 25 or _pdef(eid, str(e.get("provider") or ""))
+    events = [e for e in events if _defined(e)]
 
     # Perf fix #1: build index once, shared across all rules
     idx = _EventIndex(events)
@@ -1747,7 +1812,7 @@ def correlate(events: list[dict], progress_fn: object = None,
 
     # Sort by severity desc, then first_ts asc
     sev_order = {"critical": 4, "high": 3, "medium": 2, "low": 1}
-    unique.sort(key=lambda c: (-sev_order.get(c["severity"], 0), c["first_ts"]))
+    unique.sort(key=lambda c: (-sev_order.get(c["severity"], 0), _ts_key(c["first_ts"])))
 
     logger.info("Correlation engine: %d chains found from %d events", len(unique), len(events))
     return unique

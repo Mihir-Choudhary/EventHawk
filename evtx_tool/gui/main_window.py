@@ -16268,7 +16268,7 @@ class MainWindow(QMainWindow):
 
     def _ps_events_for_node(self, node) -> list:
         """PowerShell events written by *node*'s PID on its host (ps_adapter checks the lifetime)."""
-        from evtx_tool.analysis.ps_adapter import is_ps
+        from evtx_tool.analysis.ps_adapter import is_ps, ps_sql_clause as _ps_sql_clause
         from evtx_tool.analysis.process_index import host_of, hosts_compatible
         if node.pid is None:
             return []
@@ -16277,8 +16277,7 @@ class MainWindow(QMainWindow):
                     and hosts_compatible(host_of(e), node.host)]
         try:
             evs = self._jm_rows_as_events(
-                "process_id = ? AND ((lower(provider) = 'microsoft-windows-powershell' AND event_id IN (4103, 4104)) "
-                "OR (lower(provider) = 'powershell' AND event_id IN (400, 403, 600, 800)))", [int(node.pid)])
+                "process_id = ? AND " + _ps_sql_clause(), [int(node.pid)])   # the adapter's IDs (GEM4-84)
         except Exception:                                          # noqa: BLE001
             logger.exception("PowerShell lookup for the dossier failed")
             raise                                                  # the dossier says so (Codex B-05)
@@ -19048,8 +19047,14 @@ class MainWindow(QMainWindow):
                             + ". The CSV export and the bulk copy contain every value.")
 
             elif is_misp:
-                count = export_misp(_iocs, path)
+                _skipped_m: dict = {}
+                count = export_misp(_iocs, path, skipped=_skipped_m)
                 msg   = f"Exported {count:,} MISP attributes to:\n{path}"
+                if _skipped_m:
+                    # Said, as for STIX (Gemini audit 4, GEM4-47)
+                    msg += ("\n\nNot in the MISP file (no MISP type for them): "
+                            + ", ".join(f"{k.replace('_', ' ')} {v:,}" for k, v in sorted(_skipped_m.items()))
+                            + ". The CSV export and the bulk copy contain every value.")
 
             elif is_yara:
                 count = export_yara(_iocs, path)

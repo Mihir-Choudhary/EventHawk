@@ -122,8 +122,18 @@ def rename_anchored(computer: str, old: str, new: str) -> bool:
     """A 6011 renames the computer that logged it: its Computer is the old or
     the new name (Gemini audit 8-15: a third-party 6011 naming two other
     computers merged them)."""
-    c = name_key(computer)[1]
-    return c != UNKNOWN and c in (name_key(old)[1], name_key(new)[1])
+    fc, c = name_key(computer)
+    if c == UNKNOWN:
+        return False
+
+    def _same_machine(name) -> bool:
+        # The short name alone let a 6011 logged by ws1.corpA name
+        # ws1.corpB -> dc1.corpB and merge those two machines (Gemini audit 4
+        # validation, VAL4-14).  A different domain on both sides is another
+        # machine.
+        fn, n = name_key(name)
+        return n == c and (fn == fc or "." not in fn or "." not in fc)
+    return _same_machine(old) or _same_machine(new)
 
 
 def inputs_from_events(events) -> "tuple[list[NameStat], list[Rename], int]":

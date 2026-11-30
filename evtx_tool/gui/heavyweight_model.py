@@ -142,6 +142,7 @@ _SORT_COL_MAP: dict[int, str] = {
 # exact same blob. No risk of the two drifting out of sync.
 from evtx_tool.core.heavyweight.filter_sql import SEARCH_TEXT_EXPR as _ARROW_SEARCH_EXPR  # noqa: E402
 from evtx_tool.core.heavyweight.sql_paths import sql_path_list as _sql_path_list  # Gemini 13-01
+from evtx_tool.core.filters import ci_lower  # noqa: E402
 
 
 # ── Single filter background thread ───────────────────────────────────────────
@@ -1552,7 +1553,7 @@ class ArrowTableModel(QAbstractTableModel):
                     parts.append(f"{col} {op} ({ph})" if incl else f"({col} {op} ({ph}) OR {col} IS NULL)")
                     params.extend(int_vals)
             else:
-                lower_vals = [v.lower() for v in values]
+                lower_vals = [ci_lower(v) for v in values]   # as DuckDB lowers (VAL4-09)
                 if len(lower_vals) == 1:
                     op = "=" if incl else "!="
                     parts.append(f"lower({col}) {op} ?" if incl else f"(lower({col}) {op} ? OR {col} IS NULL)")

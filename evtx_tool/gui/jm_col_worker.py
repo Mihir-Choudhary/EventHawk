@@ -14,6 +14,8 @@ import os
 
 from PySide6.QtCore import QThread, Signal
 
+from evtx_tool.core.filters import ci_lower
+
 logger = logging.getLogger(__name__)
 
 
@@ -301,7 +303,7 @@ def build_cascade_where(
         expr = resolve_col_expr(k)
         if not expr:
             continue
-        v = str(f.get("value", "")).lower()  # always lower — JM doesn't enforce it on insert
+        v = ci_lower(str(f.get("value", "")))  # always lower, as DuckDB does (VAL4-09) — JM doesn't enforce it on insert
         if f.get("include", True):
             include_by_expr.setdefault(expr, []).append(v)
         else:

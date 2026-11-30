@@ -10,6 +10,35 @@ from datetime import datetime
 
 SKIP_IDS = frozenset({"0x0", "0", "", "0x00000000"})
 
+# Windows writes a logon's 4672 up to ~3.3 s before its 4624 (17 of 99 real
+# privilege chains); a Logon ID is not reused within seconds in one boot
+# (Gemini audit 4 validation, VAL4-10).  The correlator uses the same window.
+PRIV_BEFORE_LOGON_SECS = 5.0
+
+
+def lid_key(raw) -> str:
+    """A Logon ID compared as a number: "0x4F120", "0x4f120" and "0x0004f120"
+    are one (VAL4-10: three sessions).  Text that is not a number stays text."""
+    t = str(raw or "").strip().lower()
+    try:
+        if t.startswith("0x"):
+            return hex(int(t, 16))
+        if t.isdigit():
+            return hex(int(t))
+    except ValueError:
+        pass
+    return t
+
+
+def _before_within(a: dict, b: dict, secs: float) -> bool:
+    """Event *a* is at most *secs* seconds before (or at) event *b*."""
+    from evtx_tool.core.time_window import parse_event_ts
+    ta, tb = parse_event_ts(a.get("timestamp") or ""), parse_event_ts(b.get("timestamp") or "")
+    if ta is None or tb is None:
+        return False
+    d = (tb - ta).total_seconds()
+    return 0.0 <= d <= secs
+
 TYPE_NAMES: dict[str, str] = {
     "2":  "Interactive (2)",
     "3":  "Network (3)",
@@ -80,15 +109,17 @@ def build_sessions(events: list[dict]) -> list[dict]:
         return _hkey(ev.get("computer"), ev.get("source_file") or ev.get("_source_file"))
 
     def _latest_session(computer: str, lid: str, boot_epoch: int) -> dict | None:
-        sessions = raw.get((computer, lid), [])
+        sessions = raw.get((computer, lid_key(lid)), [])
         for session in reversed(sessions):
             if session.get("boot_epoch") == boot_epoch:
                 return session
         return None
 
     def _new_session(computer: str, lid: str, boot_epoch: int) -> dict:
-        # *computer* is the host key; the session keeps the name as logged
-        sessions = raw.setdefault((computer, lid), [])
+        # *computer* is the host key; the session keeps the name as logged.
+        # The Logon ID pairs as a number ("0x4F120" = "0x0004f120", VAL4-10)
+        # and is shown as first logged.
+        sessions = raw.setdefault((computer, lid_key(lid)), [])
         n = len(sessions)
         if not _computer_raw[0].strip():
             # blank Computer: one host per file, but one name (""): number its
@@ -96,6 +127,7 @@ def build_sessions(events: list[dict]) -> list[dict]:
             n = _blank_n[lid] = _blank_n.get(lid, -1) + 1
         sess = {
             "session_key":    (_computer_raw[0], lid, n),
+            "lid_text":       lid,
             "logon":          None,
             "privs":          [],
             "procs":          [],
@@ -242,12 +274,15 @@ def build_sessions(events: list[dict]) -> list[dict]:
             lid = str(ed.get("TargetLogonId", "")).strip()
             if lid in SKIP_IDS:
                 continue
-            # A 4672 written before its 4624 in the same second already
-            # opened a partial session: that is this logon (8-07).
+            # A 4672 written just before its 4624 already opened a partial
+            # session: that is this logon (8-07).  Windows writes it up to
+            # ~3.3 s before; "the same second" split a .999 / .001 pair, and
+            # every longer gap, into a privilege-only row and a logon with no
+            # privilege (Gemini audit 4 validation, VAL4-10): 5 s.
             prev = _latest_session(computer, lid, boot_epoch)
-            _t = _norm_ts(ev.get("timestamp", ""))
             if (prev is not None and prev["logon"] is None and prev["logoff"] is None
-                    and not prev["procs"] and _t and prev["first_seen_ts"] == _t):
+                    and not prev["procs"] and prev["privs"]
+                    and all(_before_within(p, ev, PRIV_BEFORE_LOGON_SECS) for p in prev["privs"])):
                 sess = prev
             else:
                 sess = _new_session(computer, lid, boot_epoch)
@@ -314,7 +349,7 @@ def build_sessions(events: list[dict]) -> list[dict]:
             linked_raw = sess.get("linked_lid_raw", "")
             if not linked_raw or sess.get("linked_lid"):
                 continue
-            sibling_list = [s for s in raw.get((comp, linked_raw), [])
+            sibling_list = [s for s in raw.get((comp, lid_key(linked_raw)), [])
                             if s.get("boot_epoch") == sess.get("boot_epoch")]
             if not sibling_list:
                 continue
@@ -338,13 +373,16 @@ def build_sessions(events: list[dict]) -> list[dict]:
             sess["linked_lid"] = linked_raw
             sess["linked_session_key"] = best.get("session_key")
             if not best.get("linked_lid"):
-                best["linked_lid"] = lid
+                best["linked_lid"] = sess.get("lid_text") or lid
             if not best.get("linked_session_key"):
                 best["linked_session_key"] = sess.get("session_key")
 
     result: list[dict] = []
-    for (_hostkey, lid), sessions in raw.items():
+    for (_hostkey, _lid_k), sessions in raw.items():
         for idx, sess in enumerate(sessions):
+            # The Logon ID as logged: the logon's own text when it is logged.
+            lid = str(((sess.get("logon") or {}).get("event_data") or {}).get("TargetLogonId")
+                      or sess.get("lid_text") or _lid_k).strip()
             # The host as its first event logged it (the dict key is the
             # folded host key, GEM4-18).
             computer = sess["session_key"][0]
@@ -549,13 +587,13 @@ def session_for(sessions, host, logon_id, at, hostmap=None):
     L3-02)."""
     from evtx_tool.core.host_identity import iso_z, name_key
     from evtx_tool.analysis.process_index import UNKNOWN, hosts_compatible
-    lid = str(logon_id or "").strip().lower()
+    lid = lid_key(logon_id)                      # as a number (VAL4-10)
     host = str(host or "")
     if not host.startswith(UNKNOWN):            # a blank-host key names its file: keep it whole
         host = name_key(host)[0]
     best = None
     for s in sessions:
-        if (str(s.get("lid") or "").lower() != lid
+        if (lid_key(s.get("lid")) != lid
                 or not hosts_compatible(session_host_key(s), host, hostmap)
                 or not session_covers(s, at)):
             continue

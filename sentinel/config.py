@@ -120,13 +120,20 @@ def load_config(path: Path | None = None) -> SentinelConfig:
     defaults = asdict(cfg)
     for key, val in data.items():
         if key in defaults:
-            try:
-                setattr(cfg, key, type(defaults[key])(val))
-            except (ValueError, TypeError) as exc:
-                logger.warning(
-                    "Config key '%s' has invalid value %r (%s); using default %r",
-                    key, val, exc, defaults[key],
-                )
+            # Invalid values raise, as this function says: a wrong type was
+            # only warned about and the default used; JSON true was taken as
+            # 1 / 1.0; 2.5 for a whole number became 2 (Gemini audit 4
+            # validation, VAL4-07).
+            want = type(defaults[key])
+            ok = ((want is bool and isinstance(val, bool))
+                  or (want is int and isinstance(val, int) and not isinstance(val, bool))
+                  or (want is float and isinstance(val, (int, float)) and not isinstance(val, bool))
+                  or (want is str and isinstance(val, str)))
+            if want is int and isinstance(val, float) and val.is_integer():
+                val, ok = int(val), True
+            if not ok:
+                raise ValueError(f"Config key '{key}' in {path} must be {want.__name__} (got {val!r}).")
+            setattr(cfg, key, want(val))
         else:
             logger.debug("Unknown config key ignored: %s", key)
 

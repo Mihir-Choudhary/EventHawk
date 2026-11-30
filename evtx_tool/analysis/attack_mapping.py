@@ -10,7 +10,11 @@ adding an 'attack_tags' key to each event. Safe to call on large lists.
 
 from __future__ import annotations
 
+import logging
+
 from evtx_tool.analysis.context_rules import apply_context_rules
+
+_log = logging.getLogger(__name__)
 from evtx_tool.analysis.sigma_rules import get_sigma_tags
 
 # ── Tactic display order ──────────────────────────────────────────────────────
@@ -139,6 +143,24 @@ ATTACK_MAP: dict[int, list[dict]] = {
     23:   [{"tactic": "Defense Evasion",      "tid": "T1070.004", "name": "Indicator Removal: File Deletion (Sysmon)"}],
     # EventID 25 = ProcessTampering
     25:   [{"tactic": "Defense Evasion",      "tid": "T1055",     "name": "Process Injection: Process Tampering (Sysmon)"}],
+    # Untagged before (Gemini audit 4, GEM4-54): 469 such Sysmon events and
+    # 1,360 PowerShell 4103 on the attack samples had no ATT&CK tag.
+    # EventID 2  = File creation time changed
+    2:    [{"tactic": "Defense Evasion",      "tid": "T1070.006", "name": "Indicator Removal: Timestomp (Sysmon)"}],
+    # EventID 6  = Driver loaded (mostly routine: low confidence)
+    6:    [{"tactic": "Defense Evasion",      "tid": "T1014",     "name": "Rootkit: Driver Loaded (Sysmon)"}],
+    # EventID 12 / 14 = Registry key created or deleted / renamed (as 13)
+    12:   [{"tactic": "Persistence",          "tid": "T1112",     "name": "Modify Registry (Sysmon)"}],
+    14:   [{"tactic": "Persistence",          "tid": "T1112",     "name": "Modify Registry (Sysmon)"}],
+    # EventID 17 / 18 = Named pipe created / connected (mostly routine: low)
+    17:   [{"tactic": "Execution",            "tid": "T1559",     "name": "Inter-Process Communication: Named Pipe (Sysmon)"}],
+    18:   [{"tactic": "Execution",            "tid": "T1559",     "name": "Inter-Process Communication: Named Pipe (Sysmon)"}],
+    # EventID 19 / 20 / 21 = WMI event filter / consumer / binding
+    19:   [{"tactic": "Persistence",          "tid": "T1546.003", "name": "Event Triggered Execution: WMI Event Subscription (Sysmon)"}],
+    20:   [{"tactic": "Persistence",          "tid": "T1546.003", "name": "Event Triggered Execution: WMI Event Subscription (Sysmon)"}],
+    21:   [{"tactic": "Persistence",          "tid": "T1546.003", "name": "Event Triggered Execution: WMI Event Subscription (Sysmon)"}],
+    # PowerShell module logging (as 4104)
+    4103: [{"tactic": "Execution",            "tid": "T1059.001", "name": "PowerShell (Module Logging)"}],
 }
 
 # Sysmon EventIDs that need special handling (shared IDs with Security log)
@@ -188,6 +210,7 @@ _EID_PROVIDER: dict[int, tuple] = {
     7045: ("service control manager",),
     7040: ("service control manager",),
     4104: ("powershell",),                    # Windows PowerShell and PowerShell 7
+    4103: ("powershell",),                    # module logging (GEM4-54)
     # 7034 / 7035 / 7036 (crash, control sent, state change) are routine
     # service traffic, not techniques: untagged (Claude audit 4, L5-12: 7036
     # was 90 % of "Discovery" on the attack samples).
@@ -224,21 +247,35 @@ def enrich_and_summarize(events: list[dict]) -> dict:
     Returns the same dict shape as build_attack_summary().
     """
     acc = TagSummary()
+    failed = 0
 
     for ev in events:
         # Sigma rules take precedence for covered event IDs (field-level conditions).
         # Falls back to the static ATTACK_MAP for uncovered event IDs.
-        sigma_result = (get_sigma_tags(ev)
-                        if provider_defines(ev.get("event_id", 0), ev.get("provider", "")) else [])
+        defines = provider_defines(ev.get("event_id", 0), ev.get("provider", ""))
+        sigma_result = get_sigma_tags(ev) if defines else []
         if sigma_result is not None:
             tags = sigma_result
         else:
             tags = get_attack_tags(ev.get("event_id", 0), ev.get("provider", ""))
         ev["attack_tags"] = tags
-        apply_context_rules(ev)          # lineage, entropy, confidence scoring
+        # Context rules (lineage, entropy, confidence) only where the provider
+        # defines the Event ID: an application's EID 1 or 4688 was tagged
+        # T1566 / T1027 (Gemini audit 4, GEM4-53; validation pass).  One event
+        # the rules cannot read no longer ends the pass for every later event
+        # (VAL4-03: all later events had no tags, and nothing said so).
+        if defines:
+            try:
+                apply_context_rules(ev)
+            except Exception:                                   # noqa: BLE001
+                failed += 1
+                _log.warning("ATT&CK context rules failed on one event", exc_info=failed == 1)
         acc.add(ev["attack_tags"])       # re-read — context may have modified it
 
-    return acc.result()
+    out = acc.result()
+    if failed:
+        out["context_rule_failures"] = failed
+    return out
 
 
 def build_attack_summary(events: list[dict]) -> dict:

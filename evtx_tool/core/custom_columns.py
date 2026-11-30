@@ -330,13 +330,19 @@ def field_catalog(ev: dict) -> list:
         # By name only when the name reads back as that name: a numeric name
         # is read as a POSITION and a "]" (or "{", "}") does not compile, so
         # those get the positional token (Gemini audit 5-15).
-        if nm and not nm.strip().isdigit() and not any(c in nm for c in "[]{}") and nm == nm.strip():
-            out.append(("{Data[" + nm + "]}", f"{nm}  (#{i})", _render(v)))
-        elif nm:
-            out.append(("{Data[" + str(i) + "]}", f"{nm}  (#{i})", _render(v)))
-        else:
-            out.append(("{Data[" + str(i) + "]}", f"Data #{i}", _render(v)))
+        out.append((data_token(nm, i), f"{nm}  (#{i})" if nm else f"Data #{i}", _render(v)))
     return out
+
+
+def data_token(nm: str, i: int) -> str:
+    """The {Data[...]} token for the field named *nm* at 1-based position *i*:
+    by name only when the name reads back as that name -- a numeric name is
+    read as a POSITION, a "]" / "{" / "}" does not compile, and outer spaces
+    are trimmed -- else by position (Gemini audit 5-15; peer_fields too,
+    Gemini audit 4 validation, VAL4-16)."""
+    if nm and not nm.strip().isdigit() and not any(c in nm for c in "[]{}") and nm == nm.strip():
+        return "{Data[" + nm + "]}"
+    return "{Data[" + str(i) + "]}"
 
 
 def peer_fields(sample: dict, peers, limit: int = 2000) -> tuple:
@@ -358,7 +364,7 @@ def peer_fields(sample: dict, peers, limit: int = 2000) -> tuple:
             break
         scanned += 1
         for i, (nm, v) in enumerate(data_items((ev or {}).get("event_data")), 1):
-            tok = "{Data[" + (nm if nm else str(i)) + "]}"
+            tok = data_token(nm, i)
             if tok in have:
                 continue
             rec = found.get(tok)

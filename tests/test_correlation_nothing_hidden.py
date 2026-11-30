@@ -31,7 +31,11 @@ def check(name, cond, detail=""):
 def ev(eid, secs, comp="WS1", channel="Security", **data):
     _rid[0] += 1
     return {"event_id": eid, "timestamp": (T0 + timedelta(seconds=secs)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            "computer": comp, "channel": channel, "provider": "P", "record_id": _rid[0],
+            # each ID's own provider: correlation reads an ID only from the one
+            # that defines it (Gemini audit 4, GEM4-59)
+            "computer": comp, "channel": channel, "record_id": _rid[0],
+            "provider": {1102: "Microsoft-Windows-Eventlog", 7045: "Service Control Manager"}.get(
+                eid, "Microsoft-Windows-Security-Auditing"),
             "event_record_id": _rid[0], "source_file": rf"C:\c\{comp}-{channel.split('/')[0]}.evtx",
             "event_data": data}
 

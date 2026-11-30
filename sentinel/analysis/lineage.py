@@ -126,8 +126,10 @@ class LineageTracker:
         return self._by_pid.get(pid)
 
     def _resolve_parent(self, ev: RawEvent) -> str | None:
-        if ev.process_guid:
-            # Sysmon: parent identified by ParentProcessGuid
+        if ev.process_guid and ev.parent_guid:
+            # Sysmon: parent identified by ParentProcessGuid.  With no parent
+            # GUID the PID check below runs: it was skipped, so a dead parent
+            # was never flagged (Gemini audit 4 validation, VAL4-11).
             entry = self._by_guid.get(ev.parent_guid)
             if entry:
                 # A parent that had exited before this child started cannot
@@ -168,7 +170,11 @@ class LineageTracker:
             guid=ev.process_guid,
             parent_guid=ev.parent_guid,  # B26: store for ancestry chain walk
             create_time=ev.timestamp,
-            parent_name=resolved_parent_name or ev.parent_name,
+            # A parent flagged PPID_MISMATCH is a claim, not a parent: kept as
+            # unknown, so the ancestry walk of this process's children stops
+            # here.  The spoofed name went into every grandchild's chain and
+            # matched the baseline (VAL4-11: depth score 0.0 instead of 0.333).
+            parent_name="" if "PPID_MISMATCH" in ev.flags else (resolved_parent_name or ev.parent_name),
             ppid=ev.ppid,
         )
         if ev.process_guid:

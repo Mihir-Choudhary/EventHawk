@@ -219,14 +219,19 @@ _MISP_ATTR_MAP = {
     "tasks":        ("Persistence mechanism", "text"),
     "named_pipes":  ("Network activity", "named pipe"),
     "shares":       ("Network activity", "windows-share"),
+    # Left out with no word (Gemini audit 4, GEM4-47)
+    "dlls":         ("Artifacts dropped", "filename"),
+    "computers":    ("Targeting data", "target-machine"),
 }
 
 
-def export_misp(iocs: dict, filepath: str) -> int:
+def export_misp(iocs: dict, filepath: str, skipped: "dict | None" = None) -> int:
     """
     Export IOCs as a MISP event JSON.
 
-    Returns the count of MISP attributes written.
+    Returns the count of MISP attributes written.  *skipped*, when given, gets
+    {kind: count} for each IOC kind with no MISP type, so the caller can say
+    what the file leaves out (as export_stix does; GEM4-47).
     """
     ts    = str(int(datetime.now(timezone.utc).timestamp()))   # Unix epoch seconds (Codex C4-2)
     attrs = []
@@ -237,6 +242,8 @@ def export_misp(iocs: dict, filepath: str) -> int:
             continue
         mapping = _MISP_ATTR_MAP.get(ioc_type)
         if not mapping:
+            if skipped is not None and entries:
+                skipped[ioc_type] = skipped.get(ioc_type, 0) + len(entries)
             continue
         category, attr_type = mapping
 

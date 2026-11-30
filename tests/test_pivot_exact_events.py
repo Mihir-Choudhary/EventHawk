@@ -40,7 +40,8 @@ def events():
             out.append({"event_id": 1, "record_id": rid, "source_file": sf,
                         # distinct logs: same ids, different events (another day)
                         "timestamp": f"2026-01-0{day}T00:00:{rid:02d}.000000Z", "computer": "WS01",
-                        "channel": "Microsoft-Windows-Sysmon/Operational", "provider": "Sysmon",
+                        "channel": "Microsoft-Windows-Sysmon/Operational",
+                        "provider": "Microsoft-Windows-Sysmon",   # the real name (VAL4-15 scoping)
                         "level": 4, "level_name": "Information", "event_data": ed})
     return out
 

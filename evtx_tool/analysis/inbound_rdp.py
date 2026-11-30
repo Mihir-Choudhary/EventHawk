@@ -50,8 +50,15 @@ def _time(event):
 
 
 def _host(event):
-    return (str(event.get("computer") or "").strip().casefold()
-            or str(event.get("source_file") or "").strip().casefold())
+    """One key per machine, as host_power keys it: a reboot logged as "SRV01"
+    did not end a session logged as "SRV01.corp.example", and one session
+    was made across it (Gemini audit 4 validation, VAL4-13).  A blank
+    Computer is its file."""
+    comp = str(event.get("computer") or "").strip()
+    if comp:
+        from evtx_tool.analysis.host_power import host_key
+        return host_key(comp)
+    return "\x00file " + str(event.get("source_file") or "").strip().casefold()
 
 
 def _user(data, security):

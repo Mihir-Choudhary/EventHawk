@@ -27,12 +27,19 @@ def _jm_event_refs(refs, parquet_dir) -> dict:
     for i in range(0, len(refs), _BATCH):
         part = refs[i:i + _BATCH]
         conds, params = [], []
+        from evtx_tool.core.filters import ci_lower
         for r in part:
             host, ch, eid, ts, rid = r.key[:5]
+            # The host as DuckDB's lower() reads it: "İ" is "i" there, "i" +
+            # U+0307 in Python, and every note on such a host was "not loaded";
+            # an event with no time is NULL in the Parquet, and '' never
+            # equals NULL (Gemini audit 4 validation, VAL4-09).
+            t_sql = "timestamp_utc = ?" if ts else "timestamp_utc IS NULL"
             conds.append("(lower(trim(coalesce(computer, ''))) = ? AND lower(trim(coalesce(channel, ''))) = ? "
-                         "AND event_id = ? AND timestamp_utc = ? "
+                         f"AND event_id = ? AND {t_sql} "
                          "AND coalesce(CAST(event_record_id AS VARCHAR), CAST(record_id AS VARCHAR)) = ?)")
-            params += [host, ch, int(eid), ts.replace("T", " ").rstrip("Z"), str(rid)]
+            params += [ci_lower(host), ci_lower(ch), int(eid)] + ([ts.replace("T", " ").rstrip("Z")] if ts else []) \
+                + [str(rid)]
         rows = _jm_query(parquet_dir, f"SELECT {_JM_COLS} FROM {{src}} WHERE {' OR '.join(conds)}", params)
         evs = [_row_event(row) for row in rows]
         for r in part:

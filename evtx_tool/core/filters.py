@@ -209,6 +209,15 @@ def _parse_eid_expr_cached(expr: str) -> "tuple[frozenset, frozenset]":
     return frozenset(inc), frozenset(exc)
 
 
+def ci_lower(s: str) -> str:
+    """str.lower() for case-insensitive matching, with "\u0130" (dotted
+    capital I) read as "i", as DuckDB's lower() reads it.  Python gives
+    "i" + U+0307, so "\u0130STANBUL" matched in Normal mode and not in
+    Juggernaut, and "istanbul" the reverse (Gemini audit 4 validation,
+    VAL4-05).  Both modes lower with this, Juggernaut its values."""
+    return s.lower().replace("i\u0307", "i")
+
+
 def condition_number(v) -> "float | None":
     """A condition value or field value as a number, or None.
 
@@ -665,7 +674,7 @@ def _conditions_pass(event: dict, conditions: "list[dict]", cs: bool) -> bool:
     # JM ed_flat_json column, so field conditions match in both modes.
     ed_flat = flatten_fields(ed)
 
-    _low = (lambda s: s) if cs else str.lower
+    _low = (lambda s: s) if cs else ci_lower
 
     for cond in conditions:
         name = cond.get("name", "")
@@ -699,7 +708,7 @@ def _conditions_pass(event: dict, conditions: "list[dict]", cs: bool) -> bool:
             _v = expand_condition_value(name, raw_val)
             if len(_v) > 1:
                 if not cs:
-                    _v = [x.lower() for x in _v]
+                    _v = [ci_lower(x) for x in _v]
                 variants = frozenset(_v)
 
         # ── Operator dispatch (inlined any/all to avoid closures in loop) ──
@@ -922,7 +931,7 @@ def passes_filter(event: dict, fc: dict) -> bool:
     # filter_sql.py / models.py view; previously exclude was silently ignored)
     # Case-sensitive honoured for the name lists, as in the Normal view and
     # Juggernaut (both use it; this lowercased regardless: Gemini 3-10).
-    _cf = (lambda x: x) if fc.get("case_sensitive") else (lambda x: x.lower())
+    _cf = (lambda x: x) if fc.get("case_sensitive") else ci_lower
     if fc.get("sources"):
         provider = _cf(event.get("provider", "") or "")
         channel = _cf(event.get("channel", "") or "")
@@ -1198,7 +1207,7 @@ def _text_search_matches(event: dict, terms: list[str], mode: str,
     if not case_sensitive and not regex:
         # Lowercased for the plain-text test only: a regex is compiled with
         # IGNORECASE and must see the text as logged (Codex audit 4, C3-02).
-        fragments = [f.lower() for f in fragments]
+        fragments = [ci_lower(f) for f in fragments]
 
     if regex:
         flags = 0 if case_sensitive else _re.IGNORECASE
@@ -1217,7 +1226,7 @@ def _text_search_matches(event: dict, terms: list[str], mode: str,
             pat = matchers[i]
             return pat is not None and any(pat.search(f) for f in fragments)
     else:
-        _terms = terms if case_sensitive else [t.lower() for t in terms]
+        _terms = terms if case_sensitive else [ci_lower(t) for t in terms]
 
         def _term_hit(i: int) -> bool:
             t = _terms[i]
@@ -1246,7 +1255,7 @@ def _event_to_text(event: dict) -> str:
     ed = event.get("event_data", {}) or {}
     if isinstance(ed, dict):
         parts.extend(str(v) for v in ed.values() if v is not None)
-    return " ".join(parts).lower()
+    return ci_lower(" ".join(parts))
 
 
 # ── Compiled filter (perf fix #10) ────────────────────────────────────────────
@@ -1309,7 +1318,7 @@ def compile_filter(fc: dict) -> Callable[[dict], bool]:
     # Source/Provider/Channel (honors source_exclude)
     # Name lists honour case_sensitive, as the Normal view and Juggernaut do
     # (Gemini audit 3-10).
-    _cfc = (lambda x: x) if fc.get("case_sensitive") else (lambda x: x.lower())
+    _cfc = (lambda x: x) if fc.get("case_sensitive") else ci_lower
     if fc.get("sources"):
         _sources_lower = [_cfc(s) for s in fc["sources"]]
         _src_excl = bool(fc.get("source_exclude"))

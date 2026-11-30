@@ -126,11 +126,19 @@ def main() -> int:
     rd = N.build(P.build(dga), dga)
     check("review priority with reasons from the IOC scorer", rd.rows and rd.rows[0].priority > 0
           and rd.rows[0].reasons, rd.rows and (rd.rows[0].priority, rd.rows[0].reasons))
+    # No process start for either: never "another process" (FH-13).  The same
+    # PID on the host within the window is "same process, matched by PID:
+    # inferred" (Gemini audit 4, GEM4-65); another PID stays "not identified".
     unk = [q(T(10), None, 4444, "u.example", "192.0.2.44;"), c(T(11), None, 4444, "192.0.2.44")]
     ru = N.build(P.build(unk), unk)
-    check("no process can be identified: 'process not identified', never 'another process' (FH-13)",
-          not any(x.match == "other-process" for x in ru.rows) and any(x.match == "process-unknown" for x in ru.rows),
-          [x.match for x in ru.rows])
+    check("no process start, one PID: 'same process (inferred)', never 'another process' (FH-13, GEM4-65)",
+          not any(x.match == "other-process" for x in ru.rows)
+          and any(x.match == "same-process-inferred" for x in ru.rows), [x.match for x in ru.rows])
+    unk2 = [q(T(10), None, 4444, "u.example", "192.0.2.44;"), c(T(11), None, 5555, "192.0.2.44")]
+    ru2 = N.build(P.build(unk2), unk2)
+    check("no process start, two PIDs: 'process not identified', never 'another process' (FH-13)",
+          not any(x.match == "other-process" for x in ru2.rows)
+          and any(x.match == "process-unknown" for x in ru2.rows), [x.match for x in ru2.rows])
     from evtx_tool.gui.net_provenance_window import FILTERS
     onlyq = [start, q(T(10), 1, 100, "a.example", "192.0.2.1;")]
     r22b = N.build(P.build(onlyq), onlyq)

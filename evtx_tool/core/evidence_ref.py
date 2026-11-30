@@ -44,7 +44,9 @@ logger = logging.getLogger(__name__)
 NULL_GUID = "00000000-0000-0000-0000-000000000000"
 
 # kind -> number of key parts, and which parts are nested refs / ref lists
-_ARITY = {"event": 6, "event-file": 3, "process": 2, "process-inferred": 4, "ioc": 2, "chain": 2,
+# "event-file": 3 parts in cases saved before VAL4-09, 7 since (time, Event ID,
+# channel and host added, so the record can be found exactly).
+_ARITY = {"event": 6, "event-file": (3, 7), "process": 2, "process-inferred": 4, "ioc": 2, "chain": 2,
           "session": 3, "persistence": 3, "netrow": 5}
 _REF_PARTS = {"process-inferred": (3,), "session": (2,), "netrow": (1, 2, 3)}
 _REF_LIST_PARTS = {"chain": (1,)}
@@ -74,7 +76,8 @@ class EvidenceRef:
         if not isinstance(data, list) or not data or not isinstance(data[0], str):
             raise ValueError(f"not an evidence reference: {data!r}")
         kind, parts = data[0], data[1:]
-        if kind not in _ARITY or len(parts) != _ARITY[kind]:
+        _n = _ARITY.get(kind)
+        if _n is None or len(parts) not in (_n if isinstance(_n, tuple) else (_n,)):
             raise ValueError(f"not an evidence reference: {data!r}")
         key = []
         for i, part in enumerate(parts):
@@ -154,7 +157,13 @@ def ref_for_event(ev: dict, file_digest: str | None = None) -> EvidenceRef:
     if ident is not None:
         return EvidenceRef("event", tuple(ident) + (content_digest(ev),))
     rid = ev.get("record_id")
-    return EvidenceRef("event-file", (file_digest, None if rid in (None, "") else int(rid), content_digest(ev)))
+    # With its time, Event ID, channel and host: the content digest leaves
+    # those out, so two records with the same data could not be told apart
+    # and the ref could never resolve without guessing (VAL4-09).
+    return EvidenceRef("event-file", (file_digest, None if rid in (None, "") else int(rid), content_digest(ev),
+                                      iso_z(ev.get("timestamp")), str(ev.get("event_id") or ""),
+                                      str(ev.get("channel") or "").strip().lower(),
+                                      str(ev.get("computer") or "").strip().lower()))
 
 
 def _guid(g) -> str:
@@ -253,12 +262,21 @@ def _resolve_event(ref: EvidenceRef, ctx: ResolveContext) -> Resolved:
 
 
 def _resolve_event_file(ref: EvidenceRef, ctx: ResolveContext) -> Resolved:
-    fdig, rid, digest = ref.key
-    if fdig is None or rid is None:
+    """A record with no record ID, found by its file, its content, and its time,
+    Event ID, channel and host -- exactly, never guessed.  A ref saved before
+    those were kept (3 parts) cannot be told from another record with the same
+    data, and stays "unresolved" (Gemini audit 4 validation, VAL4-09: no
+    event-file ref could ever resolve)."""
+    if len(ref.key) < 7:
+        return Resolved("unresolved")
+    fdig, rid, digest, ts, eid, ch, host = ref.key[:7]
+    if fdig is None:
         return Resolved("unresolved")
     matches = [e for e in ctx.events
-               if record_identity(e) is None and e.get("record_id") not in (None, "")
-               and int(e.get("record_id")) == rid and content_digest(e) == digest
+               if record_identity(e) is None and content_digest(e) == digest
+               and iso_z(e.get("timestamp")) == ts and str(e.get("event_id") or "") == eid
+               and str(e.get("channel") or "").strip().lower() == ch
+               and str(e.get("computer") or "").strip().lower() == host
                and ctx.file_digest(str(e.get("source_file") or "")) == fdig]
     return Resolved("loaded", matches[0], matches) if matches else Resolved("not-loaded")
 

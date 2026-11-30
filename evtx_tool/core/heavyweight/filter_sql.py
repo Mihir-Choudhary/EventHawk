@@ -33,7 +33,7 @@ import logging
 import re as _re
 from typing import Any
 
-from evtx_tool.core.filters import SYSTEM_XML_NAMES
+from evtx_tool.core.filters import SYSTEM_XML_NAMES, ci_lower
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +223,7 @@ _HEX_DEC_FIELDS: frozenset[str] = frozenset({
 
 def _norm(s: str) -> str:
     """Trim + lower a string defensively (None → '')."""
-    return (s or "").strip().lower()
+    return ci_lower((s or "").strip())
 
 
 # ── Logon Type number ↔ symbolic name ──────────────────────────────────────────
@@ -581,13 +581,27 @@ def _word_token_at(pat: str, j: int) -> bool:
     before it", which RE2 can say)."""
     if j < len(pat) and _is_word_char(pat[j]):
         return True
-    return pat[j:j + 2] == "\\w"
+    # \d too: every digit is a word character, so "\b\d+\b" is exact
+    # (Gemini audit 4, GEM4-30: it was refused).
+    return pat[j:j + 2] in ("\\w", "\\d")
+
+
+def _escaped(pat: str, k: int) -> bool:
+    """Whether the character at *k* is escaped (an odd run of backslashes before it)."""
+    back = 0
+    while k - 1 - back >= 0 and pat[k - 1 - back] == "\\":
+        back += 1
+    return back % 2 == 1
 
 
 def _word_token_before(pat: str, i: int) -> bool:
     """The token ending just before *i* always matches one word character
-    (a literal one, not escaped, and not a quantifier's operand)."""
-    if i >= 2 and pat[i - 2:i] == "\\w" and (i < 3 or pat[i - 3] != "\\"):
+    (a literal one, not escaped, or \\w / \\d), possibly repeated with "+"
+    (one or more: the last one is still that token; "*" and "?" may match
+    nothing and are not taken)."""
+    if i >= 1 and pat[i - 1] == "+" and not _escaped(pat, i - 1):
+        return _word_token_before(pat, i - 1)
+    if i >= 2 and pat[i - 2:i] in ("\\w", "\\d") and not _escaped(pat, i - 2):
         return True
     if i >= 1 and _is_word_char(pat[i - 1]):
         k, back = i - 2, 0
@@ -635,27 +649,69 @@ def re2_unicode(pat: str, ci: bool = False) -> str:
     exact.  A \\b or \\B anywhere else, and \\W \\D \\S inside [...], have no
     RE2 equivalent: ValueError, which the filter reports, rather than a
     different set of matches."""
+    # Normal mode compiles the pattern with Python's re: what it refuses
+    # ("(?-i)" alone, say) is refused here too, with its reason, rather than
+    # reaching DuckDB as something else (Gemini audit 4 validation, VAL4-04).
+    import re as _re_mod
+    try:
+        _re_mod.compile(pat, _re_mod.IGNORECASE if ci else 0)
+    except _re_mod.error as exc:
+        raise ValueError(f"The regular expression {pat!r} is not valid: {exc}.") from None
     out, i, n, in_class = [], 0, len(pat), False
     cls_start = 0
+    # Ignore-case per group: "(?-i:...)" turns it off inside, "(?i:...)" on,
+    # "(?i)" for the rest.  The whole pattern was widened, the flag letters
+    # included: "(?-i:x)" became "(?-[iI...]:x)" (VAL4-04).
+    cur, stack = ci, []
     while i < n:
         c = pat[i]
         # Group names, inline flags and \p{...} names are copied as they are:
         # an "i" there is not a letter to match.
         if not in_class and c == "(" and pat.startswith("(?", i):
             j = i + 2
-            if pat.startswith(("P<", "P="), j) or (j < n and pat[j] == "<" and not pat.startswith(("<=", "<!"), j)):
+            if pat.startswith("#", j):
+                # A comment: RE2 has none (GEM4-30); it matches nothing, so it is left out.
+                end = pat.find(")", j)
+                i = n if end < 0 else end + 1
+                continue
+            if pat.startswith("P=", j):
+                # A backreference (RE2 refuses it, and says so), not a group.
+                end = pat.find(")", j)
+                end = n - 1 if end < 0 else end
+                out.append(pat[i:end + 1])
+                i = end + 1
+                continue
+            if pat.startswith("P<", j) or (j < n and pat[j] == "<" and not pat.startswith(("<=", "<!"), j)):
                 end = pat.find(">", j)
                 end = n - 1 if end < 0 else end
-                if pat.startswith("P=", j):
-                    end = pat.find(")", j)
-                    end = n - 1 if end < 0 else end - 1
+                stack.append(cur)
+                out.append(pat[i:end + 1])
+                i = end + 1
+                continue
+            k = j
+            while k < n and (pat[k].isalpha() or pat[k] == "-"):
+                k += 1
+            flags = pat[j:k]
+            on, _, off = flags.partition("-")
+            new = True if "i" in on else (False if "i" in off else cur)
+            if k < n and pat[k] == ")" and flags:          # "(?i)": for the rest of the pattern
+                cur = new
+                out.append(pat[i:k + 1])
+                i = k + 1
+                continue
+            stack.append(cur)                              # a group: "(?:", "(?i:", "(?=", ...
+            if k < n and pat[k] == ":":
+                cur = new
+                out.append(pat[i:k + 1])
+                i = k + 1
             else:
-                end = j - 1
-                while end + 1 < n and pat[end + 1].isalpha():
-                    end += 1
-            out.append(pat[i:end + 1])
-            i = end + 1
+                out.append(pat[i:k])
+                i = k
             continue
+        if not in_class and c == "(":
+            stack.append(cur)
+        elif not in_class and c == ")":
+            cur = stack.pop() if stack else ci
         if c == "\\" and i + 2 < n and pat[i + 1] in "pPN" and pat[i + 2] == "{":
             end = pat.find("}", i)
             end = n - 1 if end < 0 else end
@@ -666,7 +722,8 @@ def re2_unicode(pat: str, ci: bool = False) -> str:
             e = pat[i + 1]
             if e in "bB":
                 if in_class:
-                    out.append(pat[i:i + 2])           # [\b] is a backspace in both
+                    # [\b] is a backspace in Python; RE2 refuses \b in a class (GEM4-30)
+                    out.append("\\x08" if e == "b" else pat[i:i + 2])
                 # Exact only next to a word character in the pattern: "\b$"
                 # became "a non-word character or the end", the reverse of a
                 # boundary, and hid every matching row (Codex audit 4, C3-01).
@@ -687,6 +744,8 @@ def re2_unicode(pat: str, ci: bool = False) -> str:
                     f"cannot express that Unicode class there. Write it outside the brackets, or use Normal mode.")
             elif not in_class and e in _OUT:
                 out.append(_OUT[e])
+            elif not in_class and e == "Z":
+                out.append("\\z")       # Python's \Z (end of text) is RE2's \z (GEM4-30)
             else:
                 out.append(pat[i:i + 2])
             i += 2
@@ -696,7 +755,7 @@ def re2_unicode(pat: str, ci: bool = False) -> str:
                 in_class = False
                 # Python's IGNORECASE: a class naming i / I also takes U+0130
                 # and U+0131; RE2's 'i' flag does not (Codex audit 4, C3-03).
-                if ci:
+                if cur:
                     body = "".join(out[cls_start:])
                     if _class_covers_i(body[1:] if body.startswith("^") else body):
                         out.append(_I_EXTRA)
@@ -713,7 +772,7 @@ def re2_unicode(pat: str, ci: bool = False) -> str:
                 out.append("]")
                 i += 1
             continue
-        if ci and not in_class and c in "iI":
+        if cur and not in_class and c in "iI":
             out.append(f"[iI{_I_EXTRA}]")         # Python's IGNORECASE letters (C3-03)
         else:
             out.append(c)
@@ -749,7 +808,7 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
         return col if cs else f"lower({col})"
 
     def _lv(val: str) -> str:
-        return val if cs else val.lower()
+        return val if cs else ci_lower(val)
 
     # ── applied profiles: one must match as a whole (core.filters) ───────
     from evtx_tool.core.filters import profile_sets
@@ -1234,7 +1293,7 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
         field_expr = base_expr
         if not cs:
             field_expr = f"lower({field_expr})"
-            val = val.lower()
+            val = ci_lower(val)
 
         # Many event_data fields are stored in a form different from what the
         # user sees in Event Viewer.  expand_condition_value() handles both:
@@ -1253,7 +1312,7 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
         if op in ("equals", "not equals", "contains", "not contains"):
             _variants = expand_condition_value(name, val)
             if len(_variants) > 1 and not cs:
-                _variants = sorted({v.lower() for v in _variants})
+                _variants = sorted({ci_lower(v) for v in _variants})
             elif len(_variants) <= 1:
                 # No expansion applied — clear so the simple-value path runs
                 _variants = []
@@ -1456,7 +1515,7 @@ def text_config_to_parquet_sql(fc: dict) -> "tuple[str, list[Any]]":
     params: list[Any] = []
 
     def _lv(val: str) -> str:
-        return val if cs else val.lower()
+        return val if cs else ci_lower(val)
 
     # Case-SENSITIVE search must run against the RAW (non-lowered) blob — using
     # the lower()-wrapped expression pre-lowers the data so an upper-case term

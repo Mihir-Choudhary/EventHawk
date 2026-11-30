@@ -29,6 +29,10 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .constants import ALL_PS_CHANNELS, RELEVANT_EVENT_IDS
+
+# The providers that write PowerShell's events (PS 5.1 Operational, the
+# classic "Windows PowerShell" log, PowerShell 7), whatever log holds them.
+_PS_PROVIDERS = frozenset({"microsoft-windows-powershell", "powershell", "powershellcore"})
 from .content_analysis import analyze_script_block
 from .event_parsers import (
     parse_300, parse_400, parse_403, parse_4100, parse_4102, parse_4103, parse_4104,
@@ -342,11 +346,22 @@ class PSExtractor:
 
                 sys_data = data.get("Event", {}).get("System", {})
 
-                # Extract channel
+                # Extract channel: a <Channel> with XML attributes is
+                # {"#text": ...}.  PowerShell's records are taken by channel or
+                # by provider: one forwarded by Windows Event Forwarding sits in
+                # "ForwardedEvents", and both kinds were skipped while
+                # Collection Health said PowerShell was there (Gemini audit 4
+                # validation, VAL4-12).
                 channel_raw = sys_data.get("Channel", "")
+                if isinstance(channel_raw, dict):
+                    channel_raw = channel_raw.get("#text", "")
                 channel = channel_raw if isinstance(channel_raw, str) else str(channel_raw)
                 if channel not in ALL_PS_CHANNELS:
-                    continue
+                    _prov = sys_data.get("Provider")
+                    _pname = (_prov.get("#attributes", {}).get("Name", "") if isinstance(_prov, dict)
+                              else str(_prov or ""))
+                    if str(_pname).strip().lower() not in _PS_PROVIDERS:
+                        continue
 
                 # This record is from a PS channel — record its source file.
                 src = raw.get("_source_file", "")
@@ -371,7 +386,15 @@ class PSExtractor:
                 # The same record (host, channel, ID, time, record ID) with the
                 # same content is a copy of a log: skip it.  Different content
                 # under one identity is two records, both kept (record_identity).
-                _rid = raw.get("event_record_id")
+                # Windows' EventRecordID first: a saved excerpt renumbers the
+                # header record number from 1 and keeps the XML one, so the
+                # original and its excerpt were two events (VAL4-12; as
+                # core.record_identity, Claude audit 4, L1-01).
+                _rid = sys_data.get("EventRecordID")
+                if isinstance(_rid, dict):
+                    _rid = _rid.get("#text")
+                if _rid is None or str(_rid).strip() == "":
+                    _rid = raw.get("event_record_id")
                 if _rid is not None and str(_rid).strip() != "":
                     _tc = sys_data.get("TimeCreated")
                     _st = _tc.get("#attributes", {}).get("SystemTime", "") if isinstance(_tc, dict) else _tc

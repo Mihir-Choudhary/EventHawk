@@ -33,6 +33,20 @@ def _basename(path: str) -> str:
     return os.path.basename(path.replace("\\", os.sep)).lower()
 
 
+import re as _re
+
+_GUID_RE = _re.compile(r"\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?")
+_BLOB_RE = _re.compile(r"[A-Za-z0-9+/=]+")
+
+
+def _longest_blob(cmd: str) -> str:
+    """The longest run of Base64 characters in *cmd*, GUIDs left out: where an
+    encoded payload sits (GEM4-50).  A path's backslashes, a switch's dash and
+    a file's dot split ordinary text into short runs; a blob is one long run,
+    wherever it is in the line."""
+    return max(_BLOB_RE.findall(_GUID_RE.sub(" ", cmd)), key=len, default="")
+
+
 def shannon_entropy(s: str) -> float:
     """
     Shannon entropy (bits per character) of *s*.
@@ -270,6 +284,8 @@ _LINEAGE_RULES: list[dict] = [
 # ---------------------------------------------------------------------------
 
 _HIGH_NOISE_EIDS: frozenset[int] = frozenset({
+    6,      # Sysmon driver loaded: every boot loads drivers (GEM4-54)
+    17, 18,  # Sysmon named pipe created / connected: routine IPC (GEM4-54)
     4624,   # Valid Accounts — fires on every single successful logon
     4672,   # Special Privileges — fires on every privileged logon
     4663,   # File and Directory Discovery — extremely chatty
@@ -321,6 +337,10 @@ def apply_context_rules(ev: dict) -> None:
         parent_image = (ed.get("ParentProcessName") or ed.get("parentprocessname") or "")
         cmd          = (ed.get("CommandLine")       or ed.get("commandline")
                         or ed.get("ProcessCommandLine") or ed.get("processcmdline") or "")
+    # A repeated <Data Name=...> is a list (record_json): read as text, its
+    # values joined; .replace() / .lower() on the list crashed (VAL4-03).
+    image, parent_image, cmd = (" ".join(str(x) for x in v if x is not None) if isinstance(v, (list, tuple))
+                                else str(v) for v in (image, parent_image, cmd))
 
     child_name  = _basename(image)
     parent_name = _basename(parent_image)
@@ -342,11 +362,16 @@ def apply_context_rules(ev: dict) -> None:
                     new_tag["attack_confidence"] = rule["confidence"]
                     tags.append(new_tag)
 
-    # ── Step 3: Shannon entropy on CommandLine ───────────────────────────
+    # ── Step 3: Shannon entropy of the command line's encoded blob ───────
+    # The longest token, without GUIDs and without paths: a whole command
+    # line of paths, switches and GUIDs passes 5.0 by itself -- 725 tags on a
+    # clean domain controller's .NET ngen workers, dllhost /Processid:{GUID}
+    # (Gemini audit 4, GEM4-50).  A random or Base64 blob is one long token.
     if eid in _PROC_CREATE_EIDS and cmd and len(cmd) >= 20:
-        h = shannon_entropy(cmd)
-        if h >= 5.0:
-            conf = "high" if h >= 5.75 else "medium"
+        blob = _longest_blob(cmd)
+        h = shannon_entropy(blob) if len(blob) >= 40 else 0.0
+        if h >= 4.8:
+            conf = "high" if h >= 5.5 else "medium"
             tags.append({
                 "tactic":            "Defense Evasion",
                 "tid":               "T1027",

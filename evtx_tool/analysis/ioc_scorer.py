@@ -320,6 +320,12 @@ def _score_process(value: str) -> tuple[int, list[str]]:
     return min(100, score), reasons
 
 
+# Second-level labels registries use under a two-letter country code
+# ("example.co.uk", "example.com.au", "example.ac.jp"), GEM4-48.
+_CC_SECOND_LEVEL = frozenset({"co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "mil", "nic",
+                              "ltd", "plc", "sch", "gob", "gouv", "nom", "info", "biz", "web", "id", "asn"})
+
+
 def _score_domain(value: str) -> tuple[int, list[str]]:
     reasons: list[str] = []
     score = 0
@@ -328,6 +334,12 @@ def _score_domain(value: str) -> tuple[int, list[str]]:
 
     tld = parts[-1] if parts else ""
     second_level = parts[-2] if len(parts) >= 2 else ""
+    # Under a country code with a second level ("co.uk", "com.au") the name is
+    # the label before it: "co" was scored, so "xqztvmnk.co.uk" and
+    # "micros0ft.co.uk" scored 0 (Gemini audit 4, GEM4-48).  The common
+    # second-level labels; no public-suffix list is shipped.
+    if len(parts) >= 3 and len(tld) == 2 and second_level in _CC_SECOND_LEVEL:
+        second_level = parts[-3]
 
     # Suspicious TLD
     if tld in _SUSP_TLDS:

@@ -17,7 +17,17 @@ from evtx_tool.core.host_identity import iso_z
 
 PS = "microsoft-windows-powershell"
 PS_CLASSIC = "powershell"
-PS_EIDS = {PS: (4103, 4104), PS_CLASSIC: (400, 403, 600, 800)}
+# The IDs the PowerShell extractor reads, per provider -- PowerShell 7
+# ("PowerShellCore") and 4100 / 4102 / 53504 / 300 too: the Dossier dropped
+# them (Gemini audit 4, GEM4-84).
+_OPERATIONAL = (4100, 4102, 4103, 4104, 53504)
+PS_EIDS = {PS: _OPERATIONAL, "powershellcore": _OPERATIONAL, PS_CLASSIC: (300, 400, 403, 600, 800)}
+
+
+def ps_sql_clause() -> str:
+    """The DuckDB condition for the same events (Juggernaut's Dossier query)."""
+    return "(" + " OR ".join(f"(lower(provider) = '{p}' AND event_id IN ({', '.join(map(str, ids))}))"
+                             for p, ids in PS_EIDS.items()) + ")"
 
 
 def is_ps(ev) -> bool:

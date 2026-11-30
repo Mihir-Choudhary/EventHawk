@@ -72,15 +72,26 @@ def parse_query_results(s) -> QR:
     """Sysmon's QueryResults: ';'-separated; 'type:  5 name' is a CNAME, an
     address may be IPv4-mapped IPv6.  Unknown tokens are kept, never dropped."""
     out = QR([], [], [])
-    for tok in str(s or "").split(";"):
+    import re as _re
+    # ";" or "," between answers; a "type: N value" token is a CNAME only for
+    # type 5 -- type 1 (A) and 28 (AAAA) give addresses (Gemini audit 4,
+    # GEM4-64: commas gave no address, and every "type:" read as a CNAME).
+    for tok in _re.split(r"[;,]", str(s or "")):
         tok = tok.strip()
         if not tok:
             continue
         if tok.lower().startswith("type:"):
             parts = tok.split()
             if len(parts) >= 3:
-                out.cnames.append(parts[-1])
-                continue
+                rtype = parts[1] if parts[0].lower() == "type:" else parts[0].split(":", 1)[-1]
+                if rtype == "5":
+                    out.cnames.append(parts[-1])
+                    continue
+                if rtype in ("1", "28"):
+                    tok = parts[-1]
+                else:
+                    out.unknown.append(tok)
+                    continue
         ip = norm_ip(tok)
         if ip:
             out.ips.append(ip)
@@ -160,8 +171,11 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
 
     def proc_of(e):
         n = index.node_for_event(e) if index is not None else None
-        g = _get(_ed(e), "ProcessGuid")
-        inferred = n is not None and not (str(g or "").strip().strip("{}") and n.guid)
+        g = str(_get(_ed(e), "ProcessGuid") or "").strip().strip("{}").lower()
+        # The all-zero GUID is no GUID: a match through it is by PID, inferred
+        # (Gemini audit 4, GEM4-67: it was labelled "same-process").
+        has_guid = bool(g) and g.strip("0-") != ""
+        inferred = n is not None and not (has_guid and n.guid)
         return n, inferred
 
     for e in evs:
@@ -185,6 +199,12 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
         if sp["3"] and sp["22"]:
             lo, hi = max(sp["3"][0], sp["22"][0]), min(sp["3"][1], sp["22"][1])
             sp["overlap"] = (lo, hi) if lo <= hi else None
+
+    def _pid_of(e):
+        try:
+            return int(str(_get(_ed(e), "ProcessId") or "").strip(), 0)
+        except ValueError:
+            return None
 
     def within(c, q):
         d = _secs(q["ts"], c["ts"])
@@ -214,6 +234,13 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
             # either side has no process the logs do not say which (FH-13).
             if same:
                 kind = "same-process-inferred" if (q["inferred"] or c["inferred"]) else "same-process"
+            elif (q["node"] is None and c["node"] is None and _pid_of(q["ev"]) is not None
+                  and _pid_of(q["ev"]) == _pid_of(c["ev"])):
+                # No process start in the logs for either, but one host and one
+                # PID within the window: the same process, by PID -- inferred,
+                # and labelled so (GEM4-65: it read "process-unknown").
+                kind = "same-process-inferred"
+                same = True
             elif q["node"] is None or c["node"] is None:
                 kind = "process-unknown"
             else:

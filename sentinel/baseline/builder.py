@@ -207,7 +207,10 @@ def _normalize_all(raw_events: list[RawEvent]) -> list[NormalizedEvent]:
         if ev.event_id not in (4688, 1):
             continue
         proc_norm = normalize_procname(ev.process_name)
-        parent_norm = normalize_procname(resolved_parent or ev.parent_name)
+        # As the scorer names it: a spoofed parent (PPID_MISMATCH) is not
+        # recorded as a real lineage in the baseline (VAL4-11).
+        from sentinel.analysis.engine import scored_parent
+        parent_norm = scored_parent(resolved_parent, ev)
         cmdline_norm = normalize_cmdline(ev.cmdline)
         chain = tracker.get_ancestry_chain(ev, proc_norm, parent_norm)
         normalized.append(NormalizedEvent(

@@ -200,16 +200,26 @@ def check_evtx_truncation(filepath: str) -> "str | None":
         try:
             with open(filepath, "rb") as fh:
                 fh.seek(4096 + size_chunks * 65536)
-                ch = fh.read(0x28)
+                part = fh.read(tail)
+            ch = part[:0x28]
             if len(ch) >= 0x28 and ch[:8] == b"ElfChnk\x00":
                 lo, hi = _struct.unpack_from("<QQ", ch, 24)
                 if 0 < lo <= hi < 2 ** 63:
                     # Its complete records are recovered (Codex audit A3-01);
                     # "which are NOT read" contradicted the records shown
-                    # (Codex audit 4, C1-L01).
+                    # (Codex audit 4, C1-L01).  How many, by the same salvage
+                    # that reads them (Gemini audit 4 validation, VAL4-18).
+                    declared = hi - lo + 1
+                    try:
+                        from evtx_tool.core.chunk_salvage import complete_prefix_chunk
+                        got = complete_prefix_chunk(part)
+                        n = got[1] if got else 0
+                        counts = (f"{n:,} recovered, {max(declared - n, 0):,} cut off by the "
+                                  f"truncation and lost")
+                    except Exception:                                    # noqa: BLE001
+                        counts = "the complete ones are recovered, any cut off by the truncation are lost"
                     what = (f"; that chunk declares records {lo:,}-{hi:,} "
-                            f"({hi - lo + 1:,} record(s)): the complete ones are recovered, "
-                            f"any cut off by the truncation are lost")
+                            f"({declared:,} record(s)): {counts}")
         except OSError:
             pass
         return (f"file appears TRUNCATED — its last chunk is cut short "
