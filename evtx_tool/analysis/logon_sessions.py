@@ -388,7 +388,9 @@ def build_sessions(events: list[dict]) -> list[dict]:
                 # RDP/RemoteInteractive sessions can have disconnect gaps where
                 # the session persists but is idle.  Without 4778/4779 events
                 # we can only report wall-clock time, so flag it clearly.
-                if logon_type == "10":
+                # 12 (CachedRemoteInteractive) is a remote desktop logon too
+                # (Claude audit 4, L1-12).
+                if logon_type in ("10", "12"):
                     dur_str += " (wall clock)"
                 duration = dur_str
             elif logon_ev:

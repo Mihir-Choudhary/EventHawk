@@ -37,7 +37,7 @@ def is_inbound_event(event, fields):
         return False
     return channel == "security" and (
         eid in (4778, 4779) or
-        (eid in (4624, 4634) and str(fields(event).get("LogonType", "")) == "10")
+        (eid in (4624, 4634) and str(fields(event).get("LogonType", "")) in ("10", "12"))   # 12: cached RDP (L1-12)
     )
 
 

@@ -648,10 +648,17 @@ def _diff_stop_if_unreadable(engine, side: str) -> None:
               type=click.Choice(list(EXPORT_FORMATS.keys()), case_sensitive=False),
               default=None)
 @click.option("--spike-factor",      default=3.0, show_default=True,
-              help="Volume spike threshold (incident/baseline ratio).")
+              type=click.FloatRange(min=1.0, min_open=True),
+              help="Volume spike threshold (incident/baseline ratio), above 1.")
 @click.option("--max-threads",       type=click.IntRange(min=1), default=None)
 @click.option("--verbose",     "-v", is_flag=True, default=False)
 def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads, verbose):
+    # 0 (or below 1) made identical inputs "spike" and "drop" at once; nan made
+    # every comparison false (Codex audit 4, C6-04).
+    import math as _math
+    if not _math.isfinite(spike_factor):
+        console.print("[red]--spike-factor must be a number above 1.[/red]")
+        raise SystemExit(2)
     """
     Compare baseline vs incident EVTX sets.
 
@@ -951,6 +958,7 @@ def benchmark(paths, threads):
     t.add_column("Rec/sec",  justify="right")
     t.add_column("MB/sec",   justify="right")
 
+    failed_any = 0
     for n in thread_counts:
         console.print(f"[dim]Testing {n} thread(s)...[/dim]")
         engine  = ProcessingEngine(max_workers=n)
@@ -960,8 +968,17 @@ def benchmark(paths, threads):
         records = engine.state.total_records_processed
         rps     = records / elapsed if elapsed > 0 else 0
         mbps    = total_mb / elapsed if elapsed > 0 else 0
-        t.add_row(str(n), f"{elapsed:.2f}", f"{records:,}", f"{rps:,.0f}", f"{mbps:.1f}")
+        # An unreadable input was hidden: 0 records, no message, exit 0
+        # (Codex audit 4, C6-03).
+        failed = _print_engine_problems(engine, f"{n} thread(s)")
+        failed_any = max(failed_any, failed)
+        t.add_row(str(n) + (" (incomplete)" if failed else ""), f"{elapsed:.2f}", f"{records:,}",
+                  f"{rps:,.0f}", f"{mbps:.1f}")
     console.print(t)
+    if failed_any:
+        console.print(f"[red]{failed_any} file(s) could not be read: these timings do not cover all the "
+                      f"input.[/red]")
+        raise SystemExit(1)
 
 
 # ── interactive command ───────────────────────────────────────────────────────

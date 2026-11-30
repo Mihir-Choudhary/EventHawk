@@ -259,7 +259,10 @@ def _classify(ev):
         return "tasks", (name.lower(),), name, act, "", _s(ed, "UserContext") or _s(ed, "UserName"), None
     if p == SECURITY and e in (4720, 4722, 4724, 4726, 4738):
         name = f"{_s(ed, 'TargetDomainName')}\\{_s(ed, 'TargetUserName')}".strip("\\")
-        key = (_s(ed, "TargetSid").upper() or name.lower(),)
+        # "-" (or "S-1-0-0") is no SID: two accounts logged with it were one
+        # item named for the first (Claude audit 4, L4-04).
+        _sid = _s(ed, "TargetSid").upper()
+        key = (_sid if _sid not in ("", "-", "S-1-0-0") else name.lower(),)
         # 4726: the account was deleted (Claude audit 4, L4-02: not read, so a
         # created-then-deleted account read "created").
         act = {4720: "created", 4726: "deleted"}.get(e, "modified")

@@ -176,6 +176,15 @@ def _scale_detail_pt(html: str) -> str:
                   lambda m: f"font-size:{float(m.group(1)) * k:.1f}pt", html)
 
 
+def _parse_aborted(stats: dict) -> bool:
+    """Whether a file's read stopped mid-file (Juggernaut parse stats).  A
+    file header that could not be opened is not an abort: its intact chunks
+    were salvaged (Codex audit 4, C2-02)."""
+    return any(isinstance(v, dict) and v.get("stream_error")
+               and not str(v.get("stream_error")).startswith("the file header could not be read")
+               for v in (stats or {}).values())
+
+
 def _relayout(model) -> None:
     """Tell the views a display-only change (time zone, precision) re-renders
     every row.  layoutChanged must follow layoutAboutToBeChanged: a filter
@@ -3981,7 +3990,34 @@ class _WifiHistoryDialog(QDialog):
                         _apply_power(sess, ts_full or ts)
                     sess["disconnect_reason"] = reason_str
                     sessions.append(sess)
-                # Orphaned disconnect (no matching connect) — skip
+                elif eid == 8003:
+                    # A disconnect with no connect in the loaded logs (the log
+                    # starts mid-session, or the connect was overwritten): it
+                    # was dropped without a trace, so a log holding only that
+                    # read "0 sessions" (Claude audit 4, L2-08).  Listed, with
+                    # no start and no duration.
+                    reason_raw = ed.get("ReasonCode", "") or ed.get("Reason", "")
+                    try:
+                        reason_int = int(reason_raw, 0) if reason_raw else 0
+                    except (ValueError, TypeError):
+                        reason_int = 0
+                    bssid = _nb(ed.get("BSSID") or ed.get("bssid") or "")
+                    sessions.append({
+                        "ssid": end_ssid or "(hidden)", "bssid": bssid,
+                        "oui_vendor": _WifiHistoryDialog._lookup_oui(bssid) if bssid else "Unknown",
+                        "adapter": ed.get("InterfaceDescription", "") or ed.get("Interface", ""),
+                        "interface_guid": iface, "computer": computer, "host": w["host"],
+                        "connect_ts": "", "connect_ts_full": "",
+                        "disconnect_ts": ts, "disconnect_ts_full": ts_full,
+                        "duration": "Unavailable (no connect logged)", "duration_secs": -1.0,
+                        "auth": "", "cipher": "", "security_grade": _WifiHistoryDialog._derive_security("", ""),
+                        "channel": 0, "frequency_band": "Unknown", "phy_label": "",
+                        "disconnect_reason": _WifiHistoryDialog._event_reason(ed, reason_int, "Reason"),
+                        "auth_failures": 0, "connect_eid": 0,
+                        "anomaly_flags": ["no_connect"],
+                        "notes": "Disconnect logged with no connect in the loaded logs: the log may start "
+                                 "mid-session, or the connect was overwritten.",
+                    })
 
         # Remaining pending sessions = still connected (no disconnect recorded).
         # Medium fix: EID 8004 events are connection *attempts* that failed —
@@ -9237,7 +9273,7 @@ class MainWindow(QMainWindow):
 
         tm.addSeparator()
         a = tm.addAction("Clear Results")
-        a.triggered.connect(self._clear_results)
+        a.triggered.connect(self._on_clear_results_menu)
 
         tm.addSeparator()
         a = tm.addAction("Baseline Analysis (Sentinel)...")
@@ -12328,8 +12364,12 @@ class MainWindow(QMainWindow):
                     if isinstance(v, dict) and v.get("open_error"))
                 # The ABORT note describes a parse that stopped mid-file; shown
                 # for a file that never opened, it misdescribes what happened.
-                _aborted = any(isinstance(v, dict) and v.get("stream_error")
-                               for v in _stats.values())
+                # A file header that could not be opened is not an abort (its
+                # intact chunks were salvaged), and after an abort the intact
+                # chunks are recovered too: "all records after the failure are
+                # missing" was false with 1,564 of 1,564 recovered (Codex
+                # audit 4, C2-02).
+                _aborted = _parse_aborted(_stats)
                 self._warn_blocking(
                     "Parse Integrity Warning",
                     "Some evidence did NOT fully load — results may be "
@@ -12338,8 +12378,10 @@ class MainWindow(QMainWindow):
                     + (f"\n…and {len(_problems) - 15:,} more (see parse_stats.json)"
                        if len(_problems) > 15 else "")
                     + (f"\n\n{_why}" if _why else "")
-                    + ("\n\nA parse ABORT means all records after the failure "
-                       "point are missing from this session.\n" if _aborted else "\n\n")
+                    + ("\n\nA parse ABORT stops the normal reader at the failure point; the "
+                       "records of every intact chunk after it are then recovered. Records in "
+                       "damaged chunks are missing: each file's line above says what could not "
+                       "be read.\n" if _aborted else "\n\n")
                     + "Details: parse_stats.json in the session directory.",
                 )
         except Exception as _ie:
@@ -20646,6 +20688,23 @@ class MainWindow(QMainWindow):
         self._stop_background_work()
         self._clear_results()
 
+    def _on_clear_results_menu(self) -> None:
+        """Tools > Clear Results: asks first when there is something to lose
+        (bookmarks went with no question), and stops the work in progress
+        first -- a parse kept running and its events came back after the clear
+        (Claude audit 4, L7-08)."""
+        if self._results_loaded() or self._bookmarks:
+            n_bm = len(self._bookmarks)
+            ans = QMessageBox.question(
+                self, "Clear results",
+                "Clear the parsed results" + (f" and {n_bm:,} bookmark(s)" if n_bm else "")
+                + "? Bookmark notes in an open case are kept.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        self._stop_background_work()
+        self._clear_results()
+
     def _stop_background_work(self) -> None:
         """Stop a running parse, analysis and PowerShell extraction, so none of
         their results lands on the cleared window (Gemini audit 12-06; the
@@ -21917,6 +21976,7 @@ class MainWindow(QMainWindow):
         self._bookmark_info[key] = {"summary": _summary.replace("\n", " ")}
         self._bookmarks.append({
             "record_id":   key[1],
+            "event_record_id": ev.get("event_record_id", ""),     # Event Viewer's number (L6-07)
             "event_id":    ev.get("event_id", ""),
             "timestamp":   ev.get("timestamp", ""),
             "computer":    ev.get("computer", ""),
@@ -22033,18 +22093,41 @@ class MainWindow(QMainWindow):
             return
         try:
             ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-            fields = ["record_id", "event_id", "timestamp", "computer", "source_file"]
+            # The analyst's note and tags, Event Viewer's record ID and the
+            # time in the display zone (named) were not exported; "record_id"
+            # is the EVTX header number (Claude audit 4, L6-07).
+            from evtx_tool.gui.models import display_zone_label
+            zone = display_zone_label()
+            tcol = f"time ({zone})"
+            fields = ["record_id", "event_record_id", "event_id", "timestamp", tcol, "computer",
+                      "source_file", "note", "tags"]
+            dock = getattr(self, "_case_dock", None)
+            refs = getattr(self, "_bookmark_refs", {}) or {}
+            rows = []
+            for b in self._bookmarks:
+                r = dict(b)
+                r[tcol] = apply_tz(b.get("timestamp", "")) if b.get("timestamp") else ""
+                n = None
+                ref = refs.get((b.get("source_file", ""), b.get("record_id")))
+                if ref is not None and dock is not None:
+                    try:
+                        n = dock.case.note_for(ref)
+                    except Exception:                               # noqa: BLE001
+                        n = None
+                r["note"] = (n.text if n is not None else "") or ""
+                r["tags"] = ", ".join(t for t in (n.tags if n is not None else []) if t != "bookmark")
+                rows.append(r)
             if ext == "csv":
                 with _export_open(path, newline="", encoding="utf-8-sig") as fh:   # BOM: Excel reads it as UTF-8 (Gemini 6-10)
                     writer = _SafeDictWriter(fh, fieldnames=fields, extrasaction="ignore")
                     writer.writeheader()
-                    writer.writerows(self._bookmarks)
+                    writer.writerows(rows)
             else:
                 # Default to JSON if extension unrecognised or .json
                 if not path.lower().endswith(".json"):
                     path += ".json"
                 with _export_open(path, encoding="utf-8") as fh:
-                    _json.dump(self._bookmarks, fh, indent=2, default=str)
+                    _json.dump([{k: r.get(k, "") for k in fields} for r in rows], fh, indent=2, default=str)
             n = len(self._bookmarks)
             QMessageBox.information(
                 self, "Exported",

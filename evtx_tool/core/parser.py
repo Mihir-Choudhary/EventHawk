@@ -204,8 +204,12 @@ def check_evtx_truncation(filepath: str) -> "str | None":
             if len(ch) >= 0x28 and ch[:8] == b"ElfChnk\x00":
                 lo, hi = _struct.unpack_from("<QQ", ch, 24)
                 if 0 < lo <= hi < 2 ** 63:
+                    # Its complete records are recovered (Codex audit A3-01);
+                    # "which are NOT read" contradicted the records shown
+                    # (Codex audit 4, C1-L01).
                     what = (f"; that chunk declares records {lo:,}-{hi:,} "
-                            f"({hi - lo + 1:,} record(s)), which are NOT read")
+                            f"({hi - lo + 1:,} record(s)): the complete ones are recovered, "
+                            f"any cut off by the truncation are lost")
         except OSError:
             pass
         return (f"file appears TRUNCATED — its last chunk is cut short "

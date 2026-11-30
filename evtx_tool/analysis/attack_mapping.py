@@ -99,7 +99,6 @@ ATTACK_MAP: dict[int, list[dict]] = {
     4799: [{"tactic": "Discovery",            "tid": "T1069.001", "name": "Permission Groups Discovery: Local Groups"}],
     4662: [{"tactic": "Discovery",            "tid": "T1087.002", "name": "Account Discovery: Domain Account"}],
     4663: [{"tactic": "Discovery",            "tid": "T1083",     "name": "File and Directory Discovery"}],
-    7036: [{"tactic": "Discovery",            "tid": "T1082",     "name": "System Information Discovery"}],
 
     # ── Lateral Movement ────────────────────────────────────────────────────
     5140: [{"tactic": "Lateral Movement",     "tid": "T1039",     "name": "Data from Network Shared Drive"}],
@@ -114,8 +113,6 @@ ATTACK_MAP: dict[int, list[dict]] = {
     4660: [{"tactic": "Collection",           "tid": "T1485",     "name": "Data Destruction"}],
 
     # ── Impact ──────────────────────────────────────────────────────────────
-    7034: [{"tactic": "Impact",               "tid": "T1489",     "name": "Service Stop"}],
-    7035: [{"tactic": "Impact",               "tid": "T1529",     "name": "System Shutdown/Reboot"}],
 
     # ── Sysmon events (channel: Microsoft-Windows-Sysmon) ──────────────────
     # EventID 1  in Sysmon = Process Create
@@ -188,6 +185,9 @@ _EID_PROVIDER: dict[int, tuple] = {
     7045: ("service control manager",),
     7040: ("service control manager",),
     4104: ("powershell",),                    # Windows PowerShell and PowerShell 7
+    # 7034 / 7035 / 7036 (crash, control sent, state change) are routine
+    # service traffic, not techniques: untagged (Claude audit 4, L5-12: 7036
+    # was 90 % of "Discovery" on the attack samples).
     7034: ("service control manager",),
     7035: ("service control manager",),
     7036: ("service control manager",),
