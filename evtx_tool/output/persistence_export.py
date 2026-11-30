@@ -9,6 +9,11 @@ import csv
 import json
 import os
 
+# Every export through export_open (temp file, moved into place), a lone
+# surrogate written as \uXXXX, CSV with the BOM Excel needs (Gemini audit 4,
+# GEM4-40: they crashed, had no BOM and wrote the destination directly).
+from evtx_tool.output.exporters import export_open  # noqa: E402
+
 def columns(zone: str = "UTC") -> list:
     """The column headings; the times are in *zone*, the zone the export's
     fmt_ts writes (FH-08: they said UTC whatever the zone was)."""
@@ -47,7 +52,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
     rows = [_row(it, fmt_ts) for it in chosen]
     COLUMNS = columns(zone)
     if fmt == "csv":
-        with open(path, "w", encoding="utf-8", newline="") as fh:
+        with export_open(path, "w", encoding="utf-8-sig", newline="", errors="backslashreplace") as fh:
             w = csv.writer(fh)
             for ln in lines:
                 w.writerow([csv_cell(ln)])
@@ -56,7 +61,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
             for r in rows:
                 w.writerow([csv_cell(c) for c in r])
     elif fmt == "json":
-        with open(path, "w", encoding="utf-8") as fh:
+        with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             json.dump({"coverage": lines, "columns": COLUMNS, "items": [dict(zip(COLUMNS, r)) for r in rows]},
                       fh, ensure_ascii=False, indent=1)
     elif fmt == "html":
@@ -69,7 +74,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
         out.append("<table><thead><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in COLUMNS) + "</tr></thead><tbody>")
         out += ["<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>" for r in rows]
         out.append("</tbody></table></body></html>")
-        with open(path, "w", encoding="utf-8") as fh:
+        with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             fh.write("\n".join(out))
     else:
         raise ValueError(f"unknown export format {fmt!r}")

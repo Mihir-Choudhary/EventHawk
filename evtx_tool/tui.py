@@ -278,13 +278,22 @@ class EVTXParserTUI:
             pad_edge=False,
             expand=True,
         )
-        table.add_column("Timestamp", style="dim", width=22, no_wrap=True)
-        table.add_column("EventID", width=8, justify="right")
-        table.add_column("Level", width=12)
-        table.add_column("Channel", width=20, no_wrap=True)
-        table.add_column("Computer", width=18, no_wrap=True)
-        table.add_column("Source File", width=25, no_wrap=True)
-        table.add_column("Key Data", ratio=1)
+        # Columns by the room there is: fixed widths of ~125 characters left
+        # Key Data 0 wide up to 120 columns, and the Event ID blank at 80
+        # (Gemini audit 4, GEM4-89).  Source File, Computer and Channel go,
+        # in that order; the time, Event ID and Key Data (>= 24) always show.
+        _con = getattr(self, "_console", None)          # none known: every column, as before
+        room = max(40, int(getattr(_con, "width", 0) or 1000)) - 6
+        fixed = {"Timestamp": 19, "EventID": 8, "Level": 11, "Channel": 18, "Computer": 16, "Source File": 22}
+        shown = list(fixed)
+        for drop in ("Source File", "Computer", "Channel", "Level"):
+            if sum(fixed[c] + 3 for c in shown) + 24 <= room:
+                break
+            shown.remove(drop)
+        for c in shown:
+            table.add_column(c, style="dim" if c == "Timestamp" else None, width=fixed[c], no_wrap=True,
+                             justify="right" if c == "EventID" else "left")
+        table.add_column("Key Data", ratio=1, min_width=24)
 
         for ev in reversed(recent):
             eid = ev.get("event_id", 0)
@@ -307,15 +316,11 @@ class EVTXParserTUI:
             # Plain Text: a value from the log is never Rich markup (Codex
             # audit 4, C6-02: "[red]HOST[/red]" lost its brackets, an
             # unmatched "[/x]" raised MarkupError).
-            table.add_row(
-                Text(str(ts)),
-                eid_text,
-                Text(lvl, style=lvl_color),
-                Text(str(ev.get("channel", "") or "")),
-                Text(str(ev.get("computer", "") or "")),
-                Text(os.path.basename(str(ev.get("source_file") or ""))),
-                Text(key_data, style="dim"),
-            )
+            cells = {"Timestamp": Text(str(ts)), "EventID": eid_text, "Level": Text(lvl, style=lvl_color),
+                     "Channel": Text(str(ev.get("channel", "") or "")),
+                     "Computer": Text(str(ev.get("computer", "") or "")),
+                     "Source File": Text(os.path.basename(str(ev.get("source_file") or "")))}
+            table.add_row(*[cells[c] for c in shown], Text(key_data, style="dim"))
 
         count = len(recent)
         matched = state.get("total_events_matched", 0)

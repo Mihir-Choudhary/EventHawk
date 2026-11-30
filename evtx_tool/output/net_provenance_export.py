@@ -9,6 +9,11 @@ import csv
 import json
 import os
 
+# Every export through export_open (temp file, moved into place), a lone
+# surrogate written as \uXXXX, CSV with the BOM Excel needs (Gemini audit 4,
+# GEM4-40: they crashed, had no BOM and wrote the destination directly).
+from evtx_tool.output.exporters import export_open  # noqa: E402
+
 COLUMNS = ["Time", "Host", "Process", "User", "Domain", "Status", "Resolved to", "Connections", "First", "Last", "Count",
            "Delay (s)", "Match", "No-observed filters", "Priority", "Reasons"]
 COLUMNS_SHOWN = COLUMNS
@@ -37,7 +42,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
     COLUMNS = ["Time (UTC)", f"Time ({zone})"] + COLUMNS_SHOWN[1:]
     vals = [[r.ts] + row_values(r, fmt_ts) for r in rows]
     if fmt == "csv":
-        with open(path, "w", encoding="utf-8", newline="") as fh:
+        with export_open(path, "w", encoding="utf-8-sig", newline="", errors="backslashreplace") as fh:
             w = csv.writer(fh)
             for ln in head:
                 w.writerow([csv_cell(ln)])
@@ -46,7 +51,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
             for v in vals:
                 w.writerow([csv_cell(c) for c in v])
     elif fmt == "json":
-        with open(path, "w", encoding="utf-8") as fh:
+        with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             json.dump({"coverage": head, "window_s": result.window_s, "time_zone": zone, "columns": COLUMNS,
                        "rows": [dict(zip(COLUMNS, v)) for v in vals]}, fh, ensure_ascii=False, indent=1)
     elif fmt == "html":
@@ -59,7 +64,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
         out.append("<table><thead><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in COLUMNS) + "</tr></thead><tbody>")
         out += ["<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in v) + "</tr>" for v in vals]
         out.append("</tbody></table></body></html>")
-        with open(path, "w", encoding="utf-8") as fh:
+        with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             fh.write("\n".join(out))
     else:
         raise ValueError(f"unknown export format {fmt!r}")

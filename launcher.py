@@ -19,15 +19,29 @@ import subprocess
 import ctypes
 
 
+def _rank_python(ver: str, has_gui: bool):
+    """Sort key for a registered Python, or None when it cannot run EventHawk.
+
+    By major.minor number ("3.12-32" read as 3.12 32-bit, not [3, 12, 32]),
+    3.10 or newer only, one with EventHawk's GUI package (PySide6) before one
+    without, then the newer, then 64-bit before 32-bit (Gemini audit 4,
+    GEM4-92: a 32-bit 3.12, a 3.9 or a bare 3.14 could be chosen)."""
+    import re as _re
+    m = _re.match(r"(\d+)\.(\d+)", ver or "")
+    if not m:
+        return None
+    major, minor = int(m.group(1)), int(m.group(2))
+    if (major, minor) < (3, 10):
+        return None
+    return (bool(has_gui), major, minor, not ver.lower().endswith("-32"))
+
+
 def _find_pythonw() -> str | None:
     """Search the Windows registry for the newest installed pythonw.exe."""
     import winreg
 
     import re as _re
 
-    def _vkey(v: str):
-        # By version NUMBER: as text "3.9" sorted above "3.12" (Gemini 11-09).
-        return [int(x) for x in _re.findall(r"\d+", v)] or [0]
 
     # Every registered Python of both hives, then the newest: the per-user
     # hive was searched first and won outright, so an old per-user 3.9 beat a
@@ -54,8 +68,10 @@ def _find_pythonw() -> str | None:
                         except OSError:
                             continue
                         pythonw = os.path.join(install_dir, "pythonw.exe")
-                        if os.path.isfile(pythonw):
-                            found.append((_vkey(ver), pythonw))
+                        has_gui = os.path.isdir(os.path.join(install_dir, "Lib", "site-packages", "PySide6"))
+                        key = _rank_python(ver, has_gui)
+                        if os.path.isfile(pythonw) and key is not None:
+                            found.append((key, pythonw))
             except OSError:
                 continue
     if not found:
@@ -95,6 +111,9 @@ def main() -> None:
 
     # Strip PyInstaller bootstrap vars so the spawned Python gets a clean env
     env = os.environ.copy()
+    # The caller's folder: the GUI runs from the app folder (cwd=base), and
+    # resolves relative paths here (Gemini audit 4, GEM4-91).
+    env["EVENTHAWK_CALLER_CWD"] = os.getcwd()
     for _k in [k for k in env if k.startswith("_MEI")]:
         env.pop(_k, None)
 

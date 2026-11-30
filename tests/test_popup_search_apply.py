@@ -92,7 +92,7 @@ def main() -> int:
         ticked = sum(1 for cb in p._checkboxes if not cb.isHidden() and cb.isChecked())
         got, rows = apply_and_count(p, m, w)
         check(f"{tag}: search '1', All, OK -> exactly the rows of the {ticked:,} values chosen",
-              rows == 2 * ticked and ticked == 5000, f"emitted {got.get('mode')}, {rows:,} rows")
+              rows == 2 * ticked and ticked == __import__("evtx_tool.gui.main_window", fromlist=["x"]).ColumnFilterPopup._SEARCH_SHOW, f"emitted {got.get('mode')}, {rows:,} rows")
 
     def no_search_all(w, m, tag):
         p = open_popup(w, COL_EID)

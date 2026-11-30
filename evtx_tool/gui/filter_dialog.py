@@ -1184,6 +1184,11 @@ class FilterDialog(QDialog):
             return QDateTime(QDate(n.year, n.month, n.day), QTime(n.hour, n.minute, n.second))
 
         # Boxes first: ticking Date while Time is unticked zeroes the times.
+        # The saved UTC instants are the range: "Or one day" restored before
+        # them won, and made the day of the zone in force now -- 5.5 h off
+        # for a preset saved in UTC+05:30 (Gemini audit 4, GEM4-32).
+        if _has_utc:
+            self._chk_specific_day.setChecked(False)
         self._chk_separately.setChecked(False)
         self._chk_time_enable.setChecked(True)
         self._chk_date_enable.setChecked(True)

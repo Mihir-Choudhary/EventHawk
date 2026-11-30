@@ -285,7 +285,22 @@ class CaseDock(QDockWidget):
         self.states_ready = True
         self._render()
 
+    def _commit_typed_tags(self, note_id) -> None:
+        """Tags typed but not yet committed (no editingFinished) go to *note_id*:
+        picking another note, or a save on close, dropped them (Gemini audit 4,
+        GEM4-75)."""
+        if self._loading or not self._ed_tags.isModified():
+            return
+        self._ed_tags.setModified(False)
+        n = self._note(note_id)
+        typed = [t.strip() for t in self._ed_tags.text().split(",") if t.strip()]
+        if n is not None and typed != n.tags:
+            n.tags, n.edited = typed, now_utc()
+            self._mark_dirty()
+
     def _on_select(self, cur, _prev) -> None:
+        if _prev is not None:
+            self._commit_typed_tags(_prev.data(0, Qt.ItemDataRole.UserRole))
         nid = cur.data(0, Qt.ItemDataRole.UserRole) if cur is not None else None
         n = self._note(nid)
         self._loading = True
@@ -359,10 +374,12 @@ class CaseDock(QDockWidget):
 
     def flush(self) -> bool:
         """Save now if there are unsaved changes (closing, New, Open)."""
+        self._commit_typed_tags(self._current_id())          # GEM4-75
         self._timer.stop()
         return self._autosave()
 
     def save_as(self, path: str, *, expected_signature=_UNSEEN_DESTINATION) -> bool:
+        self._commit_typed_tags(self._current_id())          # GEM4-75
         if expected_signature is not _UNSEEN_DESTINATION:
             self._saver.adopt(path, expected_signature)
         elif self.path is None or os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(self.path)):

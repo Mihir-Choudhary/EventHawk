@@ -92,8 +92,8 @@ def main() -> int:
         T.pump(4000)
         n_box = len(p._checkboxes)
         note = p._lbl_partial.text()
-        check(f"{tag}: a broad search shows 5,000 matches and says 7,000 matched",
-              "5,000 of 7,000 matching values" in note and n_box <= 6000, f"{n_box} boxes / {note!r}")
+        check(f"{tag}: a broad search shows the capped matches and says 7,000 matched",
+              f"{mw.ColumnFilterPopup._SEARCH_SHOW:,} of 7,000 matching values" in note and n_box <= 6000, f"{n_box} boxes / {note!r}")
         p._inp_search.setText(""); T.pump(200)
         check(f"{tag}: clearing the search restores the list notice",
               "most common of 7,001" in p._lbl_partial.text() and not p._lbl_partial.isHidden())

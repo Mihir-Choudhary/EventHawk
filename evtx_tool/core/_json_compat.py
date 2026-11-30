@@ -76,7 +76,16 @@ def fast_loads(s: str | bytes) -> Any:
         The deserialised Python value.
     """
     if _orjson is not None:
-        return _orjson.loads(s)
+        try:
+            return _orjson.loads(s)
+        except _orjson.JSONDecodeError as exc:
+            # orjson refuses an escaped lone surrogate ("\ud800", a broken
+            # WCHAR string in a log); the standard library reads it.  Text
+            # that is not JSON still raises (Gemini audit 4, GEM4-40).
+            try:
+                return _json_stdlib.loads(s)
+            except ValueError:
+                raise exc from None
     return _json_stdlib.loads(s)
 
 

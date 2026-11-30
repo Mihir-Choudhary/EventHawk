@@ -578,7 +578,11 @@ class ColumnFilterPopup(QDialog):
 
     # Matches of one search added as checkboxes at most (the value typed is
     # always among them); see _merge_search_results.
-    _SEARCH_SHOW = 5000
+    # At most this many matching values are shown after a search: 5,000 took
+    # ~10-18 s to draw (Gemini audit 4, GEM4-34).  The popup opens with at
+    # most 1,000 values, so 500 places are always left for the value typed
+    # and the most common others; the notice says how many matched.
+    _SEARCH_SHOW = 1500
 
     # Columns that support dropdown filtering  →  event-dict key
     FILTERABLE = {
@@ -1425,6 +1429,32 @@ class ColumnFilterPopup(QDialog):
             values = dict(list(first.items()) + rest[:max(0, self._SEARCH_SHOW - len(first))])
         existing = {chk.property("filter_value") for chk in self._checkboxes}
         added = False
+        # One redraw and one layout pass for the whole batch, not one per box.
+        _host = self._list_layout.parentWidget()
+        if _host is not None:
+            _host.setUpdatesEnabled(False)
+        self._list_layout.setEnabled(False)
+        try:
+            self._insert_search_boxes(values, existing)
+        finally:
+            self._list_layout.setEnabled(True)
+            if _host is not None:
+                _host.setUpdatesEnabled(True)
+        # Re-apply visibility + auto-check so a newly-merged exact match
+        # becomes checked, ready for the user to click OK.  _apply() keys
+        # off the LIVE search text (not a merge flag) to decide include vs
+        # exclude, so nothing extra needs to be recorded here.
+        self._filter_list(self._inp_search.text())
+        shown = sum(1 for chk in self._checkboxes if not chk.isHidden())
+        if _matched > shown:
+            self._lbl_partial.setText(
+                f"{shown:,} of {_matched:,} matching values shown; type more to narrow the search.")
+            self._lbl_partial.show()
+        else:
+            self._lbl_partial.hide()          # every match is shown
+
+    def _insert_search_boxes(self, values: dict, existing: set) -> None:
+        """A checkbox per search match not already listed, most common first."""
         for val, count in sorted(values.items(), key=lambda kv: (-kv[1], str(kv[0]))):
             sval = str(val)
             if sval in existing:
@@ -1438,19 +1468,6 @@ class ColumnFilterPopup(QDialog):
             # Insert before the trailing stretch item added in _build_ui.
             self._list_layout.insertWidget(self._list_layout.count() - 1, chk)
             existing.add(sval)
-            added = True
-        # Re-apply visibility + auto-check so a newly-merged exact match
-        # becomes checked, ready for the user to click OK.  _apply() keys
-        # off the LIVE search text (not a merge flag) to decide include vs
-        # exclude, so nothing extra needs to be recorded here.
-        self._filter_list(self._inp_search.text())
-        shown = sum(1 for chk in self._checkboxes if not chk.isHidden())
-        if _matched > shown:
-            self._lbl_partial.setText(
-                f"{shown:,} of {_matched:,} matching values shown; type more to narrow the search.")
-            self._lbl_partial.show()
-        else:
-            self._lbl_partial.hide()          # every match is shown
 
     def _drop_search_added(self) -> None:
         """Remove the checkboxes the previous full-dataset search added."""
@@ -2609,6 +2626,15 @@ class _IntItem(QTableWidgetItem):
             return int(self.text()) < int(other.text())
         except ValueError:
             return self.text() < other.text()
+
+
+_CUSTOM_COL_IDS = __import__("itertools").count(1)
+
+
+def next_custom_col_id() -> int:
+    """A custom column id unique in this process: ids were numbered per main
+    window, and the values store is shared (Gemini audit 4, GEM4-36)."""
+    return next(_CUSTOM_COL_IDS)
 
 
 def _fmt_ts_precision(raw_ts: object, digits: int) -> str:
@@ -3954,7 +3980,16 @@ class _WifiHistoryDialog(QDialog):
                             # the note is the open one ("connected until the
                             # shutdown at the latest"): its end is not logged.
                             _res = _power.assess(_h, _st, sess.get("connect_ts_full") or sess["connect_ts"])
-                            if _res is not None and _res.get("kind") != "uncertain_sleep":
+                            # A sleep between ("subtracted", "uncertain_sleep")
+                            # is no restart: it read "host restarted" with
+                            # reboot_between while the Notes named the sleep
+                            # (Gemini audit 4, GEM4-73).  It keeps "no
+                            # disconnect logged"; the Notes say the sleep.
+                            _k = (_res or {}).get("kind")
+                            if _res is not None and (_k == "uncertain_sleep"
+                                                     or (_k == "subtracted" and not _res.get("restarted"))):
+                                prev["notes"] = _res["note"]
+                            elif _res is not None:
                                 _open = _power.assess(_h, _st, None)
                                 prev["notes"] = (_open or _res)["note"]
                                 prev["duration"] = "Unavailable (host restarted, no disconnect logged)"
@@ -6904,7 +6939,7 @@ class _JMExportWorker(QThread):
 
     def _run_streaming(self, con) -> int:
         import csv as _csv
-        from evtx_tool.output.exporters import csv_headers, csv_row, fast_dumps
+        from evtx_tool.output.exporters import csv_headers, csv_row, _safe_dumps as fast_dumps
         # EventData (and the header fields the Arrow table does not load) come
         # from the Parquet shards: a 1:1 composite-key LEFT JOIN keeps the
         # exact filtered, ordered row set (no dup, no loss) while streaming.
@@ -6937,7 +6972,8 @@ class _JMExportWorker(QThread):
             headers = csv_headers(keys, n_rows, export_titles(self._custom))
             pos, width = {h: i for i, h in enumerate(headers)}, len(headers)
             cursor = con.execute(f"SELECT {cols} {src} ORDER BY {self._order_sql}", self._params)
-            with self._open_tmp(newline="", encoding="utf-8-sig") as fh:
+            # A lone surrogate (in a custom column too) as \uXXXX, not a crash (GEM4-40)
+            with self._open_tmp(newline="", encoding="utf-8-sig", errors="backslashreplace") as fh:
                 writer = _safe_csv_writer(fh)
                 writer.writerow(headers)
                 while not self._cancel:
@@ -6958,7 +6994,7 @@ class _JMExportWorker(QThread):
             from evtx_tool.analysis.normalizer import SemanticNormalizer
             normalize = SemanticNormalizer.get().enrich
             cursor = con.execute(f"SELECT {cols} {src} ORDER BY {self._order_sql}", self._params)
-            with self._open_tmp(encoding="utf-8") as fh:
+            with self._open_tmp(encoding="utf-8", errors="backslashreplace") as fh:
                 fh.write("[\n")
                 first = True
                 while not self._cancel:
@@ -7090,8 +7126,15 @@ class _JMExportWorker(QThread):
         # export: chains=[] printed "Attack Chains: 0" in every Juggernaut
         # report while the Chains tab listed them (Claude audit 4, L5-03).
         a = self._analysis
-        return export(events, self._path, None, attack_summary=a.get("attack_summary"),
-                      iocs=a.get("iocs"), chains=a.get("chains"))
+        # Into a temp file, moved over the destination only if not cancelled:
+        # writing straight to it replaced an existing file even when the user
+        # cancelled, while the message said the partial file was deleted
+        # (Gemini audit 4, GEM4-38).
+        self._open_tmp(encoding="utf-8").close()
+        n = export(events, self._tmp, None, attack_summary=a.get("attack_summary"),
+                   iocs=a.get("iocs"), chains=a.get("chains"))
+        self._commit_tmp()
+        return n
 
 
 class _ComputerNormJMWorker(QThread):
@@ -10923,8 +10966,8 @@ class MainWindow(QMainWindow):
         # audit-5 E5-08).
         # And the active Advanced Filter: base=None dropped it, so a tab opened
         # under "Filter Active" showed events it excludes (Gemini audit 3-11).
-        if getattr(self, "_applied_profiles", None) or self._adv_filter_cfg:
-            file_model.apply_filter(self._build_filter_config(base=self._adv_filter_cfg))
+        if getattr(self, "_applied_profiles", None) or self._adv_cfg_for_new_tab():
+            file_model.apply_filter(self._build_filter_config(base=self._adv_cfg_for_new_tab()))
 
         file_view = self._create_configured_table(file_model)
         file_view.horizontalHeader().setSortIndicatorShown(False)
@@ -11083,8 +11126,8 @@ class MainWindow(QMainWindow):
         self._file_tabs[filepath] = state
         # A tab opened after Apply Profiles shows the same profiles as the rest
         # (it used to open unfiltered: Codex audit-3 P1).
-        if getattr(self, "_applied_profiles", None) or self._adv_filter_cfg:   # Gemini 3-11
-            proxy.set_advanced_filter(self._build_filter_config(base=self._adv_filter_cfg))
+        if getattr(self, "_applied_profiles", None) or self._adv_cfg_for_new_tab():   # Gemini 3-11
+            proxy.set_advanced_filter(self._build_filter_config(base=self._adv_cfg_for_new_tab()))
 
         # Bold the tree item
         self._update_tree_item_style(filepath, is_open=True)
@@ -11181,6 +11224,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_detail_browser"):
             self._detail_browser.clear()
             self._last_detail_key = None  # invalidate render cache on tab switch
+
+        # The tactic banner belongs to the tab in front: a filter set on one
+        # file's tab left it up over another's unfiltered rows (GEM4-52).
+        self._sync_tactic_banner()
 
         # Bug 12 fix: ATT&CK refresh only relevant in normal mode (not JM)
         if self._view_mode == "separate" and self._hw_model is None:
@@ -12593,6 +12640,9 @@ class MainWindow(QMainWindow):
             self._jm_analysis_toggle_cb = _on_toggle
             self._chk_ioc.toggled.connect(_on_toggle)
             self._chk_correlate.toggled.connect(_on_toggle)
+            # Hayabusa too: ticked after the parse it did nothing (Gemini
+            # audit 4, GEM4-82).
+            self._chk_hayabusa.toggled.connect(_on_toggle)
             self._jm_analysis_toggle_connected = True
 
         self._chk_hayabusa.setEnabled(True)
@@ -13008,7 +13058,7 @@ class MainWindow(QMainWindow):
         # parquet_dir that no longer exists.
         if getattr(self, "_jm_analysis_toggle_connected", False):
             _cb = getattr(self, "_jm_analysis_toggle_cb", None)
-            for _c in (self._chk_ioc, self._chk_correlate):
+            for _c in (self._chk_ioc, self._chk_correlate, self._chk_hayabusa):
                 try:
                     _c.toggled.disconnect(_cb)
                 except (TypeError, RuntimeError):
@@ -13800,8 +13850,8 @@ class MainWindow(QMainWindow):
             return
         editing = col_id is not None
         if not editing:
-            self._next_custom_col_id = getattr(self, "_next_custom_col_id", 0) + 1
-            col_id = self._next_custom_col_id
+            col_id = next_custom_col_id()          # unique across windows (GEM4-36)
+            self._next_custom_col_id = col_id
         sample = self._selected_event_for_picker()
         peers, peer_total = self._peer_fields_for(sample, model)
         dlg = CustomColumnDialog(col_id, sample_event=sample, spec=spec, parent=self,
@@ -14609,10 +14659,7 @@ class MainWindow(QMainWindow):
             self._btn_stop.setEnabled(True)
             self._ioc_pivot_map = {}   # invalidate stale pivot data from previous run
             self._analysis_runner = AnalysisRunner(parent=self)
-            self._analysis_runner.progress.connect(self._on_analysis_progress)
-            self._analysis_runner.component_progress.connect(self._on_component_progress)
-            self._analysis_runner.finished.connect(self._on_analysis_finished)
-            self._analysis_runner.error.connect(self._on_analysis_error)
+            self._wire_analysis_runner(self._analysis_runner)
             do_hayabusa = self._chk_hayabusa.isChecked()
             self._analysis_runner.start(
                 events=events,
@@ -14675,6 +14722,11 @@ class MainWindow(QMainWindow):
         self._chains   = chains or []
         self._chains_ran = chains is not None   # 0 chains found vs correlation not run
         self._iocs_ran = iocs is not None       # likewise for IOC extraction
+        # What produced the chains, and what failed: the Chains tab said
+        # "Correlation was not run" during a Hayabusa-only run, and "No attack
+        # chains found" after Hayabusa failed (Gemini audit 4, GEM4-83).
+        _errs = (metadata or {}).get("_analysis_errors") or {}
+        self._chains_errors = {k: v for k, v in _errs.items() if k in ("Correlation", "Correlation rules", "Hayabusa")}
         for _st in self._file_tabs.values():    # per-file IOC views come from these results
             _st.iocs = None
         # In Juggernaut Mode the analysis subprocess runs with events=[] so
@@ -14767,6 +14819,29 @@ class MainWindow(QMainWindow):
         return f" from {_nf:,} file{'s' if _nf != 1 else ''}"
 
     @Slot(str)
+    def _wire_analysis_runner(self, runner) -> None:
+        """Every signal of an analysis run, at every launch site."""
+        runner.progress.connect(self._on_analysis_progress)
+        runner.component_progress.connect(self._on_component_progress)
+        runner.finished.connect(self._on_analysis_finished)
+        runner.error.connect(self._on_analysis_error)
+        _stopped = getattr(runner, "stopped", None)       # any runner without it still runs
+        if _stopped is not None:
+            _stopped.connect(self._on_analysis_stopped)
+
+    @Slot()
+    def _on_analysis_stopped(self) -> None:
+        """The analysis ended because Stop was pressed.  Nothing was emitted
+        before, so the status stayed "Stopping..." and the runner stayed set
+        (Gemini audit 4, GEM4-29).  The tabs keep what they had: a stopped
+        run produces no result."""
+        snd = self.sender()
+        if snd is not None and snd is not self._analysis_runner:
+            return                                  # an older run's late signal
+        self._analysis_runner = None
+        self._btn_stop.setEnabled(False)
+        self._set_status("Analysis stopped: the analysis tabs show no result from this run")
+
     def _on_analysis_error(self, msg: str) -> None:
         if self._stale_analysis():
             return
@@ -14902,6 +14977,9 @@ class MainWindow(QMainWindow):
                 # Store the raw dialog cfg (not the merged one) so subsequent
                 # profile toggles can re-build the combined filter cleanly.
                 self._adv_filter_cfg = cfg
+                # The tabs it went to: the badge, the search box and a tab
+                # opened later follow it only there (Gemini audit 4, GEM4-31).
+                self._adv_filter_targets = set(scope_dlg.selected())
                 is_jm = self._hw_model is not None
                 # JM drives the wait dialog from its worker signals; normal mode
                 # blocks this thread, so it needs the dialog wrapped around it.
@@ -14927,6 +15005,7 @@ class MainWindow(QMainWindow):
 
         # Merged mode (or no file tabs yet) — apply to active model as before
         self._adv_filter_cfg = cfg
+        self._adv_filter_targets = None
         if self._hw_model is not None:
             self._hw_model.apply_filter(cfg_effective)
             self._update_adv_filter_badge()
@@ -14947,6 +15026,7 @@ class MainWindow(QMainWindow):
         cfg is gone) so the profile filter survives the clear.
         """
         self._adv_filter_cfg = None
+        self._adv_filter_targets = None
         self._reset_quick_search_box()
         logger.info("Advanced Filter cleared")
         # Bug 3 fix: in Juggernaut Mode clear via hw_model — but keep profiles.
@@ -15020,6 +15100,7 @@ class MainWindow(QMainWindow):
 
         # 1. Advanced filter
         self._adv_filter_cfg = None
+        self._adv_filter_targets = None
 
         # 2. Record-ID filter (IOC pivot, missing-record-ID) + bookmark filter
         #    + quick filters + text search — batch ALL resets then _invalidate() once.
@@ -15108,6 +15189,23 @@ class MainWindow(QMainWindow):
         self._quick_search.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self._quick_search.selectAll()
 
+    def _adv_cfg_here(self):
+        """The Advanced Filter cfg if it applies to the tab in front, else None
+        (a filter aimed at some file tabs only: GEM4-31)."""
+        cfg = getattr(self, "_adv_filter_cfg", None)
+        targets = getattr(self, "_adv_filter_targets", None)
+        if cfg is None or targets is None:
+            return cfg
+        here = getattr(self, "_active_file_tab", None) or "__all_events__"
+        return cfg if here in targets else None
+
+    def _adv_cfg_for_new_tab(self):
+        """The Advanced Filter a newly opened file tab takes: only one applied
+        to every tab (a targeted one made new tabs show 0 rows: GEM4-31)."""
+        if getattr(self, "_adv_filter_targets", None) is not None:
+            return None
+        return self._adv_filter_cfg
+
     def _reset_quick_search_box(self) -> None:
         if not hasattr(self, "_quick_search"):
             return
@@ -15122,7 +15220,7 @@ class MainWindow(QMainWindow):
         a loaded filter file ...), unless the user is typing in it."""
         if not hasattr(self, "_quick_search") or self._quick_search.hasFocus():
             return
-        cfg = getattr(self, "_adv_filter_cfg", None) or {}
+        cfg = self._adv_cfg_here() or {}
         term = cfg.get("text_search")
         term = term if isinstance(term, str) else ""
         if not self._text_term_is_plain(cfg):
@@ -15163,16 +15261,20 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Load events first \u2014 the search applies to parsed events", 5000)
             return
         from evtx_tool.core.filters import empty_filter
-        had_cfg = self._adv_filter_cfg is not None
+        # The filter of the tab in front only: one aimed at other file tabs
+        # was stacked under the search and pushed onto every tab (GEM4-31).
+        _here = self._adv_cfg_here()
+        _replaced_targeted = (getattr(self, "_adv_filter_targets", None) is not None)
+        had_cfg = _here is not None
         if not text:
             if self._quick_search_owned_cfg or not had_cfg:
                 # The Advanced Filter existed only for this search: remove it.
                 self._clear_advanced_filter()
                 return
-            cfg = dict(self._adv_filter_cfg)
+            cfg = dict(_here)
             cfg["text_search"] = ""
         else:
-            cfg = dict(self._adv_filter_cfg) if had_cfg else empty_filter()
+            cfg = dict(_here) if had_cfg else empty_filter()
             cfg["text_search"] = text
             # The box always searches plainly: the dialog's Exclude, NOT and
             # Regex options belong to the dialog's own term.  Kept, they made
@@ -15184,7 +15286,25 @@ class MainWindow(QMainWindow):
             if not had_cfg:
                 self._quick_search_owned_cfg = True
         logger.info("Quick search %s", "applied" if text else "removed")
-        self._say_after(f"Search “{text}”" if text else "Search removed")
+        _say = f"Search “{text}”" if text else "Search removed"
+        if text and _is_attack_term(text):
+            # The search covers the event's own text, the same in both modes
+            # (Juggernaut stores no ATT&CK tags): say so instead of a bare 0
+            # (Gemini audit 4, GEM4-49).
+            _say += ("  (ATT&CK technique IDs, tactics and names are tags, not event text: "
+                     "the ATT&CK tab lists and filters them)")
+        if _replaced_targeted:
+            # The search applies to every tab: a filter aimed at some file
+            # tabs is replaced by it, and the status says so (GEM4-31).
+            _say += "  (it replaces the Advanced Filter applied to selected file tabs)"
+        if _is_pivot_tab_key(str(self._active_file_tab or "")):
+            # A Chain or Around tab keeps its fixed events: the search went to
+            # All Events and the file tabs, hidden behind it, and the status
+            # quoted the pivot tab's count (Gemini audit 4, GEM4-60).  Show
+            # where it applied.
+            self._show_main_table()
+            _say += "  (applied to All Events and the file tabs; Chain and Around tabs keep their events)"
+        self._say_after(_say)
         self._apply_adv_cfg_to_all_views(cfg, busy_text="Searching\u2026")
         self._quick_search_applied = text
 
@@ -15194,6 +15314,7 @@ class MainWindow(QMainWindow):
         applied profiles -- the same views _clear_advanced_filter resets."""
         cfg_effective = self._build_filter_config(base=cfg)
         self._adv_filter_cfg = cfg
+        self._adv_filter_targets = None
         if self._hw_model is not None:
             self._hw_model.apply_filter(cfg_effective)
             for _fp, _st in self._file_tabs.items():
@@ -15236,7 +15357,7 @@ class MainWindow(QMainWindow):
         # Use _adv_filter_cfg (dialog state) as the source of truth — NOT
         # hw_model.has_filter(), which is also True for profile-only filters
         # in JM mode.
-        active = getattr(self, "_adv_filter_cfg", None) is not None
+        active = self._adv_cfg_here() is not None
         # In normal mode also honour the proxy's view in case some other path
         # set an advanced filter without going through _adv_filter_cfg.
         if not active and self._hw_model is None:
@@ -16818,6 +16939,7 @@ class MainWindow(QMainWindow):
         self._case_dock = CaseDock(self)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self._case_dock)
         self._case_dock.hide()
+        self._case_dock.changed.connect(self._sync_bookmarks_from_case)   # before the tab is redrawn
         self._case_dock.changed.connect(self._refresh_bookmarks_tab)
         self._case_dock.opened.connect(self._case_reattach)
         self._case_dock.save_failed.connect(lambda msg: self._set_status(f"Case not saved: {msg}"))
@@ -17329,10 +17451,7 @@ class MainWindow(QMainWindow):
                 return
             self._ioc_pivot_map = {}
             self._analysis_runner = AnalysisRunner(parent=self)
-            self._analysis_runner.progress.connect(self._on_analysis_progress)
-            self._analysis_runner.component_progress.connect(self._on_component_progress)
-            self._analysis_runner.finished.connect(self._on_analysis_finished)
-            self._analysis_runner.error.connect(self._on_analysis_error)
+            self._wire_analysis_runner(self._analysis_runner)
             self._analysis_runner.start(
                 events=events,
                 do_ioc=do_ioc,
@@ -17392,10 +17511,7 @@ class MainWindow(QMainWindow):
             self._btn_stop.setEnabled(True)
             self._ioc_pivot_map = {}
             self._analysis_runner = AnalysisRunner(parent=self)
-            self._analysis_runner.progress.connect(self._on_analysis_progress)
-            self._analysis_runner.component_progress.connect(self._on_component_progress)
-            self._analysis_runner.finished.connect(self._on_analysis_finished)
-            self._analysis_runner.error.connect(self._on_analysis_error)
+            self._wire_analysis_runner(self._analysis_runner)
             # Pass empty events list — Hayabusa only needs evtx_paths
             self._analysis_runner.start(
                 events=[],
@@ -18386,19 +18502,10 @@ class MainWindow(QMainWindow):
                     # Scored, sorted and correlated like the collection's
                     # (Gemini audit 7-15); threat-intel verdicts copied below.
                     score_and_correlate_iocs(_mine)
-                    for _cat, _lst in _mine.items():
-                        if not isinstance(_lst, list):
-                            continue
-                        _glob = {e.get("value"): e for e in (iocs.get(_cat) or []) if isinstance(e, dict)}
-                        for _en in _lst:
-                            _g = _glob.get(_en.get("value"))
-                            if _g is not None:
-                                for _k in ("score", "score_reasons", "threat_intel"):
-                                    if _k in _g:
-                                        _en[_k] = _g[_k]
-                        _lst.sort(key=lambda e: (-(e.get("score", 0) or 0), -(e.get("count", 0) or 0))
-                                  if isinstance(e, dict) else (0, 0))
                     _st.iocs = _mine
+                # Every refresh, not only the first: a Threat Intel run after
+                # the list was built never reached it (Gemini audit 4, GEM4-43).
+                _adopt_collection_scores(_st.iocs, iocs)
                 iocs = _st.iocs
         if not iocs:
             if getattr(self, "_iocs_ran", False) and self._iocs is not None:
@@ -18461,6 +18568,10 @@ class MainWindow(QMainWindow):
             entries = iocs.get(key) or []
             if not entries:
                 continue
+            # Highest score first, then the most frequent: a value Threat
+            # Intel raised to 95 stayed below the score-0 rows (Gemini audit 4,
+            # GEM4-46).  A display order only; the lists keep theirs.
+            entries = sorted(entries, key=_ioc_sort_key)
 
             cols = ["Value", "Count", "First Seen", "Last Seen", "Score"]
             tbl = QTableWidget(len(entries), len(cols))
@@ -18531,7 +18642,8 @@ class MainWindow(QMainWindow):
                 tbl.setItem(r, 0, val_item)
 
                 # Count
-                cnt_item = QTableWidgetItem(str(count))
+                cnt_item = QTableWidgetItem()
+                cnt_item.setData(Qt.ItemDataRole.DisplayRole, int(count or 0))   # sorts as a number
                 cnt_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 tbl.setItem(r, 1, cnt_item)
 
@@ -18544,7 +18656,8 @@ class MainWindow(QMainWindow):
                     tbl.setItem(r, _ci, _it)
 
                 # Score
-                score_item = QTableWidgetItem(str(score))
+                score_item = QTableWidgetItem()
+                score_item.setData(Qt.ItemDataRole.DisplayRole, int(score or 0))  # sorts as a number
                 score_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 if reasons:
                     score_item.setToolTip("\n".join(reasons))
@@ -18567,6 +18680,10 @@ class MainWindow(QMainWindow):
                         if item:
                             item.setBackground(row_color)
 
+            # A header click sorts (GEM4-46).  Score, highest first, to begin
+            # with: enabling sorting re-sorts by the indicator's column.
+            tbl.horizontalHeader().setSortIndicator(4, Qt.SortOrder.DescendingOrder)
+            tbl.setSortingEnabled(True)
             self._ioc_tabs.addTab(tbl, f"{label} ({len(entries):,})")
 
         # ── Correlation tab ────────────────────────────────────────────────
@@ -18794,7 +18911,9 @@ class MainWindow(QMainWindow):
         """
         seen: dict[str, str] = {}
         tactic_lower = tactic.lower()
-        for ev in self._events:
+        # The events the ATT&CK tab shows: with "This File" scope, other
+        # files' techniques were offered (Gemini audit 4, GEM4-52).
+        for ev in self._scoped_events():
             for tag in (ev.get("attack_tags") or []):
                 if tag.get("tactic", "").lower() == tactic_lower:
                     tid  = tag.get("tid", "")
@@ -18870,6 +18989,9 @@ class MainWindow(QMainWindow):
             from evtx_tool.analysis.analysis_worker_proc import score_and_correlate_iocs
             _st.iocs = extract_iocs(_st.events)
             score_and_correlate_iocs(_st.iocs)
+        # Scores and Threat Intel verdicts as the tab shows them: the export
+        # had none (Gemini audit 4, GEM4-43).
+        _adopt_collection_scores(_st.iocs, self._iocs or {})
         return _st.iocs
 
     def _export_tactic_csv(self, tactic: str) -> None:
@@ -18975,6 +19097,23 @@ class MainWindow(QMainWindow):
 
         # Switch to the ATT&CK tab in the analysis panel for visual context
         self._analysis_tabs.setCurrentWidget(self._tab_attack)
+
+    def _sync_tactic_banner(self) -> None:
+        """Show the tactic banner as the tab in front is filtered (GEM4-52)."""
+        if not hasattr(self, "_tactic_filter_widget"):
+            return
+        try:
+            px = self._active_proxy
+        except (AttributeError, RuntimeError):
+            return
+        tac = getattr(px, "_tactic_filter", None)
+        tech = getattr(px, "_technique_filter", None)
+        self._active_tactic_filter = tac
+        self._active_technique_filter = tech
+        if tac:
+            self._lbl_tactic_active.setText(
+                f"▶  Tactic filter: {tac.title()}" + (f"  /  {tech.upper()}" if tech else ""))
+        self._tactic_filter_widget.setVisible(bool(tac))
 
     def _clear_tactic_filter(self) -> None:
         """Remove the active tactic filter and restore the full events table."""
@@ -19169,10 +19308,18 @@ class MainWindow(QMainWindow):
         if not chains:
             # Say what actually happened: "run with Correlation Engine enabled"
             # showed after it had run and simply found nothing.
-            if getattr(self, "_chains_ran", False):
-                msg = "No attack chains found in these events."
-            elif self._analysis_running() and self._chk_correlate.isChecked():
-                msg = "Chains appear here when parsing and correlation finish."
+            _errs = getattr(self, "_chains_errors", {}) or {}
+            _hb, _corr = self._chk_hayabusa.isChecked(), self._chk_correlate.isChecked()
+            if _errs:
+                msg = ("No chains to show: " + "; ".join(f"{k} failed ({v})" for k, v in _errs.items())
+                       + ". This is a failure, not an absence of chains.")
+            elif self._analysis_running() and (_corr or _hb):
+                _what = " and ".join(w for w, on in (("correlation", _corr), ("Hayabusa", _hb)) if on)
+                msg = f"Chains appear here when parsing and {_what} finish."
+            elif getattr(self, "_chains_ran", False):
+                _what = " and ".join(w for w, on in (("Correlation", _corr), ("Hayabusa", _hb)) if on)
+                msg = (f"No attack chains found in these events ({_what} ran)." if _what
+                       else "No attack chains found in these events.")
             else:
                 msg = "Correlation was not run. Tick Correlation Engine in the side panel and parse again."
             self._lbl_chains_summary.setText(msg)
@@ -19452,6 +19599,8 @@ class MainWindow(QMainWindow):
             table=table,
         )
         self._file_tabs[tab_key] = state
+        # It marks the events already bookmarked (GEM4-77).
+        state.model.set_bookmark_highlights(frozenset(self._bookmarked_keys))
 
         # Propagate any active session filter to this new proxy
         if self._proxy_model.has_session_filter():
@@ -19751,6 +19900,9 @@ class MainWindow(QMainWindow):
             tab_idx, self._events_tab_widget.tabBar().ButtonPosition.RightSide, _btn_close,
         )
         self._file_tabs[tab_key] = state
+        # It marks the events already bookmarked (GEM4-77).
+        if hasattr(state.model, "set_bookmark_highlights"):
+            state.model.set_bookmark_highlights(frozenset(self._bookmarked_keys))
         self._events_tab_widget.setBarCollapsed(False)
         tree_item = QTreeWidgetItem([label])
         tree_item.setData(0, Qt.ItemDataRole.UserRole, tab_key)
@@ -20893,6 +21045,7 @@ class MainWindow(QMainWindow):
         self._iocs               = None
         self._chains             = []
         self._chains_ran = self._iocs_ran = False
+        self._chains_errors = {}
 
         # ── Per-file state cleanup ────────────────────────────────────────
         # Close and destroy all open file tabs
@@ -20944,6 +21097,7 @@ class MainWindow(QMainWindow):
         # newly loaded dataset would silently re-apply the previous session's
         # advanced filter to it.  Also refresh the badge so it hides cleanly.
         self._adv_filter_cfg = None
+        self._adv_filter_targets = None
         self._reset_quick_search_box()
         self._applied_profiles = []
         # Clear bookmarks — events no longer exist after a reset
@@ -22045,6 +22199,30 @@ class MainWindow(QMainWindow):
         self._btn_clear_bookmarks.setEnabled(has)
         self._btn_export_bookmarks.setEnabled(has)
 
+    def _sync_bookmarks_from_case(self) -> None:
+        """A bookmark is a case note tagged "bookmark": one whose note was
+        deleted, or lost the tag, in the Case dock is no bookmark any more.  It
+        stayed (a ghost), and Ctrl+B then removed it instead of bookmarking
+        (Gemini audit 4, GEM4-76)."""
+        dock = getattr(self, "_case_dock", None)
+        refs = getattr(self, "_bookmark_refs", {})
+        if dock is None or not refs:
+            return
+        gone = []
+        for key, ref in list(refs.items()):
+            n = dock.case.note_for(ref)
+            if n is None or "bookmark" not in n.tags:
+                gone.append(key)
+        if not gone:
+            return
+        for key in gone:
+            refs.pop(key, None)
+            self._bookmarked_keys.discard(key)
+        gone_set = set(gone)
+        self._bookmarks = [b for b in self._bookmarks
+                           if (str(b.get("source_file", "")), int(b.get("record_id", -1))) not in gone_set]
+        self._update_bookmark_highlights()
+
     def _bookmark_event(self, ev: dict) -> None:
         """Toggle bookmark for an event. Adds if not bookmarked, removes if already bookmarked."""
         rid = ev.get("record_id")
@@ -22125,15 +22303,19 @@ class MainWindow(QMainWindow):
 
     def _update_bookmark_highlights(self) -> None:
         """Push current bookmarked keys to all models so rows are visually highlighted."""
+        # Every model in front of the analyst, in both modes: a Juggernaut
+        # Chain tab is a Normal model in _file_tabs, which Juggernaut mode
+        # skipped (Gemini audit 4, GEM4-77).
         keys = frozenset(self._bookmarked_keys)
-        if self._hw_model is not None:
-            self._hw_model.set_bookmark_highlights(keys)
-            for _fm in getattr(self, "_jm_file_models", []):
-                _fm.set_bookmark_highlights(keys)
-        else:
-            self._event_model.set_bookmark_highlights(keys)
-            for _state in self._file_tabs.values():
-                _state.model.set_bookmark_highlights(keys)
+        models = [self._hw_model] if self._hw_model is not None else [self._event_model]
+        models += list(getattr(self, "_jm_file_models", None) or [])
+        models += [st.model for st in self._file_tabs.values()]
+        seen = set()
+        for _m in models:
+            if _m is None or id(_m) in seen or not hasattr(_m, "set_bookmark_highlights"):
+                continue
+            seen.add(id(_m))
+            _m.set_bookmark_highlights(keys)
 
     def _update_bookmark_button(self, ev: dict) -> None:
         """Reflect this event's bookmark status in the detail-pane bookmark button."""
@@ -22336,6 +22518,52 @@ class MainWindow(QMainWindow):
         self._events_tab_widget.setTabVisible(0, True)
         self._events_tab_widget.setCurrentIndex(0)
         self._active_file_tab = None
+
+
+def _ioc_sort_key(e):
+    """IOC display order: highest score first, then the most frequent."""
+    if not isinstance(e, dict):
+        return (0, 0)
+    return (-(e.get("score", 0) or 0), -(e.get("count", 0) or 0))
+
+
+def _adopt_collection_scores(mine: dict, collection: dict) -> None:
+    """A per-file IOC list takes the collection's score, reasons and Threat
+    Intel verdict for the same value, then re-sorts (GEM4-43)."""
+    if not mine or not collection:
+        return
+    for _cat, _lst in mine.items():
+        if not isinstance(_lst, list):
+            continue
+        _glob = {e.get("value"): e for e in (collection.get(_cat) or []) if isinstance(e, dict)}
+        for _en in _lst:
+            if not isinstance(_en, dict):
+                continue
+            _g = _glob.get(_en.get("value"))
+            if _g is not None:
+                for _k in ("score", "score_reasons", "threat_intel"):
+                    if _k in _g:
+                        _en[_k] = _g[_k]
+        _lst.sort(key=_ioc_sort_key)
+
+
+def _is_attack_term(text: str) -> bool:
+    """True when *text* is an ATT&CK technique ID ("T1059", "T1059.003"), or
+    the name of a tactic or technique EventHawk tags (GEM4-49)."""
+    import re as _re
+    t = text.strip()
+    if _re.fullmatch(r"[Tt]\d{4}(\.\d{3})?", t):
+        return True
+    try:
+        from evtx_tool.analysis.attack_mapping import ATTACK_MAP
+    except Exception:                                              # noqa: BLE001
+        return False
+    low = t.casefold()
+    for entries in ATTACK_MAP.values():
+        for e in entries:
+            if low in (str(e.get("tactic", "")).casefold(), str(e.get("name", "")).casefold()):
+                return True
+    return False
 
 
 # ── PS Extract Progress Dialog ────────────────────────────────────────────────

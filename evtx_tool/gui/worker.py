@@ -252,6 +252,7 @@ class AnalysisWorker(QThread):
     progress = Signal(str)                       # step name
     finished = Signal(object, object, object)    # iocs, chains, metadata
     error    = Signal(str)
+    stopped  = Signal()                          # ended by request_stop (GEM4-29)
 
     def __init__(
         self,
@@ -315,6 +316,10 @@ class AnalysisWorker(QThread):
 
         if not self._stop_event.is_set():
             self.finished.emit(iocs, chains, metadata)
+        else:
+            # Stopped: say so, or the window waits on "Stopping..." for good
+            # (Gemini audit 4, GEM4-29).
+            self.stopped.emit()
 
     def request_stop(self) -> None:
         """Signal the analysis worker to abort."""

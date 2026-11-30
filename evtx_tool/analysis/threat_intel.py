@@ -147,6 +147,28 @@ def _guess_type(val: str) -> str:
 _HEADER_WORDS = {"type", "value", "ioc", "indicator", "verdict", "count", "score", "first_seen",
                  "last_seen", "note", "hash", "ip", "domain", "url"}
 
+# The IOC tab's CSV export writes its tab labels in the type column: five of
+# them did not name a category, so EventHawk's own export loaded back under
+# "sha-256", "paths"... and matched nothing (Gemini audit 4, GEM4-42).
+_TYPE_ALIASES = {"sha-256": "sha256", "sha-1": "sha1", "cmdlines": "commandlines",
+                 "command lines": "commandlines", "paths": "filepaths", "file paths": "filepaths",
+                 "named pipes": "named_pipes", "pipes": "named_pipes"}
+
+
+def _norm_type(t: str) -> str:
+    t = (t or "").strip().lower()
+    return _TYPE_ALIASES.get(t, t)
+
+
+def _unguard(val: str) -> str:
+    """The value without the apostrophe the CSV formula guard put in front
+    (exporters.csv_cell): exactly when the guard would add it (GEM4-42)."""
+    if val.startswith("'") and len(val) > 1:
+        from evtx_tool.output.exporters import csv_cell
+        if csv_cell(val[1:]) == val:
+            return val[1:]
+    return val
+
 
 def _load_csv(filepath: str) -> dict[str, dict[str, str]]:
     """
@@ -163,8 +185,9 @@ def _load_csv(filepath: str) -> dict[str, dict[str, str]]:
     result: dict[str, dict[str, str]] = {}
 
     def _add(ioc_type: str, val: str, verdict: str) -> None:
+        val = _unguard(val)
         if val:
-            result.setdefault(ioc_type, {})[val.lower()] = verdict or "malicious"
+            result.setdefault(_norm_type(ioc_type), {})[val.lower()] = verdict or "malicious"
 
     with open(filepath, newline="", encoding="utf-8-sig") as fh:
         rows = [[c.strip() for c in r] for r in csv.reader(fh)]
@@ -226,6 +249,7 @@ def _load_stix(filepath: str) -> dict[str, dict[str, str]]:
         # What export_stix writes for the other categories: a bundle
         # EventHawk exported loaded none of them back (Gemini audit 7-08).
         "process:command_line":        "commandlines",
+        "process:image_ref.name":      "processes",     # what export_stix writes (GEM4-42)
         "windows-registry-key:key":    "registry",
         "user-account:account_login":  "users",
         "user-account:user_id":        "users",
@@ -233,7 +257,14 @@ def _load_stix(filepath: str) -> dict[str, dict[str, str]]:
         "file:name":                   "file:name",     # processes AND paths, see below
     }
     import re as _re
-    _val_re = _re.compile(r"=\s*'([^']+)'")
+    # A STIX string literal: backslash escapes (\\ \' \n \r \t) included.  The
+    # old [^']+ stopped at an escaped quote and kept the doubled backslashes,
+    # so no command line or path matched (Gemini audit 4, GEM4-42).
+    _lit_re = _re.compile(r"([\w\-:.']+(?:\.[\w\-']+)*)\s*=\s*'((?:\\.|[^'\\])*)'")
+    _unesc = {"n": "\n", "r": "\r", "t": "\t"}
+
+    def _unescape(s: str) -> str:
+        return _re.sub(r"\\(.)", lambda m: _unesc.get(m.group(1), m.group(1)), s)
 
     with open(filepath, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -243,16 +274,25 @@ def _load_stix(filepath: str) -> dict[str, dict[str, str]]:
         if obj.get("type") != "indicator":
             continue
         pattern = obj.get("pattern", "")
-        labels  = obj.get("labels", [])
-        verdict = "malicious" if any("malicious" in l for l in labels) else "suspicious"
-        # Try to parse value from pattern string
-        m = _val_re.search(pattern)
-        if not m:
+        # STIX 2.1 says it in indicator_types ("malicious-activity"); STIX 2.0
+        # in labels.  Reading labels only turned EventHawk's own malicious
+        # indicators into "suspicious" (GEM4-42).
+        kinds = [str(x) for x in (obj.get("indicator_types") or []) + (obj.get("labels") or [])]
+        verdict = "malicious" if any("malicious" in k for k in kinds) else "suspicious"
+        terms = {k: _unescape(v) for k, v in _lit_re.findall(pattern)}
+        if not terms:
             continue
-        val = m.group(1).strip()
+        # A file path is written as its name plus its parent directory.
+        if "file:parent_directory_ref.path" in terms and "file:name" in terms:
+            d = terms["file:parent_directory_ref.path"].rstrip("\\/")
+            val = f"{d}\\{terms['file:name']}".strip()
+            result.setdefault("filepaths", {})[val.lower()] = verdict
+            continue
         # Determine type from pattern prefix
         for prefix, ioc_type in _PATTERN_MAP.items():
             if prefix in pattern:
+                key = next((k for k in terms if k == prefix or prefix.startswith(k)), None)
+                val = (terms.get(key) if key else next(iter(terms.values()))).strip()
                 # export_stix writes both processes and file paths as file:name
                 for t in (("processes", "filepaths") if ioc_type == "file:name" else (ioc_type,)):
                     result.setdefault(t, {})[val.lower()] = verdict

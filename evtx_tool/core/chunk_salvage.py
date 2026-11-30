@@ -250,6 +250,19 @@ def expected_ranges(filepath: str) -> list[tuple[int, int]]:
 _RECORD_MAGIC = b"\x2a\x2a\x00\x00"
 
 
+def has_salvageable_chunks(filepath: str) -> bool:
+    """True when salvage has anything to read: a valid chunk, an "unranged"
+    one (no usable range, but an occupied record area) or a final chunk cut
+    short.  The open-error gate asked for a VALID chunk only, so a damaged
+    file header over only unranged chunks, or over one cut-short chunk, lost
+    every record (Gemini audit 4, GEM4-27).  Never raises."""
+    try:
+        idx = read_chunk_index(filepath)
+        return bool(idx["valid"] or idx["unranged"] or partial_tail(filepath) is not None)
+    except Exception:                                              # noqa: BLE001
+        return False
+
+
 def partial_tail(filepath: str) -> "tuple[int, int] | None":
     """(chunk index, bytes present) of a final chunk cut short, or None.
 

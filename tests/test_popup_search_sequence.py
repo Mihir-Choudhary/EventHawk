@@ -61,7 +61,7 @@ def main() -> int:
 
         search(p, "1", lambda p: "7,000 matching" in p._lbl_partial.text())
         shown, note = state(p)
-        check(f"{tag}: broad search shows at most 5,000 matches", shown <= 5000, str(shown))
+        check(f"{tag}: broad search shows at most the capped matches", shown <= mw.ColumnFilterPopup._SEARCH_SHOW, str(shown))
         check(f"{tag}: its notice names exactly the matches shown, of 7,000",
               f"{shown:,} of 7,000 matching values" in note, f"{shown} / {note!r}")
 
@@ -103,10 +103,10 @@ def main() -> int:
         T.pump(300)
         p = open_popup(w, COL_COMPUTER)
         search(p, word, lambda p: "7,001 matching" in p._lbl_partial.text()
-               or sum(1 for cb in p._checkboxes if not cb.isHidden()) > 5000)
+               or sum(1 for cb in p._checkboxes if not cb.isHidden()) > mw.ColumnFilterPopup._SEARCH_SHOW)
         shown, note = state(p)
         lit = [cb for cb in p._checkboxes if cb.property("filter_value") == word]
-        check(f"{tag}: 7,001 case spellings of one word: at most 5,000 shown", shown <= 5000, str(shown))
+        check(f"{tag}: 7,001 case spellings of one word: at most the cap shown", shown <= mw.ColumnFilterPopup._SEARCH_SHOW, str(shown))
         check(f"{tag}: the notice names exactly the matches shown, of 7,001",
               f"{shown:,} of 7,001 matching values" in note, f"{shown} / {note!r}")
         check(f"{tag}: the literal value typed is offered and checked",

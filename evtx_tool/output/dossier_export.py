@@ -9,6 +9,11 @@ from __future__ import annotations
 import json
 import os
 
+# Every export through export_open (temp file, moved into place), a lone
+# surrogate written as \uXXXX, CSV with the BOM Excel needs (Gemini audit 4,
+# GEM4-40: they crashed, had no BOM and wrote the destination directly).
+from evtx_tool.output.exporters import export_open  # noqa: E402
+
 SECTION_TITLES = {"files": "Files created or changed", "registry": "Registry", "network": "Network connections",
                   "dns": "DNS queries", "images": "DLL and image loads",
                   "injection": "Injection, remote threads, process access", "pipes": "Named pipes",
@@ -142,7 +147,7 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
             notes[s] = (notes[s] + "\n" + msg) if notes.get(s) else msg
     lines = list(coverage_lines or [])
     if fmt == "json":
-        with open(path, "w", encoding="utf-8") as fh:
+        with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             json.dump({"coverage": lines, "time_zone": zone,
                        "row_columns": ["time (UTC)", f"time ({zone})", "side", "link", "what"],
                        "identity": dict(ident),
@@ -171,6 +176,6 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
                        "<th>Link</th><th>What</th></tr>" + "".join(
                 "<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>" for r in rows) + "</table>")
     out.append("</body></html>")
-    with open(path, "w", encoding="utf-8") as fh:
+    with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
         fh.write("\n".join(out))
     return path

@@ -536,6 +536,31 @@ class EventRef:
 # custom_value(); a model registers its columns and drops them when its data
 # changes or a column is removed.
 _CUSTOM_VALUES: dict[int, dict[int, str]] = {}
+# Each model's values for a column, kept apart: _CUSTOM_VALUES[col_id] is
+# their union (different tables hold different event objects).  A model
+# setting or dropping its own never touches another's: one table reloading
+# wiped another window's column sharing the id (Gemini audit 4, GEM4-36).
+_CUSTOM_PARTS: dict[int, dict[int, dict]] = {}
+
+
+def _set_custom(col_id: int, model, values: dict) -> None:
+    parts = _CUSTOM_PARTS.setdefault(col_id, {})
+    parts[id(model)] = values
+    _CUSTOM_VALUES[col_id] = values if len(parts) == 1 else {k: v for p in parts.values() for k, v in p.items()}
+
+
+def _drop_custom(col_id: int, model) -> None:
+    parts = _CUSTOM_PARTS.get(col_id)
+    if parts is None:
+        _CUSTOM_VALUES.pop(col_id, None)
+        return
+    parts.pop(id(model), None)
+    if not parts:
+        _CUSTOM_PARTS.pop(col_id, None)
+        _CUSTOM_VALUES.pop(col_id, None)
+    else:
+        _CUSTOM_VALUES[col_id] = (next(iter(parts.values())) if len(parts) == 1
+                                  else {k: v for p in parts.values() for k, v in p.items()})
 
 
 def custom_value(ev: dict, col_id: int) -> str:
@@ -961,7 +986,7 @@ class EventTableModel(QAbstractTableModel):
         self.beginResetModel()
         # Custom columns belong to the data they were computed over.
         for cc in self._custom:
-            _CUSTOM_VALUES.pop(cc.spec.col_id, None)
+            _drop_custom(cc.spec.col_id, self)
         self._custom = []
         self._events = events
         if search_cache is not None and len(search_cache) == len(events):
@@ -1020,7 +1045,7 @@ class EventTableModel(QAbstractTableModel):
         """Append a custom column; *values* from compute_custom_values()."""
         idx = len(COLUMNS) + len(self._custom)
         self.beginInsertColumns(QModelIndex(), idx, idx)
-        _CUSTOM_VALUES[compiled.spec.col_id] = values
+        _set_custom(compiled.spec.col_id, self, values)
         self._custom.append(compiled)
         self.endInsertColumns()
         return idx
@@ -1029,7 +1054,7 @@ class EventTableModel(QAbstractTableModel):
         idx = self.custom_col_index(col_id)
         if idx is None:
             return
-        _CUSTOM_VALUES[col_id] = values
+        _set_custom(col_id, self, values)
         self._custom[idx - len(COLUMNS)] = compiled
         self.headerDataChanged.emit(Qt.Orientation.Horizontal, idx, idx)
         if self._events:
@@ -1041,7 +1066,7 @@ class EventTableModel(QAbstractTableModel):
             return
         self.beginRemoveColumns(QModelIndex(), idx, idx)
         del self._custom[idx - len(COLUMNS)]
-        _CUSTOM_VALUES.pop(col_id, None)
+        _drop_custom(col_id, self)
         self.endRemoveColumns()
 
     # Background haystack building runs in time slices: each slice stops after

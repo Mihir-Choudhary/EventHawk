@@ -141,7 +141,11 @@ def run_analysis(
                     "input_file_hashes": input_file_hashes,
                     "tier_boundaries": tier_bounds.as_dict(),
                     "drift_mild_threshold": cfg.drift_mild_threshold,
-                    "drift_significant_threshold": cfg.drift_significant_threshold}
+                    "drift_significant_threshold": cfg.drift_significant_threshold,
+                    # which inputs could not be read: left out here, so the CLI
+                    # could not name them (Gemini audit 4, GEM4-78)
+                    "failed_files": __import__("sentinel.analysis.parser",
+                                               fromlist=["last_failed_files"]).last_failed_files()}
 
     # ── Sigma pre-tagging (on raw events before normalization) ─────────────────
     _cb("Sigma pre-tagging", 0.10)

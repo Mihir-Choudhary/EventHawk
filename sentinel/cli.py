@@ -149,6 +149,15 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         return 1
     print()
 
+    # Nothing could be read: no report.  An empty one read as "nothing found"
+    # (Gemini audit 4, GEM4-78); the failures are named and the run fails.
+    failed = metrics.get("failed_files") or []
+    if failed and not metrics.get("events_scored", 0) and not metrics.get("events_raw_total", 0):
+        for path, why in failed:
+            logger.error("Could not read %s: %s", path, why)
+        logger.error("No input could be read: no report was written")
+        return 1
+
     # Load meta for report
     meta, _, _, _ = load_artifacts(baseline_dir)
 

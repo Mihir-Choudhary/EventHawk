@@ -978,6 +978,7 @@ class ArrowTableModel(QAbstractTableModel):
             (self._quick_where_sql,     self._quick_params),
             (self._record_id_where_sql, self._record_id_params),
         ]
+        all_parts = self._pivot_precedence(all_parts)
         active = [(sql, p) for sql, p in all_parts if sql and sql != "1=1"]
         if not active:
             result: tuple[str, list[Any]] = ("1=1", [])
@@ -1003,7 +1004,12 @@ class ArrowTableModel(QAbstractTableModel):
         # filter result and only re-orders it).
         _text_legs = [c for c in (self._text_search_cfg, self._quick_text_cfg)
                       if c.get("text_search")]
-        where_key = (where_sql, tuple(params), str(self._conditions_cfg),
+        _conds = self._conditions_cfg
+        if self._record_id_where_sql and self._record_id_where_sql != "1=1":
+            # A pivot shows exactly its events: no text term or field
+            # condition narrows it (GEM4-74; see _pivot_precedence).
+            _text_legs, _conds = [], {}
+        where_key = (where_sql, tuple(params), str(_conds),
                      str(_text_legs), self._sort_col, self._sort_asc)
         if where_key == self._last_where_key:
             return  # nothing changed — skip redundant dispatch
@@ -1017,7 +1023,7 @@ class ArrowTableModel(QAbstractTableModel):
         self._popup_base_gen = -1
         self._filter_thread.request(
             self._generation, where_sql, list(params),
-            self._conditions_cfg,
+            _conds,
             _text_legs,
             self._sort_col, self._sort_asc,
             noquick=self._combined_where_noquick(),
@@ -1045,9 +1051,22 @@ class ArrowTableModel(QAbstractTableModel):
     def popup_uses_base(self) -> bool:
         return getattr(self, "_popup_base", None) is not None
 
+    def _pivot_precedence(self, parts: list) -> list:
+        """A pivot (bookmarks, IOC, logon session: the record-ID layer) shows
+        exactly its events, inside the tab's own scope only, as Normal mode's
+        proxy does.  ANDed with a quick search or filter, "Filter to
+        Bookmarks" showed 1 of 2 bookmarks and a bookmark double-click an
+        empty grid (Gemini audit 4, GEM4-74).  The other layers are kept and
+        return when the pivot is cleared."""
+        rid = self._record_id_where_sql
+        if not rid or rid == "1=1":
+            return parts
+        return [parts[0], parts[-1]]           # the fixed scope first, the pivot last
+
     def _combined_where_noquick(self) -> "tuple[str, list]":
         parts = [(self._fixed_where_sql, self._fixed_params), (self._base_where_sql, self._base_params),
                  (self._text_where_sql, self._text_params), (self._record_id_where_sql, self._record_id_params)]
+        parts = self._pivot_precedence(parts)
         active = [(sql, p) for sql, p in parts if sql and sql != "1=1"]
         if not active:
             return "1=1", []
@@ -1214,11 +1233,14 @@ class ArrowTableModel(QAbstractTableModel):
             return "", []
         parts:  list[str] = []
         params: list      = []
-        for sql, p in (
+        layers = [
             (self._base_where_sql,      self._base_params),
             (self._text_where_sql,      self._text_params),
             (self._record_id_where_sql, self._record_id_params),
-        ):
+        ]
+        if self._record_id_where_sql and self._record_id_where_sql != "1=1":
+            layers = layers[-1:]          # the pivot alone, as the view (GEM4-74)
+        for sql, p in layers:
             if sql and sql != "1=1":
                 parts.append(f"({sql})")
                 params.extend(p)

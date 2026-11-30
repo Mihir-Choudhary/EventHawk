@@ -43,17 +43,35 @@ from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
+def _scrubbed(obj):
+    """*obj* with each lone UTF-16 surrogate written as the text \\uXXXX (the
+    exports' convention, output.exporters._scrub_surrogates).  orjson refuses
+    a lone surrogate, and the record was skipped in Juggernaut only; stored
+    this way it is valid JSON for orjson, DuckDB and the exports."""
+    from evtx_tool.output.exporters import _scrub_surrogates
+    return _scrub_surrogates(obj)
+
+
 try:
     import orjson as _orjson
 
     def _dumps_compact(obj) -> str:
-        return _orjson.dumps(obj).decode()
+        try:
+            return _orjson.dumps(obj).decode()
+        except TypeError:           # a lone surrogate (found reproducing GEM4-40)
+            return _orjson.dumps(_scrubbed(obj)).decode()
 except ImportError:      # optional; requirements.txt promises a stdlib fallback (Gemini 2-06)
     import json as _json_std
 
     def _dumps_compact(obj) -> str:
-        # Same text orjson writes: no spaces, non-ASCII kept.
-        return _json_std.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        # Same text orjson writes: no spaces, non-ASCII kept; a lone surrogate
+        # as \uXXXX text, as with orjson.
+        s = _json_std.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        try:
+            s.encode("utf-8")
+        except UnicodeEncodeError:
+            s = _json_std.dumps(_scrubbed(obj), separators=(",", ":"), ensure_ascii=False)
+        return s
 
 from evtx_tool.core.record_json import load_record, pick_payload, unwrap_system_scalars
 
@@ -815,11 +833,8 @@ def _hw_worker_stream(
         # A damaged FILE header with intact chunks: salvage them, stated as a
         # stream error naming the header (Gemini audit GEM-01).  No valid
         # chunk: an open error, as before.
-        from evtx_tool.core.chunk_salvage import read_chunk_index
-        try:
-            _has_chunks = bool(read_chunk_index(fpath)["valid"])
-        except Exception:
-            _has_chunks = False
+        from evtx_tool.core.chunk_salvage import has_salvageable_chunks
+        _has_chunks = has_salvageable_chunks(fpath)                 # GEM4-27
         if not _has_chunks:
             logger.warning("Cannot open EVTX %s: %s", fpath, exc)
             out_queue.put(("DONE", src, {

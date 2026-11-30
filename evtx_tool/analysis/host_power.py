@@ -468,5 +468,7 @@ class HostPower:
                         f"times are used."
                         for pa, pb, a5, b5 in conf if any(p[0] <= pa and pb <= p[1] for p in merged))
         return {"kind": "subtracted", "seconds": connected.total_seconds(), "downtime": down.total_seconds(),
+                # a restart among the subtracted periods (not only sleeps), GEM4-73
+                "restarted": any(m[4] == "down" for m in merged),
                 "note": (f"{fmt_secs(down)} subtracted: host was {downs}. "
                          f"Span {fmt_secs(total)} = " + " + ".join(parts) + "." + extra)}

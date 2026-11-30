@@ -1167,17 +1167,28 @@ class ProcessDossierWindow(QWidget):
             self.open_all()                         # opened for an event: the programs are listed too (G-2)
         self._notice.setVisible(False)
         self._pending_program = None
+        cur = self.current()
+        if cur is not None and cur.node.ref == ref:
+            self._context_summary(n)
+            self._update_panels()
+            self._select_in_list(ref)
+            return
+        # Viewing a process drops the ones ahead of it (as a browser does).
+        while self.tabs.count() > self.tabs.currentIndex() + 1:
+            self._close_quiet(self.tabs.count() - 1)
+        # One viewed before stays one tab, moved to the end: the newest step.
+        # Jumping back to its old place made A -> B -> C -> A leave Back
+        # disabled and Forward enabled, and Back never reached C (Gemini
+        # audit 4, GEM4-62).
         for i in range(self.tabs.count()):
             t = self.tabs.widget(i)
             if isinstance(t, DossierTab) and t.node.ref == ref:
-                self.tabs.setCurrentIndex(i)
+                self.tabs.tabBar().moveTab(i, self.tabs.count() - 1)
+                self.tabs.setCurrentWidget(t)
                 self._context_summary(n)
                 self._update_panels()
                 self._select_in_list(ref)
                 return
-        # Viewing a new process drops the ones ahead of it (as a browser does).
-        while self.tabs.count() > self.tabs.currentIndex() + 1:
-            self._close_quiet(self.tabs.count() - 1)
         while self.tabs.count() >= self.HISTORY:
             self._close_quiet(0)
         tab = DossierTab(self, n, self.tabs)

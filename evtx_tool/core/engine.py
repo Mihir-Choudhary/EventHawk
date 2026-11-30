@@ -87,11 +87,8 @@ def _worker_parse_file(task: dict) -> dict:
             # self-contained.  Salvage them, stated as a stream error naming
             # the header, rather than lose every record (Gemini audit GEM-01).
             # A file with no valid chunk stays an open error.
-            from evtx_tool.core.chunk_salvage import read_chunk_index
-            try:
-                _has_chunks = bool(read_chunk_index(filepath)["valid"])
-            except Exception:
-                _has_chunks = False
+            from evtx_tool.core.chunk_salvage import has_salvageable_chunks
+            _has_chunks = has_salvageable_chunks(filepath)          # GEM4-27
             if not _has_chunks:
                 raise
             parser, _open_exc = None, _exc
@@ -614,6 +611,8 @@ class ProcessingEngine:
 
         executor = _make_executor(workers)
         futures_to_file: dict[Future, str] = {}
+        _mem_gave_up = False     # pauses ran out under lasting memory pressure (GEM4-28)
+        _mem_warned = False      # its warning, once per run
 
         try:
             for filepath in files:
@@ -637,14 +636,24 @@ class ProcessingEngine:
                 # to the NEXT file: the file being submitted was never parsed,
                 # with no error or warning (Claude audit 4, L7-01: 129,206 of
                 # 130,028 events, "from 129 files").
+                # Once the pauses have run out, lasting pressure does not pause
+                # every later file again (3 x 2 s each, and the same warning
+                # once per file: Gemini audit 4, GEM4-28); it pauses again only
+                # after it has cleared.
                 mem_pauses = 0
-                while self._monitor.has_memory_pressure() and not self._stop_event.is_set():
+                if not self._monitor.has_memory_pressure():
+                    _mem_gave_up = False
+                while (not _mem_gave_up and self._monitor.has_memory_pressure()
+                       and not self._stop_event.is_set()):
                     mem_pauses += 1
                     if mem_pauses > 3:
                         # Proceed after the pauses -- warn but don't block forever
+                        _mem_gave_up = True
                         logger.warning("Memory pressure persists — proceeding anyway to avoid stalling")
-                        self.state.append_warning("RAM pressure persists — continuing with reduced throughput",
-                                                  benign=True)
+                        if not _mem_warned:
+                            _mem_warned = True
+                            self.state.append_warning(
+                                "RAM pressure persists — continuing with reduced throughput", benign=True)
                         break
                     logger.warning("Memory pressure — pausing submissions, collecting garbage (attempt %d/3)",
                                    mem_pauses)

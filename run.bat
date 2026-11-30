@@ -22,6 +22,9 @@ setlocal
 :: into separate words, and the cd and the GUI check came first).
 if /i "%~1"=="--cli" goto cli
 
+:: Relative paths are the caller's: say where that is before changing
+:: folder (Gemini audit 4, GEM4-91); the GUI resolves them there.
+set "EVENTHAWK_CALLER_CWD=%CD%"
 cd /d "%~dp0"
 
 py -3 --version >nul 2>&1
@@ -38,6 +41,13 @@ exit /b %errorlevel%
 py -3 --version >nul 2>&1
 if errorlevel 1 (
     echo ERROR: Python 3 was not found on PATH. Install Python 3.10+ and run install.bat. 1>&2
+    exit /b 1
+)
+:: The CLI's own packages, with an instruction instead of a traceback when
+:: they are missing (Gemini audit 4, GEM4-93).
+py -3 -c "import click, evtx, rich" >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: EventHawk's dependencies are not installed for this Python. Run install.bat first. 1>&2
     exit /b 1
 )
 :: Everything after the first --cli, unchanged (%* keeps , ; = and quotes).

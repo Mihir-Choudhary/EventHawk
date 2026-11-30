@@ -318,6 +318,23 @@ def _setup_gui_logging() -> None:
         pass  # non-fatal — logging still works without this
 
 
+def resolve_caller_paths(paths) -> list:
+    """Relative paths as the CALLER meant them: EventHawk.exe and run.bat
+    change to the app folder before starting the GUI, so ".\\case.evtx" was
+    looked for in the app folder (Gemini audit 4, GEM4-91).  They pass their
+    caller's folder in EVENTHAWK_CALLER_CWD; otherwise the current folder.
+    Absolute paths and options ("-...") are unchanged."""
+    base = os.environ.get("EVENTHAWK_CALLER_CWD") or os.getcwd()
+    out = []
+    for p in paths or []:
+        s = str(p)
+        if not s or s.startswith("-") or os.path.isabs(s):
+            out.append(s)
+        else:
+            out.append(os.path.abspath(os.path.join(base, s)))
+    return out
+
+
 def launch(initial_paths: list[str] | None = None) -> None:
     """
     Launch the PySide6 GUI. This must be called from the main process
@@ -325,6 +342,7 @@ def launch(initial_paths: list[str] | None = None) -> None:
     by ProcessPoolExecutor don't try to open windows.
     """
     _setup_gui_logging()
+    initial_paths = resolve_caller_paths(initial_paths)
 
     # Required for frozen executables (PyInstaller) + ProcessPoolExecutor on Windows
     multiprocessing.freeze_support()

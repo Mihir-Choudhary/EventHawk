@@ -59,6 +59,9 @@ class AnalysisRunner(QObject):
     component_progress = Signal(str, int)  # (component_name, pct)
     finished = Signal(object, object, object)
     error    = Signal(str)
+    # The worker ended because Stop was pressed: the window leaves
+    # "Stopping..." (Gemini audit 4, GEM4-29: nothing was emitted).
+    stopped  = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -201,6 +204,7 @@ class AnalysisRunner(QObject):
             if self._process is None or not self._process.is_alive():
                 self._poll_timer.stop()
                 self._cleanup()
+                self.stopped.emit()
                 return
             if time.monotonic() - self._cancel_ts > _CANCEL_GRACE_SEC:
                 logger.warning("Worker did not stop within %ss — terminating", _CANCEL_GRACE_SEC)
@@ -369,6 +373,7 @@ class AnalysisRunner(QObject):
         self._fallback_worker.progress.connect(self.progress)
         self._fallback_worker.finished.connect(self._on_fallback_finished)
         self._fallback_worker.error.connect(self.error)
+        self._fallback_worker.stopped.connect(self.stopped)
         self._fallback_worker.start()
 
     @Slot(object, object, object)
