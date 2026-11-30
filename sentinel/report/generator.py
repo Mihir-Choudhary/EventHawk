@@ -123,7 +123,10 @@ def generate_csv_report(
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     events_to_export = [e for e in scored_events if e.tier >= 3]
-    events_to_export.sort(key=lambda e: (e.tier, -e.composite))
+    # Most severe first: Tier 4 (critical) before Tier 3, then by score.  The
+    # ascending tier put Tier 3 ahead of the critical alerts (Gemini audit 4,
+    # GEM4-22).
+    events_to_export.sort(key=lambda e: (-e.tier, -e.composite))
 
     with _report_open(output_path, encoding="utf-8", newline="") as fh:
         # Formula-safe like every EventHawk CSV (user rule; Codex CK91-1), with

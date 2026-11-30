@@ -86,6 +86,11 @@ def _get_user(ev: dict) -> str:
         v = str(ed.get(k) or "").strip()
         if v and v != "-":          # "-" is "no account", never a user
             return v.lower()
+    # Sysmon's "DOMAIN\user": every Sysmon chain read users [] (Gemini
+    # audit 4, GEM4-13).  The name part, as the Security fields give it.
+    v = str(ed.get("User") or "").strip()
+    if v and v != "-":
+        return v.rsplit("\\", 1)[-1].lower()
     return ""
 
 
@@ -184,6 +189,13 @@ def _format_ts(ts: str) -> str:
 # dict lookups instead of O(n) list comprehensions over the full event list.
 # Events arrive pre-sorted by timestamp; sub-lists inherit that order (fix #4).
 
+@lru_cache(maxsize=65536)
+def _hk(raw) -> str:
+    """The host a correlation rule matches on (see _EventIndex)."""
+    from evtx_tool.analysis.host_power import host_key
+    return host_key(raw)
+
+
 class _EventIndex:
     """Pre-indexed view of the sorted event list for fast sub-list lookups."""
 
@@ -202,9 +214,13 @@ class _EventIndex:
         # 100-1000× smaller than the full event list.
         self.by_computer: dict[str, list[dict]] = defaultdict(list)
 
+        # Hosts by host_key (short name, case-folded): a Security log naming
+        # "HOST-A.corp.example" and a System log naming "host-a" were two
+        # hosts, so the cross-log rules found nothing (Gemini audit 4,
+        # GEM4-12).  Lookups go through _hk too.
         for ev in events:
             eid = ev.get("event_id", 0)
-            comp = ev.get("computer", "")
+            comp = _hk(ev.get("computer", ""))
             self.by_eid[eid].append(ev)
             self.by_computer_eid[(comp, eid)].append(ev)
             self.by_computer[comp].append(ev)
@@ -220,12 +236,16 @@ class _EventIndex:
 
     def get_by_computer_eid(self, computer: str, *eids: int) -> list[dict]:
         """Get events on a specific computer matching any of the given event IDs."""
+        computer = _hk(computer)
         if len(eids) == 1:
             return self.by_computer_eid.get((computer, eids[0]), [])
         result: list[dict] = []
         for eid in eids:
             result.extend(self.by_computer_eid.get((computer, eid), []))
         return result
+
+    def get_by_computer(self, computer: str) -> list[dict]:
+        return self.by_computer.get(_hk(computer), [])
 
 
 # ── LogonId Session Index ─────────────────────────────────────────────────────
@@ -583,6 +603,13 @@ def _rule_guid_process_tree(idx: _EventIndex, guid_idx: _GuidIndex) -> list[dict
             if _cg:
                 emitted.add(_cg)
 
+    # A chain whose events are all in another, larger chain of this rule is a
+    # repeat: an unlogged parent's chain holds the subtree already reported
+    # (5 of 7 real win7 chains were such subsets; Gemini audit 4, GEM4-14).
+    # Only strict subsets go, so every event stays in a chain.
+    _sets = [frozenset(id(e) for e in c.get("events") or ()) for c in chains]
+    chains = [c for i, c in enumerate(chains)
+              if not any(j != i and _sets[i] < _sets[j] for j in range(len(chains)))]
     return chains
 
 
@@ -666,17 +693,22 @@ def _rule_brute_force_success(idx: _EventIndex) -> list[dict]:
                 else:
                     break
             if len(window) >= 5:
-                last_fail_ts = max(ev["timestamp"] for ev in window)
-                # Look for 4624 success within 2 minutes after last failure
+                # A success after the fifth failure, within 2 minutes of the
+                # last failure BEFORE it.  "After the window's last failure"
+                # let one failure after the success cancel the whole chain
+                # (Gemini audit 4, GEM4-15).
                 # Perf fix #1: use index lookup instead of full scan
                 success_events = idx.get_by_computer_eid(computer, 4624)
-                matching_success = [
-                    ev for ev in success_events
-                    if _get_user(ev) == user
-                    and _ts_delta(last_fail_ts, ev["timestamp"]) <= 120
-                    and _ts_ge(ev["timestamp"], last_fail_ts)
-                ]
+                matching_success = []
+                for ev in success_events:
+                    if _get_user(ev) != user or not _ts_ge(ev["timestamp"], window[4]["timestamp"]):
+                        continue
+                    before = [f for f in window if _ts_ge(ev["timestamp"], f["timestamp"])]
+                    if len(before) >= 5 and _ts_delta(before[-1]["timestamp"], ev["timestamp"]) <= 120:
+                        matching_success.append(ev)
                 if matching_success:
+                    first_ok = min(matching_success, key=lambda e: e["timestamp"])
+                    window = [f for f in window if _ts_ge(first_ok["timestamp"], f["timestamp"])]
                     chain_events = window + matching_success
                     chains.append(_chain(
                         name        = "Brute Force -> Successful Logon",
@@ -1052,7 +1084,7 @@ def _rule_log_clearing(idx: _EventIndex) -> list[dict]:
     # Medium, one chain per host per burst of changes less than 10 minutes
     # apart, not one critical chain each (L5-02).
     def _prior(computer, ts):
-        return [ev for ev in idx.by_computer.get(computer, [])
+        return [ev for ev in idx.get_by_computer(computer)
                 if ev.get("event_id") not in (1102, 517, 4719)
                 and _is_security_channel(ev)
                 and _ts_delta(ev.get("timestamp", ""), ts) <= 1800

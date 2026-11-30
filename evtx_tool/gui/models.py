@@ -2081,20 +2081,20 @@ class EventFilterProxyModel(QSortFilterProxyModel):
             # "" is a host too (a log with a blank Computer): only None means
             # no host scope (Gemini audit 8-10: "" skipped the check).
             if self._session_computer is not None:
-                if (ev.get("computer") or "") != self._session_computer:
+                # One host in any form it is logged under (GEM4-18).
+                from evtx_tool.analysis.host_power import host_key as _hk
+                if _hk(ev.get("computer") or "") != _hk(self._session_computer):
                     return False
             ed = ev.get("event_data", {}) or {}
             # Check both fields independently — an event belongs to the session
             # if EITHER TargetLogonId OR SubjectLogonId matches.
             target_lid  = str(ed.get("TargetLogonId",  "") or "").strip()
             subject_lid = str(ed.get("SubjectLogonId", "") or "").strip()
+            sysmon_lid  = str(ed.get("LogonId", "") or "").strip()     # Sysmon (GEM4-17)
+            _ids = (target_lid, subject_lid, sysmon_lid)
             lids_match = (
-                target_lid == self._session_logon_id
-                or subject_lid == self._session_logon_id
-                or (self._session_linked_lid and (
-                    target_lid == self._session_linked_lid
-                    or subject_lid == self._session_linked_lid
-                ))
+                self._session_logon_id in _ids
+                or bool(self._session_linked_lid and self._session_linked_lid in _ids)
             )
             if not lids_match:
                 return False

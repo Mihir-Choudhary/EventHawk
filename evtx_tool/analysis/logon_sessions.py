@@ -64,15 +64,19 @@ def build_sessions(events: list[dict]) -> list[dict]:
         ts = ts.rstrip("Z").replace("T", " ").split(".")[0]
         return ts[:19]
 
+    # Sessions pair on the host key: a 4624 from "HOST-A" and its 4634 from
+    # "host-a" were two orphans (Gemini audit 4, GEM4-18).
+    from evtx_tool.analysis.host_power import host_key as _hkey
+
     def _latest_session(computer: str, lid: str, boot_epoch: int) -> dict | None:
-        sessions = raw.get((computer, lid), [])
+        sessions = raw.get((_hkey(computer), lid), [])
         for session in reversed(sessions):
             if session.get("boot_epoch") == boot_epoch:
                 return session
         return None
 
     def _new_session(computer: str, lid: str, boot_epoch: int) -> dict:
-        sessions = raw.setdefault((computer, lid), [])
+        sessions = raw.setdefault((_hkey(computer), lid), [])
         sess = {
             "session_key":    (computer, lid, len(sessions)),
             "logon":          None,
@@ -316,8 +320,11 @@ def build_sessions(events: list[dict]) -> list[dict]:
                 best["linked_session_key"] = sess.get("session_key")
 
     result: list[dict] = []
-    for (computer, lid), sessions in raw.items():
+    for (_hostkey, lid), sessions in raw.items():
         for idx, sess in enumerate(sessions):
+            # The host as its first event logged it (the dict key is the
+            # folded host key, GEM4-18).
+            computer = sess["session_key"][0]
             logon_ev  = sess.get("logon")
             logoff_ev = sess.get("logoff")
 

@@ -252,6 +252,13 @@ def _clean_user(user: str) -> str | None:
     return u
 
 
+def _sysmon_user(ed: dict) -> str | None:
+    """Sysmon's "DOMAIN/user" (backslash) as the bare name the Security fields give: it
+    was never read, so Sysmon IOCs had no user (Gemini audit 4, GEM4-13)."""
+    v = str(ed.get("User") or "").strip()
+    return _clean_user(v.rsplit("\\", 1)[-1]) if v else None
+
+
 def _get_user(ed: dict) -> str:
     """Return the first non-noise username found in event data."""
     for field in ("SubjectUserName", "TargetUserName", "UserName",
@@ -261,7 +268,7 @@ def _get_user(ed: dict) -> str:
             u = _clean_user(str(val))
             if u:
                 return u
-    return ""
+    return _sysmon_user(ed) or ""
 
 
 # ── Main extraction function ──────────────────────────────────────────────────
@@ -365,6 +372,9 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
                 u = _clean_user(str(val))
                 if u:
                     _a(st_users, u)
+        _su = _sysmon_user(ed)                 # Sysmon "User" (GEM4-13)
+        if _su:
+            _a(st_users, _su)
 
         # ── IP address fields ─────────────────────────────────────────────
         # Firewall (5156 / 5158 SourceAddress, DestAddress), RdpCoreTS 131

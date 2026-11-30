@@ -277,7 +277,7 @@ def export_pdf(
     ]
 
     meta_table_data = [[Paragraph(k, s_meta), Paragraph(v, s_body)] for k, v in meta_rows]
-    meta_table = Table(meta_table_data, colWidths=[4*cm, 12*cm])
+    meta_table = Table(meta_table_data, colWidths=[4*cm, 12*cm], splitInRow=1)
     meta_table.setStyle(TableStyle([
         ("BACKGROUND",  (0,0), (-1,-1), rl_colors.Color(0.97,0.97,1.0)),
         ("TEXTCOLOR",   (0,0), (0,-1),  rl_colors.Color(0.4,0.4,0.5)),
@@ -311,7 +311,8 @@ def export_pdf(
                 if sec.rows:
                     data = [[Paragraph(f"<b>{_x(h)}</b>", s_case) for h in sec.header]]
                     data += [[Paragraph(_x(c), s_case) for c in row] for row in sec.rows]
-                    t = Table(data, repeatRows=1, colWidths=[17 * cm / len(sec.header)] * len(sec.header))
+                    t = Table(data, repeatRows=1, colWidths=[17 * cm / len(sec.header)] * len(sec.header),
+                              splitInRow=1)   # a long note / command line spans pages (GEM4-08)
                     t.setStyle(TableStyle([
                         ("GRID", (0, 0), (-1, -1), 0.3, rl_colors.Color(0.8, 0.8, 0.85)),
                         ("BACKGROUND", (0, 0), (-1, 0), rl_colors.Color(0.93, 0.93, 0.97)),
@@ -471,7 +472,7 @@ def export_pdf(
             for tid, info in by_tech:
                 _tacs = ", ".join(sorted(info.get("tactics") or [info["tactic"]]))     # all its tactics (L5-11)
                 tech_data.append([tid, info["name"][:50], _tacs[:40], f"{info['count']:,}"])
-            tech_table = Table(tech_data, colWidths=[2.5*cm, 7*cm, 4*cm, 2*cm])
+            tech_table = Table(tech_data, colWidths=[2.5*cm, 7*cm, 4*cm, 2*cm], splitInRow=1)
             tech_table.setStyle(TableStyle([
                 ("BACKGROUND",  (0,0), (-1,0),  rl_colors.Color(*_C_ACCENT)),
                 ("TEXTCOLOR",   (0,0), (-1,0),  rl_colors.white),
@@ -514,7 +515,7 @@ def export_pdf(
                 [Paragraph(_x(chain["description"]), s_card_body)],
                 [Paragraph(f"Affected: {_x(computers)}  |  Users: {_x(users)}", s_card_meta)],
             ]
-            chain_table = Table(header_parts, colWidths=[17*cm])
+            chain_table = Table(header_parts, colWidths=[17*cm], splitInRow=1)
             bg_color = rl_colors.Color(
                 *{"critical": (0.3,0.05,0.05), "high": (0.3,0.15,0.02),
                   "medium": (0.15,0.1,0.0), "low": (0.05,0.1,0.2)}.get(sev, (0.05,0.1,0.2))
@@ -593,7 +594,7 @@ def export_pdf(
         event_data.append([Paragraph(_x(v), s_cell) for v in
                            (ts, eid, ev.get("level_name"), ev.get("computer"), ev.get("channel"), src)])
 
-    ev_table = Table(event_data, colWidths=[3.5*cm, 1.5*cm, 2*cm, 3.5*cm, 3.5*cm, 2.5*cm])
+    ev_table = Table(event_data, colWidths=[3.5*cm, 1.5*cm, 2*cm, 3.5*cm, 3.5*cm, 2.5*cm], splitInRow=1)
     ev_table.setStyle(TableStyle([
         ("BACKGROUND",  (0,0), (-1,0),  rl_colors.Color(*_C_ACCENT)),
         ("TEXTCOLOR",   (0,0), (-1,0),  rl_colors.white),

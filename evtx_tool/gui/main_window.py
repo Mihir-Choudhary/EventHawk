@@ -185,6 +185,33 @@ def _parse_aborted(stats: dict) -> bool:
                for v in (stats or {}).values())
 
 
+def _jm_logon_row_event(row) -> dict:
+    """A Juggernaut Logon Sessions row (source_file, record_id, event_id,
+    computer, timestamp_utc, event_data_json, channel, provider,
+    event_record_id) as the event dict the session builder reads.
+
+    event_record_id is Event Viewer's number: two excerpts of one log
+    renumber the header ids, so without it every session was doubled (Gemini
+    audit 4, GEM4-19: 31 sessions against 16; Normal fixed in L1-01)."""
+    import json as _json
+    src_file, rec_id, ev_id, computer, ts_utc, ed_json, channel, provider = row[:8]
+    try:
+        ed = _json.loads(ed_json) if ed_json else {}
+    except Exception:                                               # noqa: BLE001
+        ed = {}
+    return {
+        "event_id":    ev_id,
+        "computer":    computer or "",
+        "timestamp":   str(ts_utc or ""),
+        "event_data":  ed,
+        "channel":     channel or "",
+        "provider":    provider or "",
+        "_record_id":  rec_id,
+        "event_record_id": row[8] if len(row) > 8 else None,
+        "_source_file": src_file or "",
+    }
+
+
 def _relayout(model) -> None:
     """Tell the views a display-only change (time zone, precision) re-renders
     every row.  layoutChanged must follow layoutAboutToBeChanged: a filter
@@ -1636,6 +1663,13 @@ class _EventTableView(QTableView):
 
     empty_hint = None   # callable -> (icon_name, title, body) | None
     copy_handler = None  # callable: Ctrl+C copies the selected event
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        # Tab moves focus on; arrow keys move between cells.  With Qt's
+        # tabKeyNavigation, Tab cycled through the cells and the detail pane
+        # and analysis tabs could not be reached (Gemini audit 4, GEM4-05).
+        self.setTabKeyNavigation(False)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.matches(QKeySequence.StandardKey.Copy) and callable(self.copy_handler):
@@ -17384,7 +17418,7 @@ class MainWindow(QMainWindow):
         # sessions ran across reboots).
         _logon_sql = (
             f"SELECT source_file, record_id, event_id, computer, timestamp_utc, event_data_json, "
-            f"       channel, provider "
+            f"       channel, provider, event_record_id "
             f"FROM parquet_scan({shard_list}) "
             f"WHERE event_id IN (4624, 4634, 4647, 4672, 4688) "
             f"   OR (event_id = 4608 AND lower(channel) = 'security') "
@@ -17430,21 +17464,11 @@ class MainWindow(QMainWindow):
         events: list[dict] = []
         _lid_to_keys: dict[tuple[str, str], set] = {}   # (computer, lid) → set of (source_file, record_id)
 
-        for src_file, rec_id, ev_id, computer, ts_utc, ed_json, channel, provider in _rows:
-            try:
-                ed = _json.loads(ed_json) if ed_json else {}
-            except Exception:
-                ed = {}
-            events.append({
-                "event_id":    ev_id,
-                "computer":    computer or "",
-                "timestamp":   str(ts_utc or ""),
-                "event_data":  ed,
-                "channel":     channel or "",
-                "provider":    provider or "",
-                "_record_id":  rec_id,
-                "_source_file": src_file or "",
-            })
+        for _row in _rows:
+            _ev = _jm_logon_row_event(_row)
+            src_file, rec_id, ev_id, computer = _row[0], _row[1], _row[2], _row[3]
+            ed = _ev["event_data"]
+            events.append(_ev)
             if ev_id not in (4624, 4634, 4647, 4672, 4688):
                 continue                     # a start: a boundary, not a session event
             # Collect logon_id → composite key mapping
@@ -17510,22 +17534,21 @@ class MainWindow(QMainWindow):
                 _where_parts: list[str] = [
                     "("
                     "json_extract_string(event_data_json, '$.TargetLogonId') IN (?, ?) "
-                    "OR json_extract_string(event_data_json, '$.SubjectLogonId') IN (?, ?)"
+                    "OR json_extract_string(event_data_json, '$.SubjectLogonId') IN (?, ?) "
+                    "OR json_extract_string(event_data_json, '$.LogonId') IN (?, ?)"   # Sysmon (GEM4-17)
                     ")"
                 ]
-                _params: list[object] = [logon_id, _linked_lid, logon_id, _linked_lid]
+                _params: list[object] = [logon_id, _linked_lid, logon_id, _linked_lid, logon_id, _linked_lid]
             else:
                 _where_parts = [
                     "("
                     "json_extract_string(event_data_json, '$.TargetLogonId') = ? "
-                    "OR json_extract_string(event_data_json, '$.SubjectLogonId') = ?"
+                    "OR json_extract_string(event_data_json, '$.SubjectLogonId') = ? "
+                    "OR json_extract_string(event_data_json, '$.LogonId') = ?"   # Sysmon (GEM4-17)
                     ")"
                 ]
-                _params = [logon_id, logon_id]
-            if "computer" in (session_info or {}):
-                # A blank Computer is a host too (8-10): match it, NULL included.
-                _where_parts.append("coalesce(computer, '') = ?")
-                _params.append(_computer or "")
+                _params = [logon_id, logon_id, logon_id]
+            _host_scope = "computer" in (session_info or {})
             # timestamp_utc is stored as TEXT in the shards.  Comparing it with
             # a TIMESTAMP made DuckDB refuse the query ("Cannot compare values
             # of type VARCHAR and type TIMESTAMP") on every session with a time
@@ -17546,8 +17569,27 @@ class MainWindow(QMainWindow):
                     f"{_ts_sec} {'<=' if _end_inclusive else '<'} CAST(? AS TIMESTAMP)"
                 )
                 _params.append(_end_ts)
-            _where_sql = " AND ".join(_where_parts)
             _scan_sql  = f"parquet_scan({_shard_list_captured})"
+            if _host_scope:
+                # The session's host in every form it is logged under ("HOST-A",
+                # "host-a.corp.example"): the raw text missed half a session
+                # (Gemini audit 4, GEM4-18).  A blank Computer is a host too
+                # (8-10): matched, NULL included.
+                from evtx_tool.analysis.host_power import host_key as _hk
+                _want = _hk(_computer or "")
+                try:
+                    _hc = _duckdb.connect()
+                    try:
+                        _hvals = [r[0] for r in _hc.execute(
+                            f"SELECT DISTINCT coalesce(computer, '') FROM {_scan_sql}").fetchall()]
+                    finally:
+                        _hc.close()
+                    _forms = sorted({v for v in _hvals if _hk(v) == _want} | {_computer or ""})
+                except Exception:                                   # noqa: BLE001
+                    _forms = [_computer or ""]
+                _where_parts.append(f"coalesce(computer, '') IN ({', '.join('?' * len(_forms))})")
+                _params.extend(_forms)
+            _where_sql = " AND ".join(_where_parts)
 
             # ── Both phases run on the worker thread — main thread never blocks ──
             # Phase 1 (COUNT) emits count_ready; main thread slot decides whether

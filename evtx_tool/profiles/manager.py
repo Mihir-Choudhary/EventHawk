@@ -57,9 +57,20 @@ class ProfileManager:
     """
 
     def __init__(self, user_dir: str | Path | None = None):
-        self._user_dir = self._writable_user_dir(Path(user_dir) if user_dir else DEFAULT_USER_DIR)
+        self._user_dir = self._writable_user_dir(Path(user_dir) if user_dir else self._default_user_dir())
         self._cache: dict[str, dict] = {}
         self._load_all()
+
+    @staticmethod
+    def _default_user_dir() -> Path:
+        """./profiles if it already exists (profiles saved there stay), else
+        the per-user folder: ./profiles was created in whatever folder the
+        tool ran from, an evidence folder included (Gemini audit 4,
+        GEM4-24)."""
+        if DEFAULT_USER_DIR.is_dir():
+            return DEFAULT_USER_DIR
+        lad = os.environ.get("LOCALAPPDATA")
+        return Path(lad) / "EventHawk" / "profiles" if lad else DEFAULT_USER_DIR
 
     @staticmethod
     def _writable_user_dir(wanted: Path) -> "Path | None":

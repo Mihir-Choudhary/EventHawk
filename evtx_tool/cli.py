@@ -61,10 +61,12 @@ console = Console(legacy_windows=False, emoji=False)
 def _setup_logging(verbose: bool) -> None:
     # A read-only working folder: the per-user folder, else console only
     # (Gemini audit 11-05: it crashed).
+    # The per-user folder first: run from an evidence folder, the log went
+    # into it as ./evtx_tool_logs (Gemini audit 4, GEM4-24).
     handlers = []
-    for log_dir in (Path("evtx_tool_logs"),
-                    Path(os.environ.get("LOCALAPPDATA", "")) / "EventHawk" / "logs"
-                    if os.environ.get("LOCALAPPDATA") else None):
+    for log_dir in (Path(os.environ.get("LOCALAPPDATA", "")) / "EventHawk" / "logs"
+                    if os.environ.get("LOCALAPPDATA") else None,
+                    Path("evtx_tool_logs")):
         if log_dir is None:
             continue
         try:

@@ -153,7 +153,13 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     meta, _, _, _ = load_artifacts(baseline_dir)
 
     report_path = Path(args.report) if args.report else None
-    report = generate_report(scored, metrics, meta, report_path)
+    if report_path is not None and report_path.suffix.lower() == ".csv":
+        # A .csv report was written as JSON (Gemini audit 4, GEM4-22).
+        from sentinel.report.generator import generate_csv_report
+        generate_csv_report(scored, metrics, meta, report_path)
+        report = generate_report(scored, metrics, meta, None)
+    else:
+        report = generate_report(scored, metrics, meta, report_path)
 
     t4 = metrics.get("tier4_critical", 0)
     t3 = metrics.get("tier3_highlight", 0)

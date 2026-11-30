@@ -330,14 +330,32 @@ class AnalysisTab(QWidget):
         if metrics.get("sigma"):
             self._log(metrics["sigma"].get("summary", ""))
 
+        # Files that could not be read: a green "Done" hid them, and with
+        # none read the status blamed the event IDs (Gemini audit 4, GEM4-21;
+        # the CLI exits 1 for this).
+        failed = list(metrics.get("failed_files") or [])
+        _incomplete = ""
+        if failed:
+            for f in failed:
+                path, why = (f[0], f[1]) if isinstance(f, (list, tuple)) and len(f) > 1 else (f, "")
+                self._log(f"ERROR: could not read {path}" + (f": {why}" if why else ""))
+            _incomplete = f"Incomplete — {len(failed)} file(s) could not be read. "
+            show_blocking(self, QMessageBox.Icon.Warning, "Analysis incomplete",
+                          f"{len(failed)} input file(s) could not be read, so the results do not cover them. "
+                          "See the log for the files and why.")
+
         # B25: Legitimate completion with 0 scored events — inform user
         if not scored:
             raw_total = metrics.get("events_raw_total", 0)
             self._progress_bar.setValue(100)
-            self._status_label.setText(
-                f"Done — {raw_total} events parsed, 0 process-creation events scored. "
-                "Ensure target files contain Security EID 4688 or Sysmon EID 1."
-            )
+            if failed and not raw_total:
+                self._status_label.setText(_incomplete + "No events could be read.")
+            else:
+                self._status_label.setText(
+                    _incomplete +
+                    f"Done — {raw_total} events parsed, 0 process-creation events scored. "
+                    "Ensure target files contain Security EID 4688 or Sysmon EID 1."
+                )
             self._log(
                 f"Analysis complete: {raw_total} raw events but 0 process-creation events. "
                 "No results to display."
@@ -351,6 +369,7 @@ class AnalysisTab(QWidget):
         t4 = metrics.get("tier4_critical", 0)
         t3 = metrics.get("tier3_highlight", 0)
         self._status_label.setText(
+            _incomplete +
             f"Done — {metrics.get('events_scored', 0)} events scored, "
             f"Tier4={t4}, Tier3={t3}"
         )

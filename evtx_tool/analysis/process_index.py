@@ -32,6 +32,7 @@ SourceProcessGuid / TargetProcessGuid; lookups ignore case.  Sysmon 6 and
 """
 from __future__ import annotations
 
+import ntpath
 import os
 from collections import Counter
 from dataclasses import dataclass, field
@@ -599,6 +600,13 @@ def build(core_events, activity_events=None, names=None) -> ProcessIndex:
         if ppid is None:
             continue
         cands = [c for c in idx.alive(n.host, ppid, n.start) if c.ref != n.ref and not c.placeholder]
+        # The parent image the child recorded has to match: by PID alone a
+        # child of services.exe was attached to an older cmd.exe that had held
+        # the PID (Gemini audit 4, GEM4-16).  No recorded image: as before.
+        _pb = ntpath.basename(pimg.strip().strip('"')).lower() if pimg else ""
+        if _pb:
+            cands = [c for c in cands
+                     if not getattr(c, "image", "") or ntpath.basename(str(c.image)).lower() == _pb]
         if len(cands) == 1:
             n.parent_ref, n.inferred = cands[0].ref, True
         elif len(cands) > 1:
