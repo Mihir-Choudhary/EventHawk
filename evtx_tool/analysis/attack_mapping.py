@@ -77,6 +77,8 @@ ATTACK_MAP: dict[int, list[dict]] = {
 
     # ── Defense Evasion ─────────────────────────────────────────────────────
     1102: [{"tactic": "Defense Evasion",      "tid": "T1070.001", "name": "Indicator Removal: Clear Windows Event Logs"}],
+    # System 104: a log other than Security was cleared (Gemini audit 4, GEM4-11).
+    104:  [{"tactic": "Defense Evasion",      "tid": "T1070.001", "name": "Indicator Removal: Clear Windows Event Logs"}],
     517:  [{"tactic": "Defense Evasion",      "tid": "T1070.001", "name": "Indicator Removal: Clear Windows Event Logs"}],
     4719: [{"tactic": "Defense Evasion",      "tid": "T1562.002", "name": "Impair Defenses: Disable Windows Event Logging"}],
     4946: [{"tactic": "Defense Evasion",      "tid": "T1562.004", "name": "Impair Defenses: Disable or Modify System Firewall"}],
@@ -181,6 +183,7 @@ def get_attack_tags(event_id: int, provider: str = "") -> list[dict]:
 # Providers that define the mapped Event IDs outside the Security range.
 _EID_PROVIDER: dict[int, tuple] = {
     1102: ("eventlog",),                      # Security log cleared
+    104:  ("eventlog",),                      # another log cleared (System channel)
     517:  ("security",),                      # legacy (pre-Vista) Security log cleared
     7045: ("service control manager",),
     7040: ("service control manager",),

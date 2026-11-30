@@ -825,8 +825,24 @@ def norm_profile_groups(groups) -> "list[tuple[frozenset, tuple, tuple]]":
         ids = frozenset(int(e) for e in (g.get("event_ids") or ()))
         srcs = tuple(str(s).lower() for s in (g.get("sources") or ()))
         chans = tuple(str(c).lower() for c in (g.get("channels") or ()))
-        out.append((ids, srcs, chans))
+        out.append((ids, srcs, chans, group_extra(g)))
     return out
+
+
+_GROUP_EXTRA_KEYS = ("levels", "computers", "users", "conditions")
+
+
+def group_extra(g: dict) -> "dict | None":
+    """A profile's own levels / computers / users / conditions, as a filter
+    config that applies inside its group only.  They were merged into the
+    whole filter, so one profile's condition removed every other profile's
+    events: "4624" with "4688 + CommandLine contains powershell" showed no
+    4624 (Gemini audit 4, GEM4-04).  None when the profile has none."""
+    ex = {k: list(g.get(k)) for k in _GROUP_EXTRA_KEYS if g.get(k)}
+    if not ex:
+        return None
+    ex["case_sensitive"] = bool(g.get("case_sensitive"))
+    return ex
 
 
 def profile_sets(fc: dict) -> "list[list[tuple]]":
@@ -844,16 +860,22 @@ def profile_sets(fc: dict) -> "list[list[tuple]]":
     return out
 
 
-def profile_groups_match(event_id, provider: str, channel: str, groups) -> bool:
-    """True if the event matches one normalised group (see norm_profile_groups)."""
+def profile_groups_match(event_id, provider: str, channel: str, groups, event: "dict | None" = None) -> bool:
+    """True if the event matches one normalised group (see norm_profile_groups).
+    A group's own levels / computers / users / conditions (group_extra) are
+    checked on *event*; without the event such a group cannot be confirmed."""
     prov = (provider or "").lower()
     chan = (channel or "").lower()
-    for ids, srcs, chans in groups:
+    for g in groups:
+        ids, srcs, chans = g[0], g[1], g[2]
+        extra = g[3] if len(g) > 3 else None
         if ids and event_id not in ids:
             continue
         if srcs and not any(s in prov or s in chan for s in srcs):
             continue
         if chans and not any(c in chan for c in chans):
+            continue
+        if extra is not None and (event is None or not passes_filter(event, extra)):
             continue
         return True
     return False
@@ -865,7 +887,7 @@ def passes_filter(event: dict, fc: dict) -> bool:
     # Applied profiles: one of them must match as a whole.
     for _groups in profile_sets(fc):
         if not profile_groups_match(event.get("event_id"), event.get("provider", ""),
-                                    event.get("channel", ""), _groups):
+                                    event.get("channel", ""), _groups, event):
             return False
 
     # Event ID include list
@@ -1255,7 +1277,7 @@ def compile_filter(fc: dict) -> Callable[[dict], bool]:
     # Applied profiles: one of them must match as a whole.
     for _groups in profile_sets(fc):
         checks.append(lambda ev, _g=_groups: profile_groups_match(
-            ev.get("event_id"), ev.get("provider", ""), ev.get("channel", ""), _g))
+            ev.get("event_id"), ev.get("provider", ""), ev.get("channel", ""), _g, ev))
 
     # Event ID include
     if fc.get("event_ids"):
@@ -1447,8 +1469,9 @@ def build_combined_filter(base_filter: dict, profiles: list[dict]) -> dict:
     Each profile's event IDs, sources and channels stay together as one group
     in ``profile_groups``: an event passes when it matches one profile as a
     whole (see norm_profile_groups).  The base filter's own restrictions apply
-    on top (AND).  The other profile fields (computers, users, levels,
-    conditions) are merged as before and apply to every event.
+    on top (AND).  A profile's computers, users, levels and conditions apply
+    inside its own group (group_extra): merged into the whole filter, one
+    profile's condition hid the other profiles' events (GEM4-04).
     """
     if not profiles:
         return base_filter
@@ -1461,17 +1484,17 @@ def build_combined_filter(base_filter: dict, profiles: list[dict]) -> dict:
     case_sensitive = False
 
     for p in profiles:
-        groups.append({
+        g = {
             "event_ids": [int(e) for e in (p.get("event_ids") or [])],
             "sources":   list(p.get("sources") or []),
             "channels":  list(p.get("channels") or []),
-        })
-        all_computers.extend(p.get("computers", []))
-        all_users.extend(p.get("users", []))
-        all_levels.extend(p.get("levels", []))
-        all_conditions.extend(p.get("conditions", []))
-        if p.get("case_sensitive"):
-            case_sensitive = True
+        }
+        for _k in _GROUP_EXTRA_KEYS:
+            if p.get(_k):
+                g[_k] = list(p.get(_k))
+        if p.get("case_sensitive") and any(g.get(_k) for _k in _GROUP_EXTRA_KEYS):
+            g["case_sensitive"] = True
+        groups.append(g)
 
     combined = base_filter.copy()
     # Profiles the base filter already held (a loaded saved filter) keep

@@ -172,6 +172,9 @@ def _swap_in(staged: list, tag: str) -> None:
     """Move every (temporary, final) pair into place together, or none."""
     moved_aside = []                                # (final, backup)
     placed = []
+    from evtx_tool.output.exporters import _refuse_evtx_destination
+    for _t, final in staged:
+        _refuse_evtx_destination(final)             # never over an event log (GEM4-07)
     try:
         for _t, final in staged:
             if os.path.exists(final):

@@ -110,6 +110,19 @@ def _is_filtered(ev: dict, rule: dict) -> bool:
 # that deduplication (by tactic+tid) retains the highest-confidence tag.
 # ---------------------------------------------------------------------------
 
+# The ways a 7045 ImagePath names the Windows or Program Files folders.  The
+# quoted, \SystemRoot\, relative "system32\" and "\??\" forms Windows itself
+# writes were missed, so 38 of 42 HIGH "Non-System Path" tags on the corpus
+# were Windows drivers and services (Gemini audit 4, GEM4-09).
+_SYSTEM_IMAGE_PREFIXES = (
+    "c:\\windows\\", "%systemroot%\\", "%windir%\\",
+    "c:\\program files\\", "c:\\program files (x86)\\",
+    '"c:\\windows\\', '"%systemroot%\\', '"%windir%\\',
+    '"c:\\program files\\', '"c:\\program files (x86)\\',
+    "\\systemroot\\", "system32\\", "syswow64\\",
+    "\\??\\c:\\windows\\", "\\??\\c:\\program files\\", "\\??\\c:\\program files (x86)\\",
+)
+
 _SIGMA_RULES: list[dict] = [
 
     # ═══════════════════════════════════════════════════════════════════════
@@ -566,8 +579,7 @@ _SIGMA_RULES: list[dict] = [
         "selection": {
             "event_id": "7045",
             "ImagePath_startswith_any": [
-                "c:\\windows\\", "%systemroot%\\", "%windir%\\",
-                "c:\\program files\\", "c:\\program files (x86)\\",
+                *_SYSTEM_IMAGE_PREFIXES,
             ],
         },
         "condition": "selection",
@@ -581,8 +593,7 @@ _SIGMA_RULES: list[dict] = [
         "selection": {"event_id": "7045"},
         "filter_any": [
             {"ImagePath_startswith_any": [
-                "c:\\windows\\", "%systemroot%\\", "%windir%\\",
-                "c:\\program files\\", "c:\\program files (x86)\\",
+                *_SYSTEM_IMAGE_PREFIXES,
             ]},
         ],
         "condition": "selection and not filter",
@@ -644,8 +655,11 @@ _SIGMA_RULES: list[dict] = [
             {"TicketEncryptionType_is_any": ["0x17", "0x18", "23", "24"]},
         ],
         "condition": "selection and not filter",
-        "tags": [{"tactic": "Credential Access", "tid": "T1558.003",
-                  "name": "Steal or Forge Kerberos Tickets: Kerberoasting"}],
+        # An AES service ticket is the normal request, not Kerberoasting:
+        # every non-RC4 ticket on the samples was tagged (Gemini audit 4,
+        # GEM4-10).  The rule still matches, so the static map does not tag
+        # it either; it adds no tag.
+        "tags": [],
         "confidence": "medium",
     },
 ]

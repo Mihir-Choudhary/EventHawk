@@ -322,6 +322,24 @@ class _LogonSessionIndex:
                 sess = _get(k)
                 if sess["logon"] is not None:
                     sess = _new(k)          # LogonId reused: a new session
+                elif sess["privs"] or sess["procs"] or sess["logoff"]:
+                    # Events under this LogonId came before this logon: they
+                    # belong to an earlier session whose logon is not in the
+                    # logs, not to this one -- a 4688 five minutes before the
+                    # 4624 was chained as "logon -> process" (Gemini audit 4,
+                    # GEM4-01).  Events in the logon's own second (Windows
+                    # writes its 4672 then) move with it.
+                    old = sess
+                    sess = _new(k)
+                    t_on = _ts(ev.get("timestamp", ""))
+                    for kind in ("privs", "procs"):
+                        keep, move = [], []
+                        for x in old[kind]:
+                            t_x = _ts(x.get("timestamp", ""))
+                            same = (t_on is not None and t_x is not None
+                                    and abs((t_on - t_x).total_seconds()) <= 1.0)
+                            (move if same else keep).append(x)
+                        old[kind], sess[kind] = keep, move
                 sess["logon"] = ev
             elif eid in (4672, 4688):
                 sess = _get(k)
@@ -1005,6 +1023,28 @@ def _rule_log_clearing(idx: _EventIndex) -> list[dict]:
         ev for ev in idx.get_by_eid(1102, 517, 4719)
         if _is_security_channel(ev)
     ]
+    # System 104 (Microsoft-Windows-Eventlog): another log was cleared --
+    # System, Application or an operational one.  Ignored before (Gemini
+    # audit 4, GEM4-11).
+    sys_clears = [
+        ev for ev in idx.get_by_eid(104)
+        if str(ev.get("channel") or "").strip().lower() == "system"
+        and "eventlog" in str(ev.get("provider") or "").lower()
+    ]
+    for clr in sys_clears:
+        ed = clr.get("event_data") or {}
+        which = str(ed.get("Channel") or ed.get("param2") or "").strip() or "a log (its name is not logged)"
+        chains.append(_chain(
+            name        = "Log Clearing / Audit Policy Change (Evidence Tampering)",
+            tactic      = "Defense Evasion",
+            severity    = "critical",
+            description = (
+                f"System event 104 on {clr.get('computer', '')}: {which} was cleared"
+                + (f" by {ed.get('SubjectUserName')}" if ed.get("SubjectUserName") else "")
+                + ". Attackers clear logs to remove forensic evidence."
+            ),
+            events      = [clr],
+        ))
 
     # Every 1102 / 517 is reported: a cleared log BEGINS with the clear, so
     # requiring earlier activity hid 56 of 69 real clears (Claude audit 4,

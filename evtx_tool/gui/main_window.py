@@ -11587,7 +11587,14 @@ class MainWindow(QMainWindow):
         # One physical file once: Windows paths are case-insensitive, and a
         # file added as "C:\x\a.evtx" and "C:\X\A.EVTX" (or inside an added
         # folder too) was parsed twice (Codex audit 4, C1-M01).
-        _key = lambda s: os.path.normcase(os.path.abspath(s))        # noqa: E731
+        # realpath: the same file reached through a directory junction or a
+        # symlink was parsed twice, doubling every count (Gemini audit 4,
+        # GEM4-02).
+        def _key(s):
+            try:
+                return os.path.normcase(os.path.realpath(s))
+            except (OSError, ValueError):
+                return os.path.normcase(os.path.abspath(s))
         for i in range(self._file_list.count()):
             raw = self._file_list.item(i).data(Qt.ItemDataRole.UserRole)
             pp = Path(self._normalize_path(raw))
@@ -13521,15 +13528,25 @@ class MainWindow(QMainWindow):
                 qf["value"] for qf in _col_qfs if qf.get("include", True)
             }
 
+            # Normal mode stores quick-filter values lowercased (they match
+            # case-insensitively): compared as typed, a reopened popup showed
+            # nothing ticked and OK emptied the grid (Gemini audit 4, GEM4-03).
+            # Juggernaut keeps the case.
+            if _qf_src is None:
+                _fold = lambda v: str(v).lower()                      # noqa: E731
+                _included_vals = {_fold(v) for v in _included_vals}
+                _excluded_vals = {_fold(v) for v in _excluded_vals}
+            else:
+                _fold = lambda v: v                                   # noqa: E731
             if _included_vals:
                 # Include-mode: only checked values are the included ones.
                 for chk in popup._checkboxes:
                     val = chk.property("filter_value")
-                    chk.setChecked(val in _included_vals)
+                    chk.setChecked(_fold(val) in _included_vals)
             elif _excluded_vals:
                 # Exclude-mode: uncheck the excluded values, leave others checked.
                 for chk in popup._checkboxes:
-                    if chk.property("filter_value") in _excluded_vals:
+                    if _fold(chk.property("filter_value")) in _excluded_vals:
                         chk.setChecked(False)
 
         popup.filterApplied.connect(self._on_col_filter_applied)

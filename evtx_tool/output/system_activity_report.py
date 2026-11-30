@@ -342,12 +342,25 @@ def _logo_data_uri() -> str:
 
 def write_html_report(path: str, result: dict, events=None, digits: int = 0) -> dict:
     """Write the report; returns counts for the confirmation message."""
+    # Never over an event log, and no half-written file left behind: it
+    # bypassed the export guard, so an .evtx name (or a log renamed) was
+    # replaced by HTML; a lone surrogate crashed and left ".part" (Gemini
+    # audit 4, GEM4-07).
+    from evtx_tool.output.exporters import _refuse_evtx_destination
+    _refuse_evtx_destination(path)
     doc = render_html(result, events, digits)
     tmp = path + ".part"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(doc)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8", errors="backslashreplace", newline="\n") as fh:
+            fh.write(doc)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return {"periods": len(result.get("rows", [])), "moments": len(result.get("points", [])),
-            "bytes": len(doc.encode("utf-8"))}
+            "bytes": len(doc.encode("utf-8", "backslashreplace"))}
 
 

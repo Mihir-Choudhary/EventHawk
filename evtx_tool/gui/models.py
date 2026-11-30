@@ -912,6 +912,14 @@ class EventTableModel(QAbstractTableModel):
                 key_fn = lambda ev, _v=vals: (lambda s: (not s, s.lower()))(_v.get(id(ev), ""))  # noqa: E731
         if key_fn is None:
             return
+        # A field present with the value None (salvaged or damaged records)
+        # raised TypeError on Event ID, Timestamp and Record Number (Gemini
+        # audit 4, GEM4-06): empty values sort together, after the others.
+        _raw_key = key_fn
+
+        def key_fn(ev, _k=_raw_key):
+            v = _k(ev)
+            return (True, 0) if v is None else (False, v)
 
         self.layoutAboutToBeChanged.emit()
         reverse = (order == Qt.SortOrder.DescendingOrder)
@@ -2175,7 +2183,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
             except (TypeError, ValueError):
                 _eid = None
             for _groups in self._adv_profile_groups:
-                if not profile_groups_match(_eid, ev.get("provider", ""), ev.get("channel", ""), _groups):
+                if not profile_groups_match(_eid, ev.get("provider", ""), ev.get("channel", ""), _groups, ev):
                     return False
 
         # ── Source (provider + channel) — pre-lowered sets ──────────────────

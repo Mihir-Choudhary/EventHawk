@@ -109,11 +109,20 @@ def _collect_evtx_files(paths: list[str], recursive: bool = True) -> list[str]:
                     f"skipped (not .evtx files)[/yellow]")
         else:
             console.print(f"[yellow]Warning: {p} not found or not an EVTX file[/yellow]")
+    # One physical file once: a path written in another case, or reached
+    # through a junction or symlink, was parsed twice and every count doubled
+    # (Gemini audit 4, GEM4-26; the GUI's C1-M01 / GEM4-02).
+    def _key(f):
+        try:
+            return os.path.normcase(os.path.realpath(f))
+        except (OSError, ValueError):
+            return os.path.normcase(os.path.abspath(f))
     seen: set[str] = set()
     result: list[str] = []
     for f in files:
-        if f not in seen:
-            seen.add(f)
+        k = _key(f)
+        if k not in seen:
+            seen.add(k)
             result.append(f)
     return result
 

@@ -749,7 +749,9 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
     from evtx_tool.core.filters import profile_sets
     for _set in profile_sets(fc):        # one group of every set (core.filters)
         alts: list[str] = []
-        for ids, srcs, chans in _set:
+        for _g in _set:
+            ids, srcs, chans = _g[0], _g[1], _g[2]
+            _extra = _g[3] if len(_g) > 3 else None
             parts: list[str] = []
             if ids:
                 parts.append(f"event_id IN ({', '.join('?' * len(ids))})")
@@ -762,6 +764,13 @@ def filter_config_to_sql(fc: dict) -> tuple[str, list[Any]]:
             if chans:
                 parts.append("(" + " OR ".join("channel ILIKE ? ESCAPE '\\'" for _ in chans) + ")")
                 params.extend(f"%{_escape_like(c)}%" for c in chans)
+            if _extra:
+                # The profile's own levels / computers / users / conditions,
+                # inside its group (Gemini audit 4, GEM4-04).
+                _xw, _xp = filter_config_to_sql(_extra)
+                if _xw and _xw != "1=1":
+                    parts.append(f"({_xw})")
+                    params.extend(_xp)
             alts.append("(" + " AND ".join(parts) + ")" if parts else "(1=1)")
         clauses.append("(" + " OR ".join(alts) + ")")
 
