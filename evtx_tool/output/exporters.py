@@ -1575,7 +1575,9 @@ def export_html(
                 "filters and search cover every event once loading finishes.</div>\n")
         f.write("<table>\n<thead><tr>")
         col_headers = [
-            ("#", False), ("Timestamp", True), ("EventID", True), ("Level", True),
+            # UTC, said: a case pack's header names the display zone, and the
+            # times read as that zone's (Claude audit 4, L6-11).
+            ("#", False), ("Timestamp (UTC)", True), ("EventID", True), ("Level", True),
             ("Channel", True), ("Computer", True), ("Source", True),
             *[(_esc(t), True) for t in _cc_titles],
             ("ATT&amp;CK", True), ("&nbsp;", False),

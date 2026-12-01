@@ -588,7 +588,7 @@ def export_pdf(
                             color=rl_colors.Color(*_C_HEADER)))
     story.append(Spacer(1, 0.2*cm))
 
-    event_data = [["Timestamp", "EventID", "Level", "Computer", "Channel", "Source"]]
+    event_data = [["Timestamp (UTC)", "EventID", "Level", "Computer", "Channel", "Source"]]   # L6-11
     for ev in display_events:
         # Whole values, wrapped (they were cut at 12-22 characters with no
         # marker); a missing field (None, e.g. a record with no Channel) is "".

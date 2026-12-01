@@ -46,7 +46,10 @@ class V2BusyDialog(QDialog):
         root.addWidget(bar)
         row = QHBoxLayout()
         self.elapsed = QLabel("")
-        self.elapsed.setStyleSheet(scale_qss("font-size: 8pt; color: gray;"))
+        # The theme's dim text: "gray" was 3.5:1 on the light background
+        # (Claude audit 4, L7-09).
+        from .theme import COLORS
+        self.elapsed.setStyleSheet(scale_qss(f"font-size: 8pt; color: {COLORS['text_dim']};"))
         row.addWidget(self.elapsed, 1)
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.clicked.connect(self._cancel)

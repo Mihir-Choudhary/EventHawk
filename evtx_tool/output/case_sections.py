@@ -74,7 +74,7 @@ def build(case, ctx=None, coverage_lines=None, sysmon: str | None = None) -> Cas
     secs.append(Section("Case", header=["Field", "Value"], rows=[
         ["Case", case.name], ["Analyst", case.analyst or "not set"], ["Created (UTC)", case.created],
         ["Updated (UTC)", case.updated], ["EventHawk version", case.eventhawk_version or "unknown"],
-        ["Time zone setting", case.timezone], ["Input files", inputs],
+        ["Time zone setting", f"{case.timezone} (the app's display zone; the times in this pack are UTC)"], ["Input files", inputs],
         ["Analyses run", ", ".join(case.analyses) or "not recorded"],
         ["Sysmon events in the loaded logs", sysmon or "Unavailable (coverage was not worked out)"],
         ["Data coverage", case.coverage or "see Limits"]]))

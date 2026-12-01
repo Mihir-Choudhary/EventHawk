@@ -10539,7 +10539,8 @@ class MainWindow(QMainWindow):
         self._btn_detail_full = QPushButton("Full")
         self._btn_detail_full.setCheckable(True)
         self._btn_detail_full.setChecked(True)    # Full is the default
-        self._btn_detail_full.setToolTip("Full: every field of the event, its description and the XML")
+        # No XML is shown in the pane (Claude audit 4, L7-10).
+        self._btn_detail_full.setToolTip("Full: the event's description, System fields and data fields")
         self._btn_detail_mode = QPushButton("Brief")
         self._btn_detail_mode.setCheckable(True)
         self._btn_detail_mode.setChecked(False)
@@ -10600,7 +10601,7 @@ class MainWindow(QMainWindow):
         self._detail_browser = QTextBrowser()
         self._detail_browser.setOpenLinks(False)
         self._detail_browser.setPlaceholderText(
-            "Select an event to see its fields, description and XML here.")
+            "Select an event to see its description and fields here.")
         layout.addWidget(self._detail_browser)
         return w
 
@@ -11599,6 +11600,10 @@ class MainWindow(QMainWindow):
         ("Ctrl+Shift+A", "Show / hide the analysis panel (ATT&CK, IOCs, Chains, Bookmarks)"),
         ("Ctrl+S", "Export events"),
         ("Ctrl+/", "This list"),
+        # The text-size keys, as the docs list them (Claude audit 4, L7-10).
+        ("Ctrl++ / Ctrl+=", "Larger text"),
+        ("Ctrl+-", "Smaller text"),
+        ("Ctrl+0", "Default text size"),
         ("Ctrl+Q", "Exit"),
     )
 
@@ -15625,8 +15630,8 @@ class MainWindow(QMainWindow):
                 if isinstance(file_state.model, EventTableModel):   # a chain tab
                     total = file_state.model.event_count()
                     shown = file_state.proxy.rowCount()
-                    self._lbl_count.setText(f"{total:,} events" if total == shown
-                                            else f"{shown:,} / {total:,} events")
+                    self._lbl_count.setText(f"{total:,} {_evw(total)}" if total == shown
+                                            else f"{shown:,} / {total:,} {_evw(total)}")
                     return
                 shown = file_state.model._total_rows
                 try:
@@ -15635,17 +15640,17 @@ class MainWindow(QMainWindow):
                     logger.warning("per-file tab total could not be counted", exc_info=True)
                     total = None
                 if total is None:
-                    self._lbl_count.setText(f"{shown:,} events (file total unavailable)")
+                    self._lbl_count.setText(f"{shown:,} {_evw(shown)} (file total unavailable)")
                 else:
-                    self._lbl_count.setText(f"{total:,} events" if shown == total
-                                            else f"{shown:,} / {total:,} events")
+                    self._lbl_count.setText(f"{total:,} {_evw(total)}" if shown == total
+                                            else f"{shown:,} / {total:,} {_evw(total)}")
                 return
             n = self._hw_model.total_event_count()
             # Shown / total when a filter is active, as in Normal mode.  The
             # label used to give the unfiltered total under every filter, so a
             # filtered (or un-filtered) view never showed in the count.
             shown = getattr(self._hw_model, "_total_rows", n)
-            self._lbl_count.setText(f"{n:,} events" if shown == n else f"{shown:,} / {n:,} events")
+            self._lbl_count.setText(f"{n:,} {_evw(n)}" if shown == n else f"{shown:,} / {n:,} {_evw(n)}")
             # Warn when Qt silently truncates the display.  rowCount() caps at
             # MAX_QT_SAFE_ROWS (71 M); events beyond that are invisible with no
             # error.  The flag is set by _refresh_count() after each COUNT(*).
@@ -15664,14 +15669,14 @@ class MainWindow(QMainWindow):
             # (_hw_model is already None).  event_count() does not exist on
             # it; raising here aborted the rest of Clear.
             n = getattr(self._active_model, "_total_rows", 0) or 0
-            self._lbl_count.setText(f"{n:,} events")
+            self._lbl_count.setText(f"{n:,} {_evw(n)}")
             return
         total    = self._active_model.event_count()
         filtered = self._active_proxy.rowCount()
         if total == filtered:
-            self._lbl_count.setText(f"{total:,} events")
+            self._lbl_count.setText(f"{total:,} {_evw(total)}")
         else:
-            self._lbl_count.setText(f"{filtered:,} / {total:,} events")
+            self._lbl_count.setText(f"{filtered:,} / {total:,} {_evw(total)}")
 
     def _clear_detail_pane(self) -> None:
         """No row selected (cleared, or filtered to nothing): the pane shows its
@@ -22415,8 +22420,43 @@ class MainWindow(QMainWindow):
         )
         self._tbl_bookmarks.setAlternatingRowColors(True)
         self._tbl_bookmarks.doubleClicked.connect(self._on_bookmark_double_click)
+        # A menu to copy rows, as the docs say (Claude audit 4, L6-06: there
+        # was none).
+        self._tbl_bookmarks.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._tbl_bookmarks.customContextMenuRequested.connect(self._bookmarks_context_menu)
         layout.addWidget(self._tbl_bookmarks)
         return w
+
+    def _bookmark_rows_text(self, rows) -> str:
+        """The rows as tab-separated text, with the header line."""
+        tbl = self._tbl_bookmarks
+        head = [tbl.horizontalHeaderItem(c).text() for c in range(tbl.columnCount())]
+        out = ["\t".join(head)]
+        for r in rows:
+            out.append("\t".join((tbl.item(r, c).text() if tbl.item(r, c) else "") for c in range(tbl.columnCount())))
+        return "\n".join(out)
+
+    def _bookmarks_context_menu(self, pos) -> None:
+        from PySide6.QtWidgets import QMenu
+        tbl = self._tbl_bookmarks
+        row = tbl.rowAt(pos.y())
+        sel = sorted({ix.row() for ix in tbl.selectionModel().selectedRows()}) or ([row] if row >= 0 else [])
+        if row >= 0 and row not in sel:
+            sel = [row]
+        menu = QMenu(self)
+        act_copy = menu.addAction(_menu_icon("copy"), f"Copy {len(sel)} row{'s' if len(sel) != 1 else ''}")
+        act_copy.setEnabled(bool(sel))
+        act_all = menu.addAction("Copy all rows")
+        act_all.setEnabled(tbl.rowCount() > 0)
+        act_go = menu.addAction(_menu_icon("search"), "Show in the grid")
+        act_go.setEnabled(row >= 0)
+        chosen = menu.exec(tbl.viewport().mapToGlobal(pos))
+        if chosen is act_copy and sel:
+            QApplication.clipboard().setText(self._bookmark_rows_text(sel))
+        elif chosen is act_all:
+            QApplication.clipboard().setText(self._bookmark_rows_text(range(tbl.rowCount())))
+        elif chosen is act_go and row >= 0:
+            self._on_bookmark_double_click(tbl.model().index(row, 0))
 
     _BM_COLS = ("Time", "Event ID", "Event", "Computer", "Log", "Record", "Note")
     _BM_KEY_ROLE = Qt.ItemDataRole.UserRole + 7
@@ -22837,6 +22877,12 @@ def _adopt_collection_scores(mine: dict, collection: dict) -> None:
                     if _k in _g:
                         _en[_k] = _g[_k]
         _lst.sort(key=_ioc_sort_key)
+
+
+def _evw(n) -> str:
+    """ "event" for one, "events" otherwise: the count read "1 events"
+    (Claude audit 4, L7-11)."""
+    return "event" if n == 1 else "events"
 
 
 def _is_attack_term(text: str) -> bool:

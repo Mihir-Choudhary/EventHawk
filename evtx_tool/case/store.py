@@ -36,8 +36,13 @@ def save(case: Case, path: str, revision: int = 0) -> None:
     from evtx_tool.output.exporters import _refuse_evtx_destination
     try:
         _refuse_evtx_destination(path)
-    except ValueError as exc:
-        raise CaseFileError(str(exc).replace("export", "case file")) from None
+    except ValueError:
+        # Its own words: the export message with "export" swapped read
+        # "Refusing to case file to ..." and advised .csv / .json / .pdf
+        # (Claude audit 4, L6-08).  Nothing is written.
+        raise CaseFileError(
+            f"Not saved: '{path}' is an event log (or names one), and a case is never written over "
+            "evidence. Save the case under another name, ending in .ehcase.") from None
     folder = os.path.dirname(os.path.abspath(path)) or "."
     tmp = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.{int(revision)}.tmp")
     try:

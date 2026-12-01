@@ -30,7 +30,7 @@ Descriptions are EventHawk's explanation, not Windows' own message text (the mes
 
 ## The fields
 
-The System section shows the values Windows records for every event: time, provider, channel, computer, level, task, keywords, user, process and thread IDs, Activity ID and the record numbers. The data section shows the event's own named fields (EventData or UserData), including values held in XML **attributes**, and the error data of an event Windows could not render (`ProcessingErrorData`), so nothing the record holds is dropped.
+The System section shows the values Windows records for every event: time, provider, channel, computer, level, task, keywords, user, process and thread IDs, Correlation ID (the Activity ID Windows records) and the record numbers. The data section shows the event's own named fields (EventData or UserData), including values held in XML **attributes**, and the error data of an event Windows could not render (`ProcessingErrorData`), so nothing the record holds is dropped.
 
 A field the event does not carry is absent; EventHawk never fills it in from what such an event usually contains. Timestamps follow **View > Time Zone** and **View > Timestamp Precision**; see [time zones](06b-timezone.md).
 

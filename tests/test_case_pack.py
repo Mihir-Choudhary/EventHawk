@@ -127,8 +127,11 @@ def main() -> int:
             out_old = os.path.join(tmp, "old.html")
             old.export_html([e1, e2], out_old)
             norm = lambda p: re.sub(r"Generated: [^|]*\|", "Generated: X |", open(p, encoding="utf-8").read())  # noqa
-            check("byte-identical to the previous version (apart from the generated time)",
-                  norm(out_new) == norm(out_old))
+            # Deliberate changes since, mapped back: the events table's time
+            # column now says UTC (Claude audit 4, L6-11).
+            _since = lambda t: t.replace(">Timestamp (UTC)<", ">Timestamp<")  # noqa: E731
+            check("byte-identical to the previous version (apart from the generated time and the UTC label)",
+                  _since(norm(out_new)) == norm(out_old))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ok = sum(1 for _, c in CHECKS if c)
