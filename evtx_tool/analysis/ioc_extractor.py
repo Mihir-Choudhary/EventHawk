@@ -50,8 +50,13 @@ def _ipv6_values(text: str) -> list:
             continue
         tok = tok.strip(".").split("%", 1)[0]       # zone index ("%eth0") is not part of it
         try:
-            ipaddress.IPv6Address(tok)          # validate only: keep it as the log wrote it
+            _v6 = ipaddress.IPv6Address(tok)    # validate only: keep it as the log wrote it
         except ValueError:
+            continue
+        if _v6.ipv4_mapped is not None and _clean_ip(str(_v6.ipv4_mapped)) is None:
+            # "::ffff:a.b.c.d" stays as the log wrote it (Gemini 7-07), but not
+            # when its IPv4 address is noise the IPv4 list drops (loopback,
+            # 0.x): ::ffff:127.0.0.1 was an IPv6 IOC (Gemini audit 4, GEM4-103).
             continue
         out.append(tok.lower())
     return out
@@ -70,6 +75,9 @@ _TLD_LIST = (
     "|accountant|science|party|faith|win|loan|bid|men|webcam|online|site"
     "|website|space|host|life|world|network|live|zone|press|uno|store|club"
     "|pro|fit|guru|black|adult|icu|cyou|monster|buzz|sbs|bar|lol|cfd"
+    # TLDs the scorer calls suspicious were not extracted at all (GEM4-104).
+    # Not "zip" / "mov": every "archive.zip" would become a domain.
+    "|xxx|porn|hair|beauty|quest|bond|boats"
 )
 _RE_DOMAIN = re.compile(
     r'\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)'
@@ -314,6 +322,12 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
     st_domains:     dict[str, _Accum] = {}
     st_users:       dict[str, _Accum] = {}
     st_computers:   dict[str, _Accum] = {}
+    # User and computer names are case-insensitive in Windows: "ALICE" and
+    # "alice" were two rows, splitting the count (Gemini audit 4, GEM4-102).
+    # Keyed case-folded, shown in the first spelling seen.  Command lines are
+    # NOT folded: their arguments (encoded payloads) are case-sensitive.
+    from evtx_tool.core.filters import ci_lower as _ci_lower
+    _canon: dict = {}
     st_processes:   dict[str, _Accum] = {}
     st_commandlines: dict[str, _Accum] = {}
     st_filepaths:   dict[str, _Accum] = {}
@@ -380,6 +394,8 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
             # Once per event: a value found by two scans of the same record
             # (a structured field, then the full-text pass) counted twice
             # (Gemini audit 7-07).
+            if store is st_users or store is st_computers:
+                key = _canon.setdefault((id(store), _ci_lower(key)), key)
             k = (id(store), key)
             if k in _seen_here:
                 return
@@ -397,7 +413,8 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
         _defines = provider_defines(eid, ev.get("provider", "") or "")
         for ed in _ed_views(ev_ed):
             # ── Computer name ─────────────────────────────────────────────────
-            if comp and comp not in _NOISE_COMPUTERS:
+            # "N/A" passed as a computer: the noise list is lower case (GEM4-104).
+            if comp and comp.strip().lower() not in _NOISE_COMPUTERS:
                 _a(st_computers, comp)
 
             # ── User fields ───────────────────────────────────────────────────

@@ -338,7 +338,11 @@ class PersistenceWindow(QWidget):
             b.setToolTip(d["note"])
             b.setAccessibleName(f"{LABELS[m]}: {d['items']}, {_cov_word(st)}")
             b.setProperty("coverage", st or "unavailable")
-            b.setStyleSheet("QPushButton { border-style: dashed; }" if st in ("unavailable", None) else "")
+            # A whole border, dashed: "border-style" alone drew none, so the
+            # chip read as loose text (Claude audit 4, L4-08).
+            from evtx_tool.gui.theme import COLORS
+            b.setStyleSheet(f"QPushButton {{ border: 1px dashed {COLORS['text_dim']}; border-radius: 3px; "
+                            "padding: 2px 6px; }" if st in ("unavailable", None) else "")
 
     def mechanism_note(self, key: str) -> tuple:
         """(banner text, state) for the mechanism chosen; "" = all."""
@@ -393,7 +397,7 @@ class PersistenceWindow(QWidget):
                 continue
             if ho and not it.hints:
                 continue
-            if q and q not in " ".join((it.name, it.runs, it.account, it.host)).lower():
+            if q and q not in " ".join((it.name, it.runs, it.account, it.host, it.host_shown)).lower():
                 continue
             yield it
 
@@ -406,8 +410,10 @@ class PersistenceWindow(QWidget):
         for r, it in enumerate(self._rows):
             vals = [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs, it.account,
                     self.fmt_ts(it.first_created) if it.first_created else "Unavailable",
-                    self.fmt_ts(it.last_changed) if it.last_changed else "",
-                    self.fmt_ts(it.deleted) if it.deleted else "", it.host, it.status, " | ".join(it.hints)]
+                    self.fmt_ts(it.last_changed) if it.last_changed else
+                    (f"loaded {self.fmt_ts(it.loaded_last)}" if it.loaded_last else ""),     # L4-07
+                    self.fmt_ts(it.deleted) if it.deleted else "", it.host_shown or it.host, it.status,
+                    " | ".join(it.hints)]          # the recorded Computer (L4-06)
             for c, v in enumerate(vals):
                 cell = QTableWidgetItem(str(v))
                 cell.setToolTip(str(v))
@@ -483,7 +489,7 @@ class PersistenceWindow(QWidget):
                     else "Unavailable (no creation event in the loaded logs)",
                     self.fmt_ts(it.last_changed) if it.last_changed else "",
                     self.fmt_ts(it.deleted) if it.deleted else "No deletion logged",
-                    it.host, it.status, "\n".join(it.hints) or "None"]
+                    it.host_shown or it.host, it.status, "\n".join(it.hints) or "None"]
             n = len(it.evidence)
             self._detail_cap.setText(f"{it.name}  ({n} evidence event{'s' if n != 1 else ''})")
         self._detail_vals = dict(zip(_DETAIL_ROWS, (str(v) for v in vals)))

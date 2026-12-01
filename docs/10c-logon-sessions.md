@@ -67,7 +67,7 @@ Times are in UTC, not the display zone the grid uses; the column titles say so. 
 
 ### Search and hiding
 
-- **Search** narrows the rows by any text: user, computer, type, session ID or time.
+- **Search** narrows the rows by any text: user, computer, type, session ID or time (the start, end or last-seen time as the table shows it).
 - **Hide service sessions (Type 5)** leaves out service logons, which can swamp a busy server.
 - **Hide system accounts** (on by default, with a count) leaves out Windows' own accounts: SYSTEM, LOCAL SERVICE, NETWORK SERVICE, the font driver (UMFD-*n*), the window manager (DWM-*n*) and the computer account (NAME$). Untick it to see them.
 
@@ -99,7 +99,7 @@ A logon ID is only unique until Windows restarts, and a later session can reuse 
 
 ## Export
 
-**Export CSV…** writes the table as shown: the same columns and text, your sort order and only the rows the search and hide options leave. Cells are formula-safe (see [Exporting](11-exporting.md)).
+**Export CSV…** writes the table as shown: the same columns and text, plus an **Initiation** column the table keeps hidden, in your sort order and only the rows the search and hide options leave. Cells are formula-safe (see [Exporting](11-exporting.md)).
 
 ---
 

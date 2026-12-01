@@ -211,7 +211,11 @@ def link_reason(ln: Link, fmt_ts=lambda t: t) -> str:
     if ln.kind == "rename":
         return f"rename at {fmt_ts(ln.evidence[0]) if ln.evidence else '?'}"
     if ln.kind == "same_file":
-        return "shared file " + ", ".join(os.path.basename(f) for f in ln.evidence)
+        # Each name once, with its number of copies: "A.evtx, A.evtx" read as
+        # a repeat (Claude audit 4, L4-09).
+        from collections import Counter
+        names = Counter(os.path.basename(f) for f in ln.evidence)
+        return "shared file " + ", ".join(f"{n} ({c} copies)" if c > 1 else n for n, c in names.items())
     return "domain suffix"
 
 

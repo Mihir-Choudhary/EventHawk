@@ -146,11 +146,31 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
         if msg not in notes.get(s, ""):
             notes[s] = (notes[s] + "\n" + msg) if notes.get(s) else msg
     lines = list(coverage_lines or [])
+    # The parent chain and the descendants, as the window shows them: only
+    # "Parent image" was exported (Claude audit 4, L3-09).  A placeholder
+    # parent (start not loaded) is listed and says so.
+    def _proc_row(p):
+        return {"time (UTC)": p.start or "", "time": fmt_ts(p.start) if p.start else "Unavailable (start not loaded)",
+                "image": p.image or "Unavailable", "pid": p.pid if p.pid is not None else "",
+                "host": p.host or "", "command line": p.cmdline or ""}
+    chain = [_proc_row(p) for p in index.ancestors(node.ref)]
+    desc, todo, seen_d = [], list(index.children(node.ref)), {node.ref}
+    while todo and len(desc) < 500:
+        c = todo.pop(0)
+        if c.ref in seen_d:
+            continue
+        seen_d.add(c.ref)
+        desc.append(_proc_row(c))
+        todo.extend(index.children(c.ref))
+    desc_more = bool(todo)
     if fmt == "json":
         with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             json.dump({"coverage": lines, "time_zone": zone,
                        "row_columns": ["time (UTC)", f"time ({zone})", "side", "link", "what"],
                        "identity": dict(ident),
+                       "parent_chain": chain,
+                       "descendants": desc,
+                       "descendants_truncated": desc_more,
                        "sections": {s: dict({"count": n, "first_rows": rows},
                                             **({"summary": summaries[s]} if s in summaries else {}),
                                             **({"coverage": notes[s]} if s in notes else {}))
@@ -162,8 +182,20 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
            "table{border-collapse:collapse}td,th{border:1px solid #c4bba8;padding:3px 6px;font-size:12px;"
            "vertical-align:top}th{background:#ede8df;text-align:left}</style></head><body>",
            f"<h1>Process Dossier: {_esc(node.image or '?')}</h1>", "<p><em>Review priorities, not proof.</em></p>"]
-    out += [f"<p>Data coverage: {_esc(ln)}</p>" for ln in lines] or ["<p>Data coverage: not worked out.</p>"]
+    out += [f"<p>{_esc(ln if str(ln).startswith('Data coverage:') else 'Data coverage: ' + str(ln))}</p>"
+            for ln in lines] or ["<p>Data coverage: not worked out.</p>"]          # the prefix once (L3-09)
     out.append("<table>" + "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in ident) + "</table>")
+    _pcols = ["time (UTC)", "time", "image", "pid", "host", "command line"]
+
+    def _ptable(rows):
+        return ("<table><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in _pcols) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_esc(r[c])}</td>" for c in _pcols) + "</tr>" for r in rows) + "</table>")
+    out.append(f"<h2>Parent chain ({len(chain):,})</h2>")
+    out.append(_ptable(chain) if chain else "<p>No parent in the loaded logs.</p>")
+    out.append(f"<h2>Descendants ({len(desc):,}{'+' if desc_more else ''})</h2>")
+    if desc_more:
+        out.append(f"<p>The first {len(desc):,}; more exist.</p>")
+    out.append(_ptable(desc) if desc else "<p>No child process in the loaded logs.</p>")
     for s, n, rows in secs:
         out.append(f"<h2>{_esc(SECTION_TITLES.get(s, s))} ({n:,})</h2>")
         if summaries.get(s):

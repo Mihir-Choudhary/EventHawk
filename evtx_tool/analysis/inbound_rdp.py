@@ -233,8 +233,9 @@ def build_inbound_sessions(events, fields):
         seconds = (bt-at).total_seconds() if proved else -1.0
         duration = "Unavailable"
         if proved:
-            h, rem = divmod(int(seconds), 3600); m, s = divmod(rem, 60)
-            duration = f"{h}h {m:02d}m {s:02d}s" if h else f"{m}m {s:02d}s" if m else f"{s}s"
+            # Exact, fraction kept (int() truncated: Claude audit 4, L1-15).
+            from evtx_tool.analysis.host_power import fmt_secs
+            duration = fmt_secs(seconds)
         physical = [e for r in records for e in r["events"]]
         pairs = frozenset((str(e.get("source_file") or ""), _record_id(e)) for e in physical if _record_id(e) is not None)
         unfilterable = sum(_record_id(r["event"]) is None for r in records)

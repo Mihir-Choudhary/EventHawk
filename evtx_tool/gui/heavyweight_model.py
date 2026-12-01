@@ -1426,8 +1426,8 @@ class ArrowTableModel(QAbstractTableModel):
         return self._QUICK_KEY_TO_COL.get(key)
 
     def add_quick_filter(self, key: str, value: str, include: bool) -> None:
-        self._quick_filters = [f for f in self._quick_filters if f["key"] != key]
-        self._quick_filters.append({"key": key, "value": value, "include": include})
+        from evtx_tool.gui.jm_col_worker import merge_quick_filter    # GEM4-96
+        self._quick_filters = merge_quick_filter(self._quick_filters, key, value, include)
         self._rebuild_quick_where()
         self._invalidate()
 

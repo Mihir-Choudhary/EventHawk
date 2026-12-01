@@ -235,6 +235,10 @@ def _score_ip(value: str) -> tuple[int, list[str]]:
     try:
         import ipaddress
         _ipo = ipaddress.ip_address(value.split("%", 1)[0])
+        if getattr(_ipo, "ipv4_mapped", None) is not None:
+            # "::ffff:198.51.100.44" is that IPv4 address: scored as IPv6 it
+            # read "private" (Gemini audit 4, GEM4-103).
+            return _score_ip(str(_ipo.ipv4_mapped))
         if not _ipo.is_global:
             return 0, ["Private/internal/link-local address"]
     except ValueError:
@@ -502,9 +506,12 @@ def _score_registry(value: str) -> tuple[int, list[str]]:
     reasons: list[str] = []
     score = 0
     vl = value.lower()
+    # The key itself ("...\CurrentVersion\Run", no value name after it)
+    # missed the "\run\\" fragment and scored 0 (Gemini audit 4, GEM4-104).
+    _vl_key = vl if vl.endswith("\\") else vl + "\\"
 
     for frag in _REG_PERSIST_FRAGMENTS:
-        if frag in vl:
+        if frag in _vl_key:
             if "appinit" in frag:
                 score += 60
                 reasons.append("AppInit_DLLs persistence key")

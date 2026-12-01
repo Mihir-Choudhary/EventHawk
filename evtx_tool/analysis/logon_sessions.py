@@ -223,12 +223,23 @@ def build_sessions(events: list[dict]) -> list[dict]:
         except (TypeError, ValueError):
             return False
         channel = str(ev.get("channel") or "").casefold()
+        # EventLog 6005 (the event log service started) marks a boot too: a
+        # restart shown only by the System log's 6005 left one session across
+        # it (Gemini audit 4, GEM4-112).
         return ((channel == "security" and eid == 4608)
-                or (eid == 12 and ev.get("provider") == "Microsoft-Windows-Kernel-General"))
+                or (eid == 12 and ev.get("provider") == "Microsoft-Windows-Kernel-General")
+                or (eid == 6005 and channel == "system"
+                    and str(ev.get("provider") or "").casefold() in ("eventlog", "microsoft-windows-eventlog")))
+
+    # One boot writes 12, 4608 and 6005 within seconds; a service logon can
+    # fall between them.  Markers this close to the previous one on the host
+    # are the same boot (no restart is that fast), so it is one boundary.
+    _SAME_BOOT_SECS = 120.0
 
     _boot_epoch: dict[int, int] = {}
     _epoch_by_computer: dict[str, int] = {}
     _boots_by_computer: dict[str, list[str]] = {}   # start times, in epoch order
+    _last_marker: dict[str, float] = {}             # last boot marker per host (GEM4-112)
     # Per host key, so a boot logged as "host" or "HOST.corp" splits a
     # LogonId of "HOST" too (Gemini audit 8-03); a blank one per file (GEM4-63).
     for _pos, _ev in sorted(enumerate(events), key=lambda item: (
@@ -237,9 +248,13 @@ def build_sessions(events: list[dict]) -> list[dict]:
         _computer = _ev_key(_ev)
         _epoch = _epoch_by_computer.get(_computer, 0)
         if _is_boot(_ev):
-            _epoch += 1
-            _epoch_by_computer[_computer] = _epoch
-            _boots_by_computer.setdefault(_computer, []).append(_norm_ts(_ev.get("timestamp", "")))
+            _t = _boot_ts(_ev)
+            _prev = _last_marker.get(_computer)
+            _last_marker[_computer] = _t
+            if _prev is None or not (0 <= _t - _prev <= _SAME_BOOT_SECS):
+                _epoch += 1
+                _epoch_by_computer[_computer] = _epoch
+                _boots_by_computer.setdefault(_computer, []).append(_norm_ts(_ev.get("timestamp", "")))
         _boot_epoch[id(_ev)] = _epoch
 
     def _closed_before(sess: "dict | None", ev: dict) -> bool:

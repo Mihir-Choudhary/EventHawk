@@ -174,8 +174,10 @@ def classify(ev) -> "tuple | None":
         if a is not None and b is not None and a < b:
             return ("sleep", a, b, "Power-Troubleshooter 1")
         # Zero length with wake source "S4 Doze to Hibernate": a sleep turning
-        # into hibernation at that moment.
-        if a is not None and b is not None and a == b and (
+        # into hibernation at that moment.  Windows writes some with WakeTime
+        # 1 ms BEFORE SleepTime; System Activity took them, this did not, so
+        # without a Kernel-Power 566 the two disagreed (Claude audit 4, L2-12).
+        if a is not None and b is not None and b <= a and (
                 str(d.get("WakeSourceType", "")).strip() == "3"
                 or "doze" in str(d.get("WakeSourceText") or "").lower()):
             return ("doze", a, a, "Power-Troubleshooter 1 (doze to hibernate)")

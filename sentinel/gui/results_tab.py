@@ -149,8 +149,12 @@ class ResultsTab(QWidget):
                 child.setText(3, raw.user)
                 ts = raw.timestamp.strftime("%Y-%m-%d %H:%M:%S") if raw.timestamp else ""
                 child.setText(4, ts)
-                child.setForeground(0, _TIER4_FG)
-                child.setBackground(0, _TIER4_BG)
+                # Coral text on its dark red in EVERY column: column 0 only
+                # left the coral on the light theme's background elsewhere
+                # (~2.6:1, Gemini audit 4, GEM4-121).
+                for _c in range(5):
+                    child.setForeground(_c, _TIER4_FG)
+                    child.setBackground(_c, _TIER4_BG)
 
                 # Detail sub-item
                 detail = QTreeWidgetItem(child)

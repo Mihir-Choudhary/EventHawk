@@ -33,7 +33,7 @@ def _row(it, fmt_ts) -> list:
     return [LABELS.get(it.mechanism, it.mechanism), it.name, it.runs or "Unavailable", earlier, it.account,
             fmt_ts(it.first_created) if it.first_created else "Unavailable (creation not in the logs)",
             fmt_ts(it.last_changed) if it.last_changed else "", fmt_ts(it.deleted) if it.deleted else "",
-            it.host, it.status, " | ".join(it.hints), ev]
+            it.host_shown or it.host, it.status, " | ".join(it.hints), ev]   # the recorded Computer (L4-06)
 
 
 def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "", zone: str = "UTC",

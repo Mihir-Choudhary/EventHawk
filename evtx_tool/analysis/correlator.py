@@ -4,7 +4,7 @@ Event Correlation Engine — detect attack chains from sorted event lists.
 Approach:
   - Input: list of events already sorted by timestamp (from main process)
   - Builds a pre-index by (computer, event_id) for O(1) sub-list lookups
-  - Runs 13 correlation rules using the index (10 sliding-window + 3 LogonId-session)
+  - Runs the correlation rules (the _rule_* functions) using the index: time-window rules and three LogonId-session rules
   - Returns list of Chain objects describing detected attack sequences
   - Performance: O(n) index build + O(subset * R) rule scan
 

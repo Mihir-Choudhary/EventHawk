@@ -96,10 +96,16 @@ Copy-Item "$repo\evtx_tool" "$dst\evtx_tool" -Recurse -Force
 # Sentinel (Tools > Baseline Analysis) is a separate root package; without it
 # the installed app reported "Sentinel Not Installed".
 Copy-Item "$repo\sentinel" "$dst\sentinel" -Recurse -Force
+# Its tests are not part of the app: 14 test files shipped in every release
+# (Gemini audit 4, GEM4-125).  Nothing at run time imports them.
+Remove-Item "$dst\sentinel\tests" -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item "$repo\eventhawk_gui.py", "$repo\evtx_tool.py" $dst -Force
 Copy-Item "$repo\LICENSE" "$dst\LICENSE.txt" -Force
 Copy-Item "$repo\evtx_tool\resources\images\eventhawk_logo.ico" "$dst\EventHawk.ico" -Force
-"@echo off`r`nstart """" ""%~dp0pythonw.exe"" ""%~dp0eventhawk_gui.py"" %*" | Set-Content "$dst\EventHawk.cmd" -Encoding ascii
+# Runs in the app folder: from the caller's folder (an evidence folder) the GUI
+# created profiles\ there (Gemini audit 4, GEM4-123).  The caller's folder is
+# passed on, so relative paths given to it still mean what they said (GEM4-91).
+"@echo off`r`nset ""EVENTHAWK_CALLER_CWD=%CD%""`r`nstart """" /D ""%~dp0."" ""%~dp0pythonw.exe"" ""%~dp0eventhawk_gui.py"" %*" | Set-Content "$dst\EventHawk.cmd" -Encoding ascii
 if ($Launcher) {
     if (-not (Test-Path $Launcher)) { throw "launcher not found: $Launcher" }
     Copy-Item $Launcher "$dst\EventHawk.exe" -Force

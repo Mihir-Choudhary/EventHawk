@@ -427,12 +427,13 @@ def export_pdf(
 
     # ── ATT&CK Coverage ────────────────────────────────────────────────────────
     if attack_summary and attack_summary.get("by_tactic"):
-        story.append(Paragraph("MITRE ATT&CK Coverage", s_h1))
+        # "&" is markup in a Paragraph: "ATT&CK" read "ATT&CK;" (GEM4-106).
+        story.append(Paragraph("MITRE ATT&amp;CK Coverage", s_h1))
         story.append(HRFlowable(width="100%", thickness=0.5,
                                 color=rl_colors.Color(*_C_HEADER)))
         story.append(Spacer(1, 0.2*cm))
         story.append(Paragraph(
-            f"<b>{attack_summary['total_tagged']:,}</b> events mapped to ATT&CK techniques "
+            f"<b>{attack_summary['total_tagged']:,}</b> events mapped to ATT&amp;CK techniques "
             f"across <b>{len(attack_summary['by_tactic'])}</b> tactics.",
             s_body
         ))
@@ -471,7 +472,10 @@ def export_pdf(
             tech_data = [["Technique ID", "Name", "Tactic", "Events"]]
             for tid, info in by_tech:
                 _tacs = ", ".join(sorted(info.get("tactics") or [info["tactic"]]))     # all its tactics (L5-11)
-                tech_data.append([tid, info["name"][:50], _tacs[:40], f"{info['count']:,}"])
+                # Whole, in cells that wrap: cut at 50 / 40 characters, and a
+                # long name ran across the Tactic column (Gemini audit 4, GEM4-106).
+                tech_data.append([tid, Paragraph(_x(info["name"]), s_cell), Paragraph(_x(_tacs), s_cell),
+                                  f"{info['count']:,}"])
             tech_table = Table(tech_data, colWidths=[2.5*cm, 7*cm, 4*cm, 2*cm], splitInRow=1)
             tech_table.setStyle(TableStyle([
                 ("BACKGROUND",  (0,0), (-1,0),  rl_colors.Color(*_C_ACCENT)),

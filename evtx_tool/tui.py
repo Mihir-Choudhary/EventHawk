@@ -296,12 +296,14 @@ class EVTXParserTUI:
         table.add_column("Key Data", ratio=1, min_width=24)
 
         for ev in reversed(recent):
-            eid = ev.get("event_id", 0)
-            lvl = ev.get("level_name", "Information")
+            # None in a damaged record raised in this panel (GEM4-122).
+            eid = ev.get("event_id")
+            eid = "" if eid is None else eid
+            lvl = ev.get("level_name") or "Information"
             lvl_color = LEVEL_COLORS.get(lvl, "white")
             is_suspicious = eid in SUSPICIOUS_IDS
 
-            ts = ev.get("timestamp", "")
+            ts = str(ev.get("timestamp") or "")
             if "T" in ts:
                 ts = ts.replace("T", " ").replace("Z", "")[:19]
 

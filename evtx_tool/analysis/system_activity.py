@@ -406,9 +406,18 @@ def _power_rows(host, evs):
             notes.append(f"boot type {bt}")
         if sd:
             s_lo, s_hi, s_lbl = sd
-            off.append(_row(host, "Power", "Shut down", s_hi, b_lo, s_lbl, b_lbl,
+            # A logged shutdown AND an unexpected-shutdown report at the next
+            # start (41 / 6008): both are evidence, and they disagree.  The 41
+            # was dropped and the period read as a clean shutdown, while Host
+            # Power called the restart unexpected (Gemini audit 4, GEM4-116).
+            _sd_state, _sd_notes = "Shut down", []
+            if ux:
+                _sd_state = "Shut down (reported unexpected at the next start)"
+                _sd_notes = [f"Windows reported the shutdown before this start as unexpected ({ux}), "
+                             f"although a shutdown ({s_lbl}) is logged: the records disagree"]
+            off.append(_row(host, "Power", _sd_state, s_hi, b_lo, s_lbl, b_lbl,
                             _find(host, s_lbl, s_lo, s_hi), b_ev,
-                            [_window_note("shutdown", s_lo, s_hi)] + notes))
+                            [_window_note("shutdown", s_lo, s_hi)] + _sd_notes + notes))
         elif ux:
             txt = _crash_text(host, b_lo)
             off.append(_row(host, "Power", "Off (unexpected shutdown)", None, b_lo, "Unavailable", b_lbl,

@@ -383,6 +383,26 @@ class ProfileEditorDialog(QDialog):
             QMessageBox.warning(self, "Validation Error",
                                 "Event IDs: " + "; ".join(_errs) + ".")
             return
+        # Conditions, by the Advanced Filter's rules: an invalid regex or a
+        # comparison with a non-number saved silently, then matched every
+        # event in the GUI and none in the CLI (Gemini audit 4, GEM4-97).
+        import re as _re
+        from evtx_tool.core.filters import condition_number
+        _cerr = []
+        for _i, _c in enumerate(p.get("conditions") or [], 1):
+            _op, _val = _c.get("operator", ""), str(_c.get("value", "")).strip()
+            if not _val:
+                continue
+            if _op == "regex":
+                try:
+                    _re.compile(_val)
+                except _re.error as exc:
+                    _cerr.append(f"Condition #{_i} ({_c.get('name')} regex): invalid regular expression ({exc})")
+            elif _op in ("greater than", "less than") and condition_number(_val) is None:
+                _cerr.append(f"Condition #{_i} ({_c.get('name')} {_op}): {_val!r} is not a number")
+        if _cerr:
+            QMessageBox.warning(self, "Validation Error", "\n".join(_cerr) + ".")
+            return
 
         try:
             from evtx_tool.profiles.manager import ProfileManager

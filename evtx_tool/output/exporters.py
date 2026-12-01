@@ -1373,7 +1373,7 @@ def export_html(
                         f"<span class='sev-badge {sev}'>{sev.upper()}</span></div>\n")
                 f.write(f"<div class='chain-meta'>"
                         f"Tactic: {_esc(chain['tactic'])} | "
-                        f"Time: {_esc(_fmt_ts(chain.get('first_ts')))} &rarr; {_esc(_fmt_ts(chain.get('last_ts')))} | "
+                        f"Time (UTC): {_esc(_fmt_ts(chain.get('first_ts')))} &rarr; {_esc(_fmt_ts(chain.get('last_ts')))} | "
                         f"Events: {chain['event_count']} | "
                         f"Computers: {_esc(comps)} | Users: {_esc(users)}"
                         f"</div>\n")
@@ -1427,11 +1427,11 @@ def export_html(
 
                     # Column header for context-rich entries
                     f.write(
-                        "<div style='display:grid;grid-template-columns:1fr 60px 120px 120px 55px;"
+                        "<div style='display:grid;grid-template-columns:1fr 60px 150px 150px 55px;"
                         "gap:4px;padding:4px 6px;color:#8b949e;font-size:0.78em;"
                         "border-bottom:1px solid #30363d;margin-bottom:4px'>"
                         "<span>Value</span><span style='text-align:center'>Count</span>"
-                        "<span>First Seen</span><span>Last Seen</span>"
+                        "<span>First Seen (UTC)</span><span>Last Seen (UTC)</span>"
                         "<span style='text-align:center'>Score</span></div>\n"
                     )
 
@@ -1439,8 +1439,10 @@ def export_html(
                         if isinstance(entry, dict):
                             val   = entry.get("value", "")
                             cnt   = entry.get("count", 1)
-                            first = (entry.get("first_seen") or "")[:16]
-                            last  = (entry.get("last_seen")  or "")[:16]
+                            # To the second, as everywhere else in the report: [:16]
+                            # cut the seconds off (Claude audit 4, L5-19).
+                            first = _fmt_ts(entry.get("first_seen") or "")
+                            last  = _fmt_ts(entry.get("last_seen") or "")
                             score = entry.get("score", 0)
                             ti    = entry.get("threat_intel")
                         else:
@@ -1480,7 +1482,7 @@ def export_html(
 
                         f.write(
                             f"<div class='ioc-item' style='display:grid;"
-                            f"grid-template-columns:1fr 60px 120px 120px 55px;gap:4px'>"
+                            f"grid-template-columns:1fr 60px 150px 150px 55px;gap:4px'>"
                             f"<span style='overflow:hidden;text-overflow:ellipsis;white-space:nowrap' "
                             f"title='{_esc(val[:500])}'>{_esc(val[:120])}{ti_badge}</span>"
                             f"<span style='text-align:center;color:#8b949e'>{cnt}</span>"
@@ -1628,10 +1630,12 @@ def export_html(
                 t.get("tactic", "") for t in attack_tags if t.get("tactic")))
             tids_str    = ";".join(t.get("tid", "") for t in attack_tags if t.get("tid"))
 
-            # ATT&CK badges (max 3, one per tactic)
+            # ATT&CK badges, one per tactic, from every tag: only the first
+            # three tags were looked at, so a fourth tactic had no badge
+            # (Gemini audit 4, GEM4-107).
             atk_html = ""
             seen_tactics: set[str] = set()
-            for tag in attack_tags[:3]:
+            for tag in attack_tags:
                 tactic = tag.get("tactic", "")
                 if tactic in seen_tactics:
                     continue

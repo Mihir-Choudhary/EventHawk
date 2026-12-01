@@ -2,7 +2,7 @@
 
 ## What it is
 
-**Tools > Remote Assistance Sessions** brings together the evidence of remote access in the loaded logs: inbound Remote Desktop sessions (from the destination's logs), outbound RDP (from the client's logs), Classic Remote Assistance and Remote Help, one row per session with its evidence and the log it came from. A row is what the logs show; a duration the logs cannot prove reads Unavailable.
+**Tools > Remote Assistance Sessions** brings together the evidence of remote access in the loaded logs: inbound Remote Desktop sessions (from the destination's logs), outbound RDP (from the client's logs), Classic Remote Assistance, Remote Help and Quick Assist, one row per session with its evidence and the log it came from. A row is what the logs show; a duration the logs cannot prove reads Unavailable.
 
 ---
 
@@ -82,6 +82,14 @@ duration only from 1025 (**connected**) to 1026 (**disconnected**) in the same
 unambiguous reconstructed row. Attempts, credential events and transport-only
 activity remain in their rows with **Unavailable** duration. These rows prove
 client telemetry, not the lifetime of a destination-side Windows logon.
+
+## Quick Assist
+
+Rows of type **Quick Assist** come from Security 4688 records that start
+`quickassist.exe`. Each start is its own row: the log records that the program
+was started, not when a Quick Assist connection began or ended, so its status is
+**Detected** and its duration **Unavailable**. Two starts are two rows, never
+merged into one assumed session.
 
 ## Loading and exports
 

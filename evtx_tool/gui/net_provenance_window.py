@@ -94,6 +94,15 @@ class NetProvenanceWindow(QWidget):
         self._win.setToolTip("How long after a lookup a connection to an address it resolved to still counts as linked. "
                              "DNS TTL is not logged, so this is a choice, not a measured rule.")
         self._win.editingFinished.connect(lambda: self.set_window_s(self._win.value()))
+        # An arrow click or key press changes the number at once: the rows and
+        # exports kept the old window until Enter or focus loss (Claude audit
+        # 4, L3-05).  A short pause first, so holding an arrow rebuilds once.
+        from PySide6.QtCore import QTimer
+        self._win_timer = QTimer(self)
+        self._win_timer.setSingleShot(True)
+        self._win_timer.setInterval(400)
+        self._win_timer.timeout.connect(lambda: self.set_window_s(self._win.value()))
+        self._win.valueChanged.connect(lambda _v: self._win_timer.start())
         row.addWidget(self._win)
         self._modebox = QComboBox(self)
         self._modebox.setAccessibleName("Group rows")
@@ -128,6 +137,18 @@ class NetProvenanceWindow(QWidget):
         lay.addLayout(row)
         self._tree = QTreeWidget(self)
         self._tree.setHeaderLabels(COLUMNS)
+        # Widths for what each column holds, and Match / Delay (what kind of
+        # link the row is) beside Domain: every column was ~100 px, Time was
+        # cut and Match and Delay were off to the right (Claude audit 4,
+        # L3-04).  Only the view's order changes; exports keep COLUMNS.
+        _w = {"Time": 160, "Host": 120, "Process": 200, "User": 120, "Domain": 200, "Status": 90,
+              "Resolved to": 160, "Connections": 170, "First": 160, "Last": 160, "Count": 60,
+              "Delay (s)": 70, "Match": 170, "No-observed filters": 130, "Priority": 70, "Reasons": 320}
+        for _i, _c in enumerate(COLUMNS):
+            self._tree.setColumnWidth(_i, _w.get(_c, 120))
+        _hdr = self._tree.header()
+        for _c in ("Delay (s)", "Match"):
+            _hdr.moveSection(_hdr.visualIndex(COLUMNS.index(_c)), _hdr.visualIndex(COLUMNS.index("Domain")) + 1)
         self._tree.headerItem().setToolTip(
             COLUMNS.index("Resolved to"),
             "What the DNS lookup returned: addresses and aliases (CNAMEs), from Sysmon 22 QueryResults. "
@@ -223,12 +244,19 @@ class NetProvenanceWindow(QWidget):
         groups: dict = {}
         for r in self._rows:
             k = (r.proc_image or "Unavailable") if self._mode == "process" else (r.domain or "(no lookup)")
-            groups.setdefault(k, []).append(r)
-        for k, rs in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            # One program, one group, whatever the case its path is written
+            # in: Normal split 3 programs Juggernaut did not (Claude audit 4,
+            # L3-10).  Shown in the first spelling seen.
+            groups.setdefault(k.lower(), [k, []])[1].append(r)
+        for k, rs in sorted(((v[0], v[1]) for v in groups.values()), key=lambda kv: (-len(kv[1]), kv[0].lower())):
             top = QTreeWidgetItem(t, [k] + [""] * (len(COLUMNS) - 2) + [f"{len(rs)} row(s)"])
             for r in rs:
                 it = QTreeWidgetItem(top, row_values(r, self.fmt_ts))
                 it.setData(0, Qt.ItemDataRole.UserRole, id(r))
+        # The rows shown, not folded under their group (Gemini audit 4,
+        # GEM4-113); a very large result stays folded.
+        if len(self._rows) <= 500:
+            t.expandAll()
 
     def row_count(self) -> int:
         return len(self._rows)
@@ -278,16 +306,27 @@ class NetProvenanceWindow(QWidget):
 
     def _selected(self):
         it = self._tree.currentItem()
+        # A group row (By process / By domain) acts on its first row: it
+        # selected nothing, so every action did nothing (GEM4-113).
+        if it is not None and it.data(0, Qt.ItemDataRole.UserRole) is None and it.childCount():
+            it = it.child(0)
         rid = it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
         return next((r for r in self._rows if id(r) == rid), None)
 
     def select_domain(self, domain: str) -> None:
-        for i in range(self._tree.topLevelItemCount()):
-            it = self._tree.topLevelItem(i)
-            r = next((x for x in self._rows if id(x) == it.data(0, Qt.ItemDataRole.UserRole)), None)
+        # Every row, the grouped ones too: only top-level rows were searched,
+        # so it found nothing in By process / By domain (GEM4-113).
+        from PySide6.QtWidgets import QTreeWidgetItemIterator
+        by_id = {id(x): x for x in self._rows}
+        itr = QTreeWidgetItemIterator(self._tree)
+        while itr.value() is not None:
+            it = itr.value()
+            r = by_id.get(it.data(0, Qt.ItemDataRole.UserRole))
             if r is not None and r.domain == domain and r.match.startswith("same-process"):
                 self._tree.setCurrentItem(it)
+                self._tree.scrollToItem(it)
                 return
+            itr += 1
 
     def open_process_dossier(self) -> None:
         r = self._selected()

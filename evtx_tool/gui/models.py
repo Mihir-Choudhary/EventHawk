@@ -349,6 +349,7 @@ def apply_tz(raw_ts: str) -> str:
 
 
 from evtx_tool.core.filters import SYSTEM_XML_NAMES, ci_lower  # noqa: E402
+from evtx_tool.core.time_window import ts_sort_key as _ts_sort_key  # noqa: E402
 _SYSTEM_XML_NAMES_LC = SYSTEM_XML_NAMES.lower()
 
 # (time-zone version, memo) as ONE tuple, swapped whole: a background
@@ -693,6 +694,17 @@ class EventTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ForegroundRole:
             return self._cell_fg(ev, col)
 
+        if role == Qt.ItemDataRole.ToolTipRole and col == COL_ATTACK:
+            # Each technique named with its tactics (GEM4-107: no tooltip).
+            by_tid: dict = {}
+            for t in ev.get("attack_tags") or []:
+                if t.get("tid"):
+                    e = by_tid.setdefault(t["tid"], [t.get("name") or "", []])
+                    if t.get("tactic") and t["tactic"] not in e[1]:
+                        e[1].append(t["tactic"])
+            return "\n".join(f"{tid}  {nm}" + (f"  ({', '.join(tac)})" if tac else "")
+                             for tid, (nm, tac) in by_tid.items()) or None
+
         if role == Qt.ItemDataRole.BackgroundRole:
             if self._bookmarked_keys:
                 rid = ev.get("record_id")
@@ -743,8 +755,10 @@ class EventTableModel(QAbstractTableModel):
         if col == COL_USER:
             return ev.get("user_id", "")
         if col == COL_ATTACK:
+            # Every technique, each once: only the first tag's ID was shown
+            # (Gemini audit 4, GEM4-107).
             tags = ev.get("attack_tags") or []
-            return tags[0]["tid"] if tags else ""
+            return ", ".join(dict.fromkeys(t.get("tid", "") for t in tags if t.get("tid")))
         if col == COL_SOURCE:
             return _os.path.basename(ev.get("source_file", ""))
         # ── Extended columns (indices 9-19) ───────────────────────────────────
@@ -890,7 +904,9 @@ class EventTableModel(QAbstractTableModel):
         0: lambda ev: 0,  # row number — identity order
         1: lambda ev: ev.get("event_id", 0),
         2: lambda ev: ev.get("level_name") or "",       # None: a missing field
-        3: lambda ev: ev.get("timestamp", ""),
+        # By instant: as text "+05:30" sorted after a later "Z" time, and
+        # "...00Z" after "...00.5Z" (Gemini audit 4, GEM4-99).  No time: last.
+        3: lambda ev: None if ev.get("timestamp") is None else _ts_sort_key(ev.get("timestamp")),
         4: lambda ev: ev.get("computer") or "",
         # The cell drops "Microsoft-Windows-"; sort on what it shows (Gemini 5-07).
         5: lambda ev: (ev.get("channel") or "").removeprefix("Microsoft-Windows-"),
@@ -1811,12 +1827,8 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         # Replace any existing filter for the same key to avoid impossible AND
         # conditions (e.g. include "Security" AND include "System" on the same
         # column would match nothing).  Mirrors JM mode behavior.
-        self._quick_filters = [f for f in self._quick_filters if f["key"] != key]
-        self._quick_filters.append({
-            "key": key,
-            "value": str(value).lower(),
-            "include": include,
-        })
+        from evtx_tool.gui.jm_col_worker import merge_quick_filter
+        self._quick_filters = merge_quick_filter(self._quick_filters, key, str(value).lower(), include)
         self._rebuild_quick_sets()
         self._update_filter_active()
         self.invalidateFilter()

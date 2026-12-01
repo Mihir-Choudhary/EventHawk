@@ -723,10 +723,26 @@ class ProcessingEngine:
             self.state.update(phase="error")
             self.state.append_error(str(exc))
         finally:
+            # On Stop the workers are ended: they stayed alive for seconds,
+            # still reading (holding the log files open), after the window was
+            # idle again (Gemini audit 4, GEM4-94).  A finished run's workers
+            # are idle and exit on their own.
+            _procs = (list((getattr(executor, "_processes", None) or {}).values())
+                      if self._stop_event.is_set() else [])
             try:
                 executor.shutdown(wait=False, cancel_futures=True)
             except Exception:
                 pass
+            for _p in _procs:
+                try:
+                    _p.terminate()
+                except Exception:                                  # noqa: BLE001
+                    pass
+            for _p in _procs:
+                try:
+                    _p.join(timeout=2)
+                except Exception:                                  # noqa: BLE001
+                    pass
 
     def _note_outcome(self, filepath: str, records: int = 0, skipped: int = 0,
                       cut: bool = False, error: str | None = None) -> None:

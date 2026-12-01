@@ -15,6 +15,9 @@ import base64
 import os
 import sys
 
+# Its arrows print on any console (Claude audit 4, L4-12: UnicodeEncodeError on cp1252).
+sys.stdout.reconfigure(errors="backslashreplace")
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 CHECKS = []

@@ -236,6 +236,31 @@ def same_filter_column(a: str, b: str) -> bool:
     return a == b or (a in DATE_FILTER_KEYS and b in DATE_FILTER_KEYS)
 
 
+def merge_quick_filter(filters: list, key: str, value, include: bool) -> list:
+    """*filters* with a right-click quick filter on column *key* added.
+
+    Include: the column's filters are replaced (two inclusions of one column
+    ANDed match nothing); the date and hour keys are one column, so a date
+    filter no longer leaves a stale hour one (Gemini audit 4, GEM4-96).
+    Exclude: a value the column's inclusion set (a multi-value popup choice)
+    holds is taken out of it; the rest of the set and other exclusions stay.
+    The exclusion replaced the whole column, so "A, B, C" then "exclude B"
+    showed everything but B instead of A and C (GEM4-96)."""
+    from evtx_tool.core.filters import ci_lower
+    v = ci_lower(str(value))
+    same = [f for f in filters if same_filter_column(f.get("key", ""), key)]
+    rest = [f for f in filters if not same_filter_column(f.get("key", ""), key)]
+    new = {"key": key, "value": value, "include": include}
+    if include:
+        return rest + [new]
+    own = [f for f in same if f.get("key") == key and ci_lower(str(f.get("value", ""))) != v]
+    incl = [f for f in own if f.get("include")]
+    excl = [f for f in own if not f.get("include")]
+    if incl:
+        return rest + incl + excl          # the set without the value already leaves it out
+    return rest + excl + [new]
+
+
 def hour_counts(arrow_table, day: str, where_sql: "str | None" = None,
                 where_params: "list | None" = None) -> "dict[str, int]":
     """``{"HH": count}`` for display day *day* (``YYYY-MM-DD``) in *arrow_table*,

@@ -20,14 +20,17 @@ New flags on parse:
 from __future__ import annotations
 
 import logging
-import operator as _operator
 import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-_BY_TIMESTAMP = _operator.methodcaller("get", "timestamp", "")
+def _BY_TIMESTAMP(ev):
+    """Sort key: the event's instant (text order put "+05:30" after a later
+    "Z" time; a None time raised TypeError: Gemini audit 4, GEM4-122)."""
+    from evtx_tool.core.time_window import ts_sort_key
+    return ts_sort_key(ev.get("timestamp"))
 
 import click
 from rich.console import Console
@@ -869,7 +872,7 @@ def diff_cmd(baseline, incident, profile, output, fmt, spike_factor, max_threads
     # Diff events = new + spiking provider + Event IDs from incident
     picked = set(new_eids) | {k for k, _, _ in spikes}
     diff_events = [ev for ev in inc_events if _key(ev) in picked]
-    diff_events.sort(key=lambda e: e.get("timestamp", ""))
+    diff_events.sort(key=_BY_TIMESTAMP)
     console.print(
         f"\n[green]{len(diff_events):,} diff events "
         f"(new + spiking EIDs from incident)[/green]"
@@ -1180,7 +1183,7 @@ def interactive(paths):
     # like a clean "no events").
     n_failed = _print_engine_problems(engine)
 
-    all_events.sort(key=lambda e: e.get("timestamp", ""))
+    all_events.sort(key=_BY_TIMESTAMP)
     attack_summary, iocs_result, chains = _run_analysis(
         all_events, do_attack, do_ioc, do_correlate
     )
@@ -1232,8 +1235,8 @@ def _print_events_table(events: list[dict]) -> None:
         "Information": "green", "Verbose": "dim",
     }
     for ev in events[:200]:
-        lvl  = ev.get("level_name", "")
-        ts   = ev.get("timestamp", "").replace("T", " ").replace("Z", "")[:19]
+        lvl  = ev.get("level_name") or ""                  # None: a damaged record (GEM4-122)
+        ts   = str(ev.get("timestamp") or "").replace("T", " ").replace("Z", "")[:19]
         tags = ev.get("attack_tags") or []
         atk  = tags[0]["tid"] if tags else ""
         # Log text as Text, never markup ("[x]" vanished or raised; Gemini

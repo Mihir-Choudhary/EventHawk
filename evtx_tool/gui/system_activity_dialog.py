@@ -30,7 +30,9 @@ MOMENT_HEADERS = ["Computer", "Time (UTC)", "What happened", "Details", "Evidenc
 
 _COLOURS = {"On": "#e3f4e1", "Sleep": "#dde7f7", "Hibernate": "#e6dff5", "Sleep or hibernate": "#dde7f7",
             "Modern Standby": "#e4eef2", "Shut down": "#e8e6e3", "Off": "#e8e6e3",
-            "Off (unexpected shutdown)": "#f8dcd6", "Locked": "#fbefd2", "Screen saver": "#fbefd2"}
+            "Off (unexpected shutdown)": "#f8dcd6", "Locked": "#fbefd2", "Screen saver": "#fbefd2",
+            # A logged shutdown the next start reported as unexpected (GEM4-116).
+            "Shut down (reported unexpected at the next start)": "#f8dcd6"}
 
 COVERAGE = ("Screen on/off comes from Kernel-Power 566 (Windows 10 2004 and later, Windows 11); its session "
             "types (0 screen on, 1 screen off, 3 sleep) are inferred from the logs, not documented by Microsoft. "
@@ -499,6 +501,11 @@ class SystemActivityDialog(QDialog):
         return len(items)
 
 
+# System fields read for the report's event inspector (GEM4-115), when present.
+_SA_EXTRA_COLS = ("level", "level_name", "task", "opcode", "keywords", "version", "process_id", "thread_id",
+                  "user_id", "provider_guid", "correlation_id", "event_source_name", "qualifiers")
+
+
 class SystemActivityJMFetchWorker(QThread):
     """Juggernaut: load exactly the events the tool reads (ACTIVITY_SQL)."""
 
@@ -526,11 +533,21 @@ class SystemActivityJMFetchWorker(QThread):
             self.finished.emit([], False)
             return
         lst = _sql_path_list(shards)
-        sql = (f"SELECT event_id, timestamp_utc, event_data_json, computer, source_file, channel, provider, "
-               f"record_id, event_record_id FROM parquet_scan({lst}) WHERE {ACTIVITY_SQL} ORDER BY timestamp_utc")
         try:
             con = duckdb.connect()
             try:
+                # The System fields the report's event inspector shows: only 9
+                # columns were read in Juggernaut, so Level, Task, Opcode,
+                # Keywords, Version, PID, TID, User SID, Provider GUID,
+                # Correlation ID, Event source and Qualifiers were blank there
+                # (Gemini audit 4, GEM4-115).  A dataset written before a
+                # column existed lacks it: only the columns present are read.
+                _have = {r[0] for r in con.execute(
+                    f"DESCRIBE SELECT * FROM parquet_scan({lst}) LIMIT 0").fetchall()}
+                extra = [c for c in _SA_EXTRA_COLS if c in _have]
+                sql = (f"SELECT event_id, timestamp_utc, event_data_json, computer, source_file, channel, provider, "
+                       f"record_id, event_record_id{''.join(', ' + c for c in extra)} "
+                       f"FROM parquet_scan({lst}) WHERE {ACTIVITY_SQL} ORDER BY timestamp_utc")
                 if self._count_only:
                     self.counted.emit(int(con.execute(f"SELECT count(*) FROM ({sql})").fetchone()[0]))
                     return
@@ -542,7 +559,8 @@ class SystemActivityJMFetchWorker(QThread):
             self.fetch_error.emit("duckdb_query_error", str(exc))
             return
         events = []
-        for eid, ts, ed_json, comp, sf, chan, prov, rid, erid in rows:
+        for row in rows:
+            eid, ts, ed_json, comp, sf, chan, prov, rid, erid = row[:9]
             try:
                 ed = _json.loads(ed_json) if ed_json else {}
             except ValueError:
@@ -550,7 +568,9 @@ class SystemActivityJMFetchWorker(QThread):
             ts = str(ts or "")
             if ts and "T" not in ts:                      # Normal Mode's form (as the analysis materialiser)
                 ts = ts.replace(" ", "T", 1) + "Z"
-            events.append({"event_id": eid, "timestamp": ts, "event_data": ed, "computer": comp or "",
-                           "source_file": sf or "", "channel": chan or "", "provider": prov or "",
-                           "record_id": rid, "event_record_id": erid})
+            _ev = {"event_id": eid, "timestamp": ts, "event_data": ed, "computer": comp or "",
+                   "source_file": sf or "", "channel": chan or "", "provider": prov or "",
+                   "record_id": rid, "event_record_id": erid}
+            _ev.update(zip(extra, row[9:]))
+            events.append(_ev)
         self.finished.emit(events, False)

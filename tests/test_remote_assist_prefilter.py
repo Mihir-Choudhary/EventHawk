@@ -36,7 +36,10 @@ GOLDEN_COUNTS = {"Remote Help": 6, "RDP (Outbound)": 80, "Classic RA": 50,
 # classifier branch; inbound reconstruction has its own boundary/GUI/CSV test.
 # Stable synthetic keys keep this regression test independent of Row/Continuity
 # display numbering. The noise-invariance check below protects the prefilter.
-GOLDEN_SHA = "e0f4fd08bec520c975787fda92b0b61e72ad98dde1a971ed2d000c8c4dd3e835"
+# Updated for Claude audit 4: L1-06 (a row's filter keys include the copies of
+# its records: this set has copies in b.evtx) and L1-15 (durations keep their
+# fraction: 2 rows "54s" -> "54.123456s"); no other field changed (diffed).
+GOLDEN_SHA = "3e3f196f0693a95a4b59823bf067f6b124da8aa2b220f56384fa1f59f26c28c7"
 
 CHECKS = []
 

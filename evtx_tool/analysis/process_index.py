@@ -1065,6 +1065,12 @@ def _hashes(n: ProcessNode) -> str:
 
 def _matches(n: ProcessNode, q: str) -> bool:
     ql = q.lower()
+    # A number is a PID: "4" matched 6,486 processes by any "4" in a path or
+    # command line, 23 of them PID 4 (Claude audit 4, L3-08).
+    import re as _re
+    if _re.fullmatch(r"\d+|0x[0-9a-f]+", ql):
+        p = _pid(q)
+        return p is not None and n.pid == p
     img = (n.image or "").lower()
     if ql in img or ql == os.path.basename(img.replace("\\", "/")):
         return True
@@ -1072,6 +1078,16 @@ def _matches(n: ProcessNode, q: str) -> bool:
         return True
     if len(ql) in (32, 40, 64) and all(c in "0123456789abcdef" for c in ql) and ql in _hashes(n):
         return True
+    if "=" in ql:
+        # "SHA256=<hex>", or a whole Sysmon Hashes value pasted in: the hash
+        # was searched with its prefix and matched nothing (Gemini audit 4,
+        # GEM4-110).  Any of the given hashes matches.
+        import re as _re
+        hs = _hashes(n)
+        for algo, val in _re.findall(r"([a-z0-9-]+)\s*=\s*([0-9a-f]+)", ql):
+            if (algo.replace("-", "") in ("md5", "sha1", "sha256", "imphash")
+                    and len(val) in (32, 40, 64) and val in hs):
+                return True
     p = _pid(q)
     if p is not None and n.pid == p and (q.lower().startswith("0x") or q.isdigit()):
         return True

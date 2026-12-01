@@ -57,7 +57,7 @@ class MetricsTab(QWidget):
         self._suppression_table.setHorizontalHeaderLabels(["Metric", "Value"])
         self._suppression_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self._suppression_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self._suppression_table.setMaximumHeight(200)
+        # No 200 px cap: rows 6-8 were cut off behind a scrollbar (GEM4-121).
         self._suppression_table.setEditTriggers(QTableWidget.NoEditTriggers)
         layout.addWidget(self._suppression_table)
 

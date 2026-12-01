@@ -321,7 +321,24 @@ class DossierTab(QWidget):
             return f"{len(self._pages[s][1]):,}"
         if s in self._errors:
             return "read failed"
-        return f"{self.index.section_count(self.node.ref, s):,}"
+        n = self.index.section_count(self.node.ref, s)
+        if not n and self._section_unavailable(s):
+            # "(0)" read as "no activity" where the page's log is not loaded
+            # at all; the page says so (Claude audit 4, L3-06).
+            return "not loaded"
+        return f"{n:,}"
+
+    def _section_unavailable(self, s) -> bool:
+        """True when this section's inputs are not loaded for this process's host."""
+        cov = self.win.coverage
+        if cov is None:
+            return False
+        try:
+            hm = getattr(self.index, "hostmap", None)
+            hs = cov.hosts_for(hm.key, self.node.host) if hm is not None and hasattr(cov, "hosts_for") else []
+            return need(cov, "process", s, hosts=hs or [self.node.host]).state is State.UNAVAILABLE
+        except Exception:                                          # noqa: BLE001
+            return False
 
     def _refresh_nav(self, s) -> None:
         if getattr(self, "_nav_items", {}).get(s) is not None:
@@ -1038,6 +1055,13 @@ class ProcessDossierWindow(QWidget):
         for btn in (self._btn_close, self._btn_case, self._btn_around, *getattr(self, "_export_btns", [])):
             btn.setEnabled(show_proc)               # nothing acts on a process that is not on screen (G-4)
         t = self.current()
+        # "Around its start" needs the start record: on a process whose start
+        # is not loaded it was enabled and did nothing (Claude audit 4, L3-07).
+        _has_start = bool(t is not None and getattr(t.node, "start_ev", None))
+        self._btn_around.setEnabled(show_proc and _has_start)
+        self._btn_around.setToolTip(
+            "This process's start is not in the loaded logs: no start to open the events around."
+            if show_proc and not _has_start else "Open an Around tab at the start")
         if show_proc and t is not None:
             nd = t.node
             name = os.path.basename((nd.image or "?").replace("\\", "/"))
@@ -1250,6 +1274,11 @@ class ProcessDossierWindow(QWidget):
             for n in g.instances:
                 c = QTreeWidgetItem(it, [f"PID {n.pid}", "", self.fmt_ts(n.start), "", n.host, n.cmdline or ""])
                 c.setData(0, Qt.ItemDataRole.UserRole, n.ref)
+        # The matching instances (PIDs) shown, not folded away under their
+        # program (Gemini audit 4, GEM4-111); a very broad search stays folded.
+        if sum(len(g.instances) for g in groups) <= 500:
+            for i in range(self._results.topLevelItemCount()):
+                self._results.topLevelItem(i).setExpanded(True)
         if _auto_open and len(groups) == 1 and len(groups[0].instances) == 1:
             self.open_ref(groups[0].instances[0].ref)
 

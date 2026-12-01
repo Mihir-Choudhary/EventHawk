@@ -14,7 +14,7 @@ On the same host, an **outbound** connection (Sysmon `Initiated` true) to one of
 
 ## What you see
 
-Columns: time, host, process, user, domain, status, **resolved to** (what the lookup returned: addresses and aliases, from Sysmon 22 QueryResults), connections, first, last, count, delay from the lookup to the first connection, the match, whether the "no observed" filters apply, and a review priority with its reasons (from the IOC scorer's domain heuristics). **Chains / By process / By domain** regroups the same rows. Search and a column filter narrow them.
+Columns: time, host, process, user, domain, status, **resolved to** (what the lookup returned, from Sysmon 22 QueryResults: addresses first, then other answers named by record type, such as CNAME, NS, SOA or SRV), connections, first, last, count, delay from the lookup to the first connection, the match, whether the "no observed" filters apply, and a review priority with its reasons (from the IOC scorer's domain heuristics). **Chains / By process / By domain** regroups the same rows. Search and a column filter narrow them.
 
 | Filter | Meaning | Why it can be a false alarm |
 |---|---|---|
@@ -22,7 +22,7 @@ Columns: time, host, process, user, domain, status, **resolved to** (what the lo
 | Resolved, no observed connection | A lookup with no matching connection | The connection was blocked, not logged by the Sysmon config, not TCP, after the log ended, or the process only looked up the name |
 | Connected, no prior lookup observed | A connection with no matching lookup before it | A hardcoded IP, an answer cached from before the log began, the hosts file, DNS over HTTPS, another process resolved it, or DNS events are not logged |
 
-Also: failed lookups (`QueryStatus` not 0), the first lookup of each domain per host, another process's lookup, inbound. The two "no observed" filters read **Unavailable** for a row outside the time both Sysmon 3 and 22 were observed on its host; that time is shown above the table per host. Activity outside it is not visible.
+Also: failed lookups (`QueryStatus` not 0), the first lookup of each domain per host, another process's lookup, inbound, process not identified (rows whose lookup or connection names no process found in the loaded logs). The two "no observed" filters read **Unavailable** for a row outside the time both Sysmon 3 and 22 were observed on its host; that time is shown above the table per host. Activity outside it is not visible.
 
 The selected row opens its [Process Dossier](10g-process-dossier.md), an Around tab, Threat Intel with its domain or address, or **Add to Case**. **Export CSV / JSON / HTML** writes the shown rows with the window and the coverage; CSV is [formula-safe](11-exporting.md) and the HTML opens offline.
 

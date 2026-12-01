@@ -65,6 +65,19 @@ def main() -> int:
             check(f"{ext}: the analyst's note", row.get("note") == "analyst note here", row.get("note"))
             check(f"{ext}: the note's tags", "lateral" in str(row.get("tags", "")), row.get("tags"))
             check(f"{ext}: a time column naming the zone", any(k.startswith("time (") for k in row), list(row))
+        # GEM4-117: no extension typed, CSV chosen, a dot in the folder name:
+        # written as CSV, to "bookmarks.csv" (it was JSON).
+        sub = os.path.join(out, "case.v2")
+        os.makedirs(sub)
+        p = os.path.join(sub, "bookmarks")
+        QFileDialog.getSaveFileName = staticmethod(lambda *a, _p=p, **k: (_p, "CSV (*.csv)"))
+        w._export_bookmarks()
+        written = os.listdir(sub)
+        check("GEM4-117: an extensionless name with CSV chosen is written as bookmarks.csv",
+              written == ["bookmarks.csv"], written)
+        if written == ["bookmarks.csv"]:
+            with open(os.path.join(sub, "bookmarks.csv"), encoding="utf-8-sig", newline="") as fh:
+                check("GEM4-117: ...and it is CSV", "event_record_id" in fh.readline())
     finally:
         w.close()
         pump(0.3)

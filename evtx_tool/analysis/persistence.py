@@ -217,6 +217,15 @@ class Item:
     evidence: list = field(default_factory=list)
     actor: EvidenceRef | None = None
     recreated_from: EvidenceRef | None = None
+    # The Computer value as recorded (first evidence event), for display and
+    # export: the folded key above was shown, so its quoting differed from the
+    # grid and every other export (Claude audit 4, L4-06).
+    host_shown: str = ""
+    # First and last observed load (driver loads): such an item has no
+    # creation or change time, read "Unavailable" with no time and sorted
+    # first (Claude audit 4, L4-07).
+    loaded_first: str | None = None
+    loaded_last: str | None = None
     runs_history: list = field(default_factory=list)  # [(time, command)] each time the logged command changed
 
 
@@ -351,8 +360,10 @@ def _hints(item: Item, sessions) -> list:
     lol = next((b for b in _LOLBINS if b in runs), None)
     if lol:
         out.append(f"what runs uses a script host or system binary often misused ({lol})")
-    if "cmd" in runs and "/c" in runs:
-        out.append("what runs is a cmd /c command")
+    # cmd.exe (or %COMSPEC%) itself, then a /c or /k switch: "cmd" and "/c"
+    # anywhere matched "\Cmdtool\x.exe /config" (Claude audit 4, L4-05).
+    if re.search(r'(?:^|[\\/\s"])(?:cmd(?:\.exe)?|%comspec%)"?\s+(?:/[a-z]\S*\s+)*/[ck]\b', runs):
+        out.append("what runs is a cmd /c or /k command")
     if "powershell" in runs or "pwsh" in runs:
         try:
             from evtx_tool.analysis.ps_extractor.event_parsers import decode_encoded_command
@@ -422,6 +433,7 @@ def build(events, index=None, sessions=None, coverage=None, identity=None) -> Pe
         for i, seg in enumerate(segs):
             k = key if i == 0 else key + (f"recreated {seg[0][1]}",)
             it = Item(ref_for_persistence(h, mech, k), h, mech, seg[0][2], recreated_from=prev_ref)
+            it.host_shown = str(seg[0][0].get("computer") or "").strip() or h
             for e, ts, name, act, runs, acct, guid in seg:
                 it.evidence.append(Evidence(e, ts, act))
                 # What runs is the latest command a record states; every change is
@@ -441,6 +453,9 @@ def build(events, index=None, sessions=None, coverage=None, identity=None) -> Pe
                     it.last_changed = ts
                 if act == "deleted":
                     it.deleted = ts
+                if act == "loaded":
+                    it.loaded_first = it.loaded_first or ts
+                    it.loaded_last = ts
             acts = [ev_.action for ev_ in it.evidence]
             if "loaded" in acts:
                 it.status = "loaded (observed)"
@@ -487,7 +502,8 @@ def build(events, index=None, sessions=None, coverage=None, identity=None) -> Pe
                 it.hints.append("the same command is logged for the service named " + ", ".join(
                     repr(n) for n in others) + " (System 7045 names the display name, Security 4697 and Sysmon the "
                     "service key): possibly the same service")
-    items.sort(key=lambda i: (i.first_created or i.last_changed or i.deleted or "", i.mechanism, i.name))
+    items.sort(key=lambda i: (i.first_created or i.last_changed or i.deleted or i.loaded_first or "",
+                              i.mechanism, i.name))
     cov = {}
     if coverage is not None:
         from evtx_tool.analysis.coverage import need

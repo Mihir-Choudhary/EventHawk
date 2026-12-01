@@ -27,7 +27,7 @@ Events are tagged with [MITRE ATT&CK](https://attack.mitre.org/) tactics and tec
 | **Events** | Tagged events in that tactic |
 | **Top Technique** / **TID** | The most frequent technique and its ID |
 
-Right-click a tactic to **Filter Table to** it, **Export** its events as CSV, or **Clear Tactic Filter**. The grid's ATT&CK column shows each event's tags, and the HTML report sorts by them.
+Click (or right-click) a tactic to **Filter Table to** it, **Export** its events as CSV, or **Clear Tactic Filter**. The grid's ATT&CK column shows each event's tags, and the HTML report sorts by them.
 
 A tag means the event matches a pattern that technique can produce. Administrators produce the same events every day: a tag is a lead, not proof of an attack. ATT&CK Mapping is not available in Juggernaut mode, and the tab says so.
 
@@ -41,7 +41,7 @@ A tag means the event matches a pattern that technique can produce. Administrato
 |---|---|
 | IP addresses (IPv4 and IPv6, read whole) | Logons, network connections, RDP, firewall events |
 | Domains, URLs | DNS queries (Sysmon 22), BITS, web activity |
-| Hashes | Sysmon hash fields, Defender (a Sysmon IMPHASH is not taken as a file MD5) |
+| Hashes | Sysmon hash fields, and any hash field another record carries (a Sysmon IMPHASH is not taken as a file MD5) |
 | Users, computers | Logons, account changes |
 | File paths, processes, DLLs, command lines | Process creation, image loads, file events (command lines kept whole) |
 | Registry keys, services, tasks, named pipes, shares | Registry, service, task, pipe and share events |
@@ -65,11 +65,11 @@ An empty category can mean the logs lack those fields or the analysis did not ru
 | Rule | Looks for |
 |---|---|
 | Brute force then success | 5+ failed logons (4625) for one account on one computer within 5 minutes, then a success (4624) within 2 minutes |
-| Password spray | 20+ failures (4625) against **different** accounts from one source IP within 60 seconds |
+| Password spray | 20+ failures (4625) against at least 5 **different** accounts from one source IP within 60 seconds; interactive (type 2) logons and system accounts are left out |
 | Kerberoasting | 3+ service tickets (4769) **issued** with RC4 encryption within 5 minutes |
-| Pass the hash | A network logon (4624 type 3) with NTLM, a non-machine account and a remote IP, beside an NTLM validation (4776) |
+| Pass the hash | A network logon (4624 type 3) with NTLM, a non-machine account, a remote IP and no session key (KeyLength 0) |
 | Network logon then service install | A network logon, then a service installed (7045 / 4697) on that computer within 2 minutes: the PsExec / Impacket pattern |
-| Scheduled task after logon | A logon, then a task created (4698) within 5 minutes on that computer |
+| Scheduled task after logon | A logon, then a task created or updated (4698 / 4702) within 5 minutes on that computer |
 | Account created after reconnaissance | Group enumeration (4798 / 4799), then an account created (4720) within 10 minutes |
 | Log clearing | Every Security log clear (1102 / 517), critical, with the Security activity of the 30 minutes before it when there is any; audit policy changes (4719) after other activity, Medium, one chain per burst (changes under 10 minutes apart) |
 | Shell then script block | cmd / PowerShell started by an unusual parent (4688), then a PowerShell script block (4104) within 60 seconds |
@@ -78,7 +78,7 @@ An empty category can mean the logs lack those fields or the analysis did not ru
 | Lateral movement across hosts | One account logging on to 3+ computers within 30 minutes |
 | Suspicious process tree | Suspicious parent-to-child chains (an Office program starting a shell, anywhere in the tree), linked by Sysmon ProcessGuid; runs when Sysmon 1 is loaded |
 
-Every chain is in cause-then-effect order: a rule never links an effect that happened before its cause, and times are compared to the microsecond with UTC offsets converted. A logon's chain stops at its logoff and names its LogonId; logon sessions are per host and per logon.
+Every chain is in cause-then-effect order: a rule never links an effect that happened before its cause, and times are compared to the microsecond with UTC offsets converted. One exception, as Windows writes it: the special-privileges record (4672) of a logon can be stamped up to 5 seconds before its 4624, and is linked to that logon. A logon's chain stops at its logoff and names its LogonId; logon sessions are per host and per logon.
 
 The tab lists **Severity**, **Rule**, **Computers**, **Events** and **First Seen**. Expand a chain for its events; **double-click** opens them in a chain tab. A rule that fails is reported, not silently dropped. Severity is the rule's rating, not a confirmed incident. [Hayabusa](10-hayabusa.md) detections appear here as chains too.
 

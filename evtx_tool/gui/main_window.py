@@ -2725,6 +2725,7 @@ class _LogonSessionDialog(QDialog):
         self._on_filter_fn   = on_filter_fn
         # sessions: read back from this session's store (built earlier)
         self._all_sessions   = sessions if sessions is not None else self._build_sessions(events)
+        self._mark_sleep(events)
         self._shown_sessions = list(self._all_sessions)
         self._build_ui()
         self._apply_display_filters()   # honour default checkbox state on first render
@@ -2734,6 +2735,43 @@ class _LogonSessionDialog(QDialog):
     def _build_sessions(self, events: list[dict]) -> list[dict]:
         from evtx_tool.analysis.logon_sessions import build_sessions
         return build_sessions(events)
+
+    def _mark_sleep(self, events) -> None:
+        """A session the host slept through says so.  The session stays logged
+        on while asleep, so its duration is not reduced; but it gave no sign
+        that hours of it were sleep (Claude audit 4, L1-14: 34 h with 17 h
+        asleep).  The amount and Windows' records are in the cell's tooltip;
+        the cell text carries no extra number (the column sorts on them)."""
+        if not events:
+            return
+        try:
+            from evtx_tool.analysis.host_power import HostPower, fmt_secs
+            from evtx_tool.core.time_window import parse_event_ts
+            hp = HostPower(events)
+        except Exception:                                          # noqa: BLE001
+            logger.exception("Logon Sessions: host power records unavailable")
+            return
+        for s in self._all_sessions:
+            if s.get("power_note"):
+                continue                     # marked already (sessions are reused on reopen)
+            st, en = s.get("start_ts"), s.get("logoff_ts")
+            if not st or not en or str(s.get("duration", "")).startswith("Unavailable"):
+                continue
+            res = hp.assess(s.get("computer", ""), st, en)
+            if not res or res.get("kind") != "subtracted":
+                continue
+            a, b = parse_event_ts(st), parse_event_ts(en)
+            if a is None or b is None:
+                continue
+            idle = (b - a).total_seconds() - float(res.get("seconds") or 0)
+            if idle <= 0:
+                continue
+            what = "asleep or off" if res.get("restarted") else "asleep"
+            s["duration"] = f"{s['duration']} (includes time {what})"
+            # Not Host Power's note: it is worded for remote sessions, whose
+            # time asleep is subtracted ("subtracted", "no reconnect").
+            s["power_note"] = (f"The host was {what} for {fmt_secs(idle)} of this session (Windows' power "
+                               f"records); the session stayed logged on, so the duration is wall-clock time.")
 
     @staticmethod
     def _calc_duration(start: str, end: str) -> str:
@@ -2801,7 +2839,7 @@ class _LogonSessionDialog(QDialog):
         search_row.addWidget(QLabel("Search:"))
         self._search_edit = QLineEdit()
         self._search_edit.setPlaceholderText(
-            "Filter by user, computer, session ID, or logon type…"
+            "Filter by user, computer, session ID, logon type or time…"
         )
         self._search_edit.textChanged.connect(self._apply_display_filters)
         search_row.addWidget(self._search_edit, stretch=1)
@@ -2918,7 +2956,10 @@ class _LogonSessionDialog(QDialog):
             row_bg = None
             if s["has_dangerous"]:
                 row_bg = danger_color
-            elif not s["scope_end_ts"]:
+            elif not s.get("logoff_ts"):
+                # As the End column ("Not logged") and the summary count: a
+                # session bounded by a later boot or logon has a scope end but
+                # no logoff, and was left untinted (Claude audit 4, L1-07).
                 row_bg = active_color
 
             # Start/End honour the selected fractional-second precision (Duration
@@ -2956,6 +2997,8 @@ class _LogonSessionDialog(QDialog):
             for col, text in enumerate(cells):
                 if col == 7:          # Duration — sort by total seconds
                     item = _DurationItem(text)
+                    if s.get("power_note"):
+                        item.setToolTip(s["power_note"])          # L1-14
                 elif col in (8, 9):   # Procs, Priv Events — sort numerically
                     item = _IntItem(text)
                 else:
@@ -3033,12 +3076,21 @@ class _LogonSessionDialog(QDialog):
         if self._chk_hide_system.isChecked():
             sessions = [s for s in sessions if not self._is_system_account(s["user"])]
         if t:
+            # The times as the table shows them match too: the docs say a
+            # time can be searched, and "2026-02-11" found nothing (Claude
+            # audit 4, L1-08).
+            _digits = get_ts_precision()
+
+            def _times(s):
+                return " ".join(_fmt_ts_precision(s.get(k), _digits) for k in
+                                ("start_ts", "logoff_ts", "last_seen_ts_full") if s.get(k)).lower()
             sessions = [
                 s for s in sessions
                 if t in s["user"].lower()
                 or t in s["computer"].lower()
                 or t in s["lid"].lower()
                 or t in s["logon_type_label"].lower()
+                or t in _times(s)
             ]
         self._populate_table(sessions)
         self._update_summary(sessions)
@@ -3196,7 +3248,7 @@ class _MissingRecordIdDialog(QDialog):
 
     def __init__(self, total_missing: int, file_count: int,
                  sections: list[str], parent=None, id_label: str = "Record ID",
-                 unread_gap_files: int = 0, unread_files: int = 0):
+                 unread_gap_files: int = 0, unread_files: int = 0, empty_files: int = 0):
         super().__init__(parent)
         self.setWindowTitle(f"Missing {id_label} Analysis")
         self.setModal(True)
@@ -3233,6 +3285,14 @@ class _MissingRecordIdDialog(QDialog):
                 summary_text += (
                     f" In {unread_gap_files} of these file(s) EventHawk could not read every record:"
                     " their gaps may be records it could not read, not deleted ones (marked below).")
+            if unread_files:
+                # A gap-free file that was not read in full was named only in
+                # its own section when another file had gaps (GEM4-118).
+                summary_text += (
+                    f" {unread_files} other file(s) show no gap but could not be read in full:"
+                    " records lost from them may not show as gaps (marked below).")
+        if empty_files:
+            summary_text += (f" {empty_files} loaded file(s) gave no events to check (listed below).")
 
         lbl_summary = QLabel(summary_text)
         lbl_summary.setWordWrap(True)
@@ -3593,10 +3653,17 @@ class _WifiHistoryDialog(QDialog):
         the table and anomaly-flag logic instead of being hidden as a short session.
         """
         try:
-            fmt = "%Y-%m-%d %H:%M:%S"
-            def _norm(ts: str) -> str:
-                return ts.rstrip("Z").replace("T", " ").split(".")[0][:19]
-            td    = datetime.strptime(_norm(ts_end), fmt) - datetime.strptime(_norm(ts_start), fmt)
+            # Exact, with the fraction: from whole seconds a 1.881 s session
+            # was 1 s and a 60.879 s one 60 s, enough to flip SHORT_SESSION
+            # (Claude audit 4, L2-11).  The label stays whole seconds (the
+            # display precision setting shows the fraction).
+            def _parse(ts: str):
+                t = ts.rstrip("Z").replace("T", " ")
+                head, dot, frac = t.partition(".")
+                base = datetime.strptime(head[:19], "%Y-%m-%d %H:%M:%S")
+                digits = "".join(c for c in frac if c.isdigit())[:6].ljust(6, "0") if dot else "0"
+                return base + timedelta(microseconds=int(digits))
+            td    = _parse(ts_end) - _parse(ts_start)
             total = td.total_seconds()
             if total < 0:
                 return "⚠ Out-of-order", -1.0
@@ -3919,7 +3986,10 @@ class _WifiHistoryDialog(QDialog):
                     "security_grade":    _WifiHistoryDialog._derive_security(auth, cipher),
                     "channel":           0,
                     "frequency_band":    "Unknown",
-                    "phy_label":         "",
+                    # 8001 carries the PHY type itself: it was read from
+                    # 11001 only, which often has none (Claude audit 4, L2-07).
+                    "phy_label":         _WifiHistoryDialog._phy_label(
+                        str(ed.get("PHYType", "") or ed.get("PhyType", ""))),
                     "disconnect_reason": "",
                     "auth_failures":     0,
                     "connect_eid":       eid,
@@ -4054,7 +4124,8 @@ class _WifiHistoryDialog(QDialog):
                         reason_int = 0
                     reason_str = _WifiHistoryDialog._event_reason(
                         ed, reason_int, "FailureReason" if eid == 8002 else "Reason")
-                    dur_label, dur_secs    = _WifiHistoryDialog._calc_duration(sess["connect_ts"], ts)
+                    dur_label, dur_secs    = _WifiHistoryDialog._calc_duration(
+                        sess.get("connect_ts_full") or sess["connect_ts"], ts_full or ts)      # L2-11
                     sess["disconnect_ts"]  = ts
                     sess["disconnect_ts_full"] = ts_full
                     sess["duration"]       = dur_label
@@ -4146,7 +4217,8 @@ class _WifiHistoryDialog(QDialog):
                 phy_raw = str(aed.get("PHYType", "") or aed.get("PhyType", ""))
                 sess["channel"]        = ch
                 sess["frequency_band"] = _WifiHistoryDialog._derive_band(ch)
-                sess["phy_label"]      = _WifiHistoryDialog._phy_label(phy_raw)
+                if phy_raw:                                   # keep 8001's PHY when 11001 has none
+                    sess["phy_label"]  = _WifiHistoryDialog._phy_label(phy_raw)
                 if not sess["bssid"] and aed.get("BSSID"):
                     bssid              = _nb(aed["BSSID"])
                     sess["bssid"]      = bssid
@@ -4315,7 +4387,7 @@ class _WifiHistoryDialog(QDialog):
         search_row.addWidget(self._search_edit, stretch=1)
 
         self._chk_hide_failed = QCheckBox("Hide failed connections")
-        self._chk_hide_failed.setToolTip("Remove EID 8004 (connection failed) rows")
+        self._chk_hide_failed.setToolTip("Remove failed connection rows (EID 8002 and 8004)")
         self._chk_hide_failed.toggled.connect(self._apply_display_filters)
         search_row.addWidget(self._chk_hide_failed)
 
@@ -4335,6 +4407,10 @@ class _WifiHistoryDialog(QDialog):
         self._tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        # Newest connection first, as intended: with no indicator set, sorting
+        # opened on SSID, Z to A (Claude audit 4, L2-09).
+        self._tbl.horizontalHeader().setSortIndicator(self._HEADERS.index("Connected (UTC)"),
+                                                      Qt.SortOrder.DescendingOrder)
         self._tbl.setSortingEnabled(True)
         self._tbl.setAlternatingRowColors(True)
         self._tbl.verticalHeader().setVisible(False)
@@ -4345,7 +4421,9 @@ class _WifiHistoryDialog(QDialog):
         hdr.setStretchLastSection(False)
         # SSID, BSSID, Vendor, Adapter, Connected, Disconnected, Duration,
         # Security, Band/Channel, PHY, Disconnect Reason, Flags, Notes
-        for i, w in enumerate([140, 145, 90, 160, 140, 140, 75, 75, 90, 90, 200, 120, 400]):
+        # Duration wide enough for its qualifier ("... (downtime subtracted)",
+        # "Unavailable (...)"): at 75 px it was cut off (L2-10).
+        for i, w in enumerate([140, 145, 90, 160, 140, 140, 230, 75, 90, 90, 200, 120, 400]):
             self._tbl.setColumnWidth(i, w)
 
         self._tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -4423,6 +4501,8 @@ class _WifiHistoryDialog(QDialog):
 
             for col, text in enumerate(cells):
                 item = _DurationItem(text) if col == 6 else QTableWidgetItem(text)
+                if col == 6 and text:
+                    item.setToolTip(text)                     # whole, wherever it is cut (L2-10)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 item.setData(Qt.ItemDataRole.UserRole, row)
                 if row_bg is not None:
@@ -4482,12 +4562,17 @@ class _WifiHistoryDialog(QDialog):
     @rebuild_on_theme
     def _update_summary(self, sessions: list[dict]) -> None:
         total  = len(sessions)
-        ssids  = len({s["ssid"] for s in sessions})
+        # Networks connected to; ones seen only in failed attempts are counted
+        # apart: the count included them without saying so (L2-14).
+        ssids  = len({s["ssid"] for s in sessions if "FAILED_ATTEMPT" not in s["anomaly_flags"]})
+        _failed_only = len({s["ssid"] for s in sessions} - {s["ssid"] for s in sessions
+                                                            if "FAILED_ATTEMPT" not in s["anomaly_flags"]})
         active = sum(1 for s in sessions if s["duration"] == "Active")
         open_n = sum(1 for s in sessions if s["security_grade"] == "OPEN")
         parts  = [
             f"<b>{total}</b> session(s)",
-            f"<b>{ssids}</b> unique network(s)",
+            f"<b>{ssids}</b> network(s) connected"
+            + (f" (+{_failed_only} seen only in failed attempts)" if _failed_only else ""),
         ]
         if active:
             parts.append(f"<b>{active}</b> active (no disconnect recorded)")
@@ -5184,6 +5269,11 @@ class _RemoteAssistanceDialog(QDialog):
                 rid,
             )
 
+        # The dropped copies themselves, per kept record: "Filter to Session"
+        # must reach every copy (inbound rows did, outbound and Classic RA
+        # rows showed one copy only: Claude audit 4, L1-06).
+        _copies_of: dict = {}
+
         def _dedup_records(evts: list[dict]) -> tuple[list[dict], dict]:
             """Collapse repeats of the same physical record.
 
@@ -5218,6 +5308,7 @@ class _RemoteAssistanceDialog(QDialog):
                 if first is not None:
                     if base:
                         srcs[id(first)].add(base)   # same record, another file
+                    _copies_of.setdefault(id(first), []).append(e)
                     continue
                 variants.append(e)
                 srcs[id(e)] = {base} if base else set()
@@ -5783,10 +5874,9 @@ class _RemoteAssistanceDialog(QDialog):
                 if secs < 0:
                     dur_str, dur_secs = "⚠ Out-of-order", -1.0
                 else:
-                    h, rem  = divmod(int(secs), 3600)
-                    m, sec  = divmod(rem, 60)
-                    dur_str = (f"{h}h {m:02d}m {sec:02d}s" if h else
-                               f"{m}m {sec:02d}s"          if m else f"{sec}s")
+                    # Exact, fraction kept: int() cut 3.29 s to "3s" and a
+                    # sub-second session to "0s" (Claude audit 4, L1-15).
+                    dur_str = _pfmt(secs)
                     dur_secs = secs
             else:
                 dur_str, dur_secs = "?", -1.0
@@ -5920,7 +6010,7 @@ class _RemoteAssistanceDialog(QDialog):
 
             _pairs: set[tuple[str, int]] = set()
             _unfilterable_count = 0
-            for e in evs:
+            for e in [x for k in evs for x in [k] + _copies_of.get(id(k), [])]:
                 _rid_raw = e.get("record_id")
                 if _rid_raw is None:
                     _unfilterable_count += 1
@@ -6104,6 +6194,10 @@ class _RemoteAssistanceDialog(QDialog):
             "Detected", "Unknown",
         ])
         frow.addWidget(self._cmb_status)
+        # The boxes act when changed, as in the Logon browser: they did nothing
+        # until Apply was pressed (Claude audit 4, L1-09).
+        self._cmb_type.currentIndexChanged.connect(lambda _i: self._apply_display_filters())
+        self._cmb_status.currentIndexChanged.connect(lambda _i: self._apply_display_filters())
 
         frow.addWidget(QLabel("Search:"))
         self._txt_search = QLineEdit()
@@ -6132,6 +6226,10 @@ class _RemoteAssistanceDialog(QDialog):
         self._tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._tbl.setAlternatingRowColors(False)
+        # Opens in reconstruction order (the Row column, ascending): with no
+        # indicator set, enabling sorting sorted by Type, descending, and
+        # scrambled the time order (Gemini audit 4, GEM4-114).
+        self._tbl.horizontalHeader().setSortIndicator(self._HEADERS.index("Row"), Qt.SortOrder.AscendingOrder)
         self._tbl.setSortingEnabled(True)
         self._tbl.verticalHeader().setVisible(False)
         self._tbl.verticalHeader().setDefaultSectionSize(22)
@@ -6140,6 +6238,9 @@ class _RemoteAssistanceDialog(QDialog):
         hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self._tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tbl.customContextMenuRequested.connect(self._on_context_menu)
+        # A double-click filters to the session too: it was in the right-click
+        # menu only (Claude audit 4, L1-09).
+        self._tbl.doubleClicked.connect(self._filter_to_row)
         root.addWidget(self._tbl, 1)
         from evtx_tool.gui.tool_filters import attach
         attach(self._tbl, "sessions")          # quick column filters (user 2026-11-23)
@@ -6343,6 +6444,16 @@ class _RemoteAssistanceDialog(QDialog):
         return "unknown"
 
     # ── Context menu ───────────────────────────────────────────────────────
+
+    def _filter_to_row(self, index) -> None:
+        """Filter the main grid to the double-clicked session's events (L1-09)."""
+        cell = self._tbl.item(index.row(), 0)
+        orig_row = cell.data(Qt.ItemDataRole.UserRole) if cell is not None else None
+        if orig_row is None or not (0 <= orig_row < len(self._shown_sessions)):
+            return
+        s = self._shown_sessions[orig_row]
+        if self._on_filter_fn and s.get("related_keys"):
+            self._on_filter_fn(s["related_keys"], dict(s))
 
     def _on_context_menu(self, pos) -> None:
         from PySide6.QtWidgets import QMenu
@@ -6555,7 +6666,6 @@ class _RemoteAssistJMFetchWorker(QThread):
         shard_list = (
             _sql_path_list(shards)
         )
-        chan_placeholders = ", ".join("?" * len(self._RA_CHANNELS))
 
         # Four-leg Security filter — each leg as narrow as possible.
         #
@@ -6567,10 +6677,14 @@ class _RemoteAssistJMFetchWorker(QThread):
         #           NewProcessName OR CommandLine OR Application (plus list-of-Data fallback).
         sql = (
             f"SELECT event_id, timestamp_utc, event_data_json, channel, "
-            f"       computer, record_id, source_file, provider, event_record_id "
+            f"       computer, record_id, source_file, provider, event_record_id, user_id "
             f"FROM parquet_scan({shard_list}) "
             f"WHERE ("
-            f"    channel IN ({chan_placeholders})"
+            # The channels by the same rule as Normal mode (any Remote
+            # Assistance, Remote Help or Terminal Services channel): the list
+            # left out the Admin channels Normal reads (Claude audit 4, L1-16).
+            f"    lower(channel) LIKE '%remoteassistance%' OR lower(channel) LIKE '%remotehelp%'"
+            f"    OR lower(channel) LIKE '%terminalservices%'"
             f"    OR (channel = 'Security' AND event_id IN (4778, 4779))"
             # Shutdown / startup evidence: an inbound ID never joins across
             # boots, and a measured session spanning a restart is adjusted
@@ -6633,7 +6747,7 @@ class _RemoteAssistJMFetchWorker(QThread):
             f") "
             f"ORDER BY timestamp_utc"
         )
-        params = list(self._RA_CHANNELS)
+        params: list = []
 
         try:
             con = _duckdb.connect()
@@ -6654,7 +6768,7 @@ class _RemoteAssistJMFetchWorker(QThread):
         truncated = False                  # no limit any more
 
         events: list[dict] = []
-        for eid, ts_utc, ed_json, channel, computer, record_id, source_file, provider, xrid in rows:
+        for eid, ts_utc, ed_json, channel, computer, record_id, source_file, provider, xrid, uid in rows:
             try:
                 ed = _json.loads(ed_json) if ed_json else {}
             except Exception:
@@ -6667,6 +6781,9 @@ class _RemoteAssistJMFetchWorker(QThread):
                 "computer":    str(computer or ""),
                 "record_id":   record_id,
                 "event_record_id": xrid,
+                # Normal shows the user SID where an RA event names no user;
+                # Juggernaut left it blank (Claude audit 4, L1-05).
+                "user_id":     str(uid or ""),
                 "source_file": str(source_file or ""),
                 "provider":    str(provider or ""),
             })
@@ -7407,7 +7524,9 @@ class _ComputerNormalisationDialog(QDialog):
                 "variant_counts":    slot["variant_counts"],
                 "source_files":      sorted(slot["source_files_set"]),
                 "source_files_full": sorted(slot["source_files_full"]),
-                "source_file_count": len(slot["source_files_set"]),
+                # Files, not file names: two folders' copies of A.evtx are two
+                # files (152 paths read "76": Claude audit 4, L4-09).
+                "source_file_count": len({f for f in slot["source_files_full"] if f}),
                 "forwarded":         slot["forwarded"],
                 "event_count":       slot["event_count"],
                 "evidence":          slot["evidence"],
@@ -9375,8 +9494,9 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QActionGroup
         prec_menu = view_menu.addMenu("Timestamp Precision")
         prec_menu.setToolTip(
-            "Fractional-second precision for displayed timestamps "
-            "(connect/disconnect times and WiFi session durations)"
+            # It applies to every time shown, not only Wi-Fi history (GEM4-100).
+            "Fractional-second precision for every displayed time: the event grid, the detail pane "
+            "and the analysis windows. Display only: the stored times keep full precision."
         )
         try:
             _saved_prec = int(gui_settings().value("ts_precision_digits", 0) or 0)
@@ -10317,8 +10437,13 @@ class MainWindow(QMainWindow):
         """Default column widths.  Re-applied after every setModel(): swapping
         the model resets the header, which left per-file tabs with every column
         at Qt's 100 px default (a wide # column, a clipped Timestamp)."""
+        # Scaled by View > Text Size: at 200% the 100%-sized widths cut the
+        # Timestamp ("2018-11-07 0...") and Level ("Infor...") (Gemini audit 4,
+        # GEM4-101).
+        from .text_size import current as _ts_pct
+        _k = max(50, int(_ts_pct() or 100)) / 100.0
         for i, w_val in self._DEFAULT_COL_WIDTHS.items():
-            table.setColumnWidth(i, w_val)
+            table.setColumnWidth(i, int(round(w_val * _k)))
 
     def _create_configured_table(self, proxy: EventFilterProxyModel) -> _EventTableView:
         """Create and configure a QTableView with standard settings."""
@@ -11232,6 +11357,7 @@ class MainWindow(QMainWindow):
         # Bug 12 fix: ATT&CK refresh only relevant in normal mode (not JM)
         if self._view_mode == "separate" and self._hw_model is None:
             QTimer.singleShot(0, self._refresh_attack_tab)
+            QTimer.singleShot(0, self._refresh_chains_tab)      # "This File" chains (GEM4-108)
 
         # Invalidate the logon-session browser cache when the active tab changes
         # in normal mode.  Close the existing dialog so it can no longer apply
@@ -11908,7 +12034,12 @@ class MainWindow(QMainWindow):
         # ── Heading ───────────────────────────────────────────────────────────
         heading_lbl = QLabel(heading)
         hf = heading_lbl.font()
-        hf.setPointSize(11)
+        # Sizes follow View > Text Size, and the hint uses the theme's dim
+        # text colour: fixed 11 / 8 pt and "gray" (3.5:1 on the light theme)
+        # ignored both (Gemini audit 4, GEM4-98).
+        from .text_size import current as _ts_pct
+        _k = max(50, int(_ts_pct() or 100)) / 100.0
+        hf.setPointSize(max(1, round(11 * _k)))
         hf.setBold(True)
         heading_lbl.setFont(hf)
         heading_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -11952,9 +12083,9 @@ class MainWindow(QMainWindow):
         # ── Hint text ─────────────────────────────────────────────────────────
         hint = QLabel("The window will unlock automatically when done, or press Stop.")
         hnt_f = hint.font()
-        hnt_f.setPointSize(8)
+        hnt_f.setPointSize(max(1, round(8 * _k)))
         hint.setFont(hnt_f)
-        hint.setStyleSheet("color: gray;")
+        hint.setStyleSheet(f"color: {COLORS['text_dim']};")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(hint)
 
@@ -12398,6 +12529,11 @@ class MainWindow(QMainWindow):
         # ── Parse-integrity check: unparsed records must be visible ──────────
         # A skipped-record count is a forensic finding (possible corruption,
         # tampering, or tool limitation) — surface it, never bury it in logs.
+        def _post_warn(title, text):
+            # Its text is fixed now; it opens once this load is done and the
+            # window-modal wait dialog is closed (GEM4-95), and an early return
+            # cannot lose it.
+            QTimer.singleShot(0, lambda: self._warn_blocking(title, text))
         try:
             _stats = getattr(self._hw_worker, "parse_stats", {}) or {}
 
@@ -12463,7 +12599,10 @@ class MainWindow(QMainWindow):
                 # missing" was false with 1,564 of 1,564 recovered (Codex
                 # audit 4, C2-02).
                 _aborted = _parse_aborted(_stats)
-                self._warn_blocking(
+                # Shown once this load has finished and the window-modal wait
+                # dialog is gone: it opened over that dialog (Gemini audit 4,
+                # GEM4-95).  Posted, so an early return cannot lose it.
+                _post_warn(
                     "Parse Integrity Warning",
                     "Some evidence did NOT fully load — results may be "
                     "incomplete:\n\n"
@@ -12482,7 +12621,7 @@ class MainWindow(QMainWindow):
             # warning being dropped: a clean-looking parse reads as "nothing
             # wrong" when in fact nothing was checked.
             logger.warning("Parse-integrity check failed", exc_info=True)
-            self._warn_blocking(
+            _post_warn(                                       # after the wait dialog (GEM4-95)
                 "Parse Integrity Check Failed",
                 "The parse-integrity check could not run, so this session is "
                 "NOT confirmed complete.\n\n"
@@ -14502,7 +14641,10 @@ class MainWindow(QMainWindow):
         # does not silently carry into the new dataset and suppress results.
         self._set_session_filter(None, None)
 
-        if self._view_mode == "separate" and events:
+        # A parse of empty logs is still the separate view: their files are
+        # listed in the tree (as in Juggernaut), not the merged layout with the
+        # tree hidden (Gemini audit 4, GEM4-95).
+        if self._view_mode == "separate" and (events or getattr(self, "_last_parsed_files", None)):
             # ── SEPARATE MODE: split by source_file → per-file tabs ──────
             self._per_file_data.clear()
             for i, ev in enumerate(events):
@@ -16766,19 +16908,23 @@ class MainWindow(QMainWindow):
         """Called (via closure) when _RemoteAssistJMFetchWorker succeeds."""
         self._set_status("")
         if not events:
-            self._warn_blocking(
-                "Remote Assistance",
-                "No Remote Assistance / RDP / Quick Assist events found in the dataset.\n\n"
-                "Channels checked:\n"
-                "  • Microsoft-Windows-RemoteAssistance/Operational\n"
-                "  • Microsoft-Windows-RemoteHelp/Operational\n"
-                "  • Microsoft-Windows-TerminalServices-LocalSessionManager/Operational\n"
-                "  • Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational\n"
-                "  • Security (EIDs 4624/4634/4688/4778/4779)",
-                icon=QMessageBox.Icon.Information,
-            )
+            self._say_no_remote_access()
             return
         self._open_remote_assist_dialog(events, truncated=truncated)
+
+    def _say_no_remote_access(self) -> None:
+        """The same message in both modes when no remote-access session is
+        found: Normal opened an empty browser ("Showing 0 of 0") where
+        Juggernaut said what was checked (Claude audit 4, L1-10)."""
+        self._warn_blocking(
+            "Remote Assistance",
+            "No Remote Assistance / RDP / Quick Assist sessions found in the loaded events.\n\n"
+            "Read from:\n"
+            "  • every Remote Assistance, Remote Help and Terminal Services channel\n"
+            "    (LocalSessionManager, RemoteConnectionManager, RDPClient, Operational and Admin)\n"
+            "  • Security (EIDs 4624/4634 type 10, 4648, 4688 Quick Assist, 4778/4779)",
+            icon=QMessageBox.Icon.Information,
+        )
 
     def _on_remote_assist_jm_error(self, kind: str, msg: str) -> None:
         """Show a targeted error dialog based on the classified error kind."""
@@ -16802,6 +16948,10 @@ class MainWindow(QMainWindow):
             truncated=truncated,
             parent=self,
         )
+        if not dlg._all_sessions:
+            dlg.deleteLater()
+            self._say_no_remote_access()                     # L1-10
+            return
         self._ra_dlg = dlg
         dlg.show()
         dlg.raise_()
@@ -16843,6 +16993,15 @@ class MainWindow(QMainWindow):
         n   = len(related_keys)
         typ = session_info.get("type", "RA")
         ts  = session_info.get("start_ts", "")
+        # The filter badge, as for a logon session: only the status line and
+        # the count said the grid was filtered (Claude audit 4, L1-09).  Its
+        # Clear button removes this filter.
+        self._lbl_session_filter.setText(
+            f"🔐 Remote access filter:  {typ}"
+            + (f"  •  {session_info.get('computer')}" if session_info.get("computer") else "")
+            + (f"  •  started {ts}" if ts else "")
+            + f"  •  {n:,} event{'s' if n != 1 else ''}")
+        self._session_filter_widget.setVisible(True)
         self._set_status(
             f"Filtered to {n} event{'s' if n != 1 else ''} "
             f"for {typ} session"
@@ -16877,6 +17036,23 @@ class MainWindow(QMainWindow):
                 inputs = inputs_from_events(events)
         self._host_identity_cache = HostIdentity.build(*inputs)
         return self._host_identity_cache
+
+    def _on_host_identity_changed(self) -> None:
+        """A suggested link was confirmed or rejected in Computer
+        Normalisation: views that group by machine are worked out again when
+        next opened.  The callback was never passed, so Persistence kept its
+        old hosts (25, where Normalisation then said 24) and coverage its old
+        grouping (Claude audit 4, L4-10)."""
+        st = getattr(self, "_session_store", None)
+        if st is not None:
+            for name in ("persistence",):
+                try:
+                    st.drop(name)
+                except Exception:                                  # noqa: BLE001
+                    logger.exception("could not drop the stored %s result", name)
+        self._coverage_cache = None
+        self._set_status("Host grouping changed: Persistence and data coverage are worked out again "
+                         "when next opened.")
 
     def _reset_host_identity(self) -> None:
         """Forget the cached HostIdentity (a new dataset, or none)."""
@@ -17011,6 +17187,13 @@ class MainWindow(QMainWindow):
         from evtx_tool.analysis import coverage as C
         from evtx_tool.analysis.coverage_text import note, ALWAYS_PERSISTENCE, inventory_lines
         lines = []
+        hosts = cov.hosts()
+        if not hosts:
+            # Nothing loaded: no claim about what the logs hold.  "Sysmon: no"
+            # and "No Sysmon events were found" were stated (Claude audit 4,
+            # L6-10).
+            return (["Unavailable: no event logs were loaded when this pack was made."],
+                    "Unavailable (no event logs loaded)")
         for feat, label in (("process", "Process Dossier"), ("network", "Network Provenance")):
             lines.append(f"{label}: {note(feat, 'overall', C.need(cov, feat, 'overall'))}")
         for mech in C.SECTIONS["persistence"]:
@@ -17335,6 +17518,7 @@ class MainWindow(QMainWindow):
         dlg = _ComputerNormalisationDialog(
             identity, rows,
             on_filter_fn=self._apply_computer_norm_filter,
+            on_identity_changed=self._on_host_identity_changed,
             parent=self,
         )
         self._computer_norm_dlg = dlg
@@ -17928,6 +18112,12 @@ class MainWindow(QMainWindow):
 
     def _clear_session_filter(self) -> None:
         """Clear the session filter from all proxies and hide the badge."""
+        if getattr(self, "_ra_filter_active", False):
+            # The badge is the remote-access filter's (L1-09).
+            self._clear_ra_filter_if_active()
+            self._session_filter_widget.setVisible(False)
+            self._update_count_label()
+            return
         if self._hw_model is not None:
             # Juggernaut mode — filter lives on ArrowTableModels (merged + per-file tabs)
             self._hw_model.clear_record_id_filter()
@@ -18404,7 +18594,9 @@ class MainWindow(QMainWindow):
         else:
             atk = self._attack_summary
         self._tbl_attack.setRowCount(0)
-        if not atk:
+        # A summary of 0 tagged events is truthy: "No events matched" was never
+        # said (Gemini audit 4, GEM4-107).
+        if not atk or not atk.get("total_tagged"):
             if self._hw_model is not None:
                 # The ATT&CK option is disabled in this mode by design (it tags
                 # in-memory events); "run with it enabled" asked the impossible.
@@ -18700,6 +18892,13 @@ class MainWindow(QMainWindow):
             _corr_hdr.setStretchLastSection(False)
             for _ci, _cw in enumerate([200, 80, 200, 80, 160]):
                 corr_tbl.setColumnWidth(_ci, _cw)
+            # The values and the context share the pane; the types take what
+            # they need.  Fixed widths of 720 px ran past a 340-470 px pane
+            # (Gemini audit 4, GEM4-104 a).
+            for _ci in (0, 2, 4):
+                _corr_hdr.setSectionResizeMode(_ci, QHeaderView.ResizeMode.Stretch)
+            for _ci in (1, 3):
+                _corr_hdr.setSectionResizeMode(_ci, QHeaderView.ResizeMode.ResizeToContents)
             corr_tbl.verticalHeader().setVisible(False)
             corr_tbl.setShowGrid(False)
             corr_tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -18761,7 +18960,9 @@ class MainWindow(QMainWindow):
 
         Looks up the frozenset of record_ids from self._ioc_pivot_map, which is
         built at analysis completion from the extractor's record_ids field.
-        The event count shown will always match the IOC count exactly.
+        The grid holds every copy of a record loaded more than once; the IOC
+        Count counts the record once, and the status says so when they differ
+        (Claude audit 4, L5-17: it claimed they always matched).
 
         If the map has no entry for this IOC (analysis not yet run, or run with
         code that predates record_id tracking), shows a status message and returns
@@ -18788,9 +18989,13 @@ class MainWindow(QMainWindow):
 
         self._update_count_label()
         n = len(id_set)
+        _cnt = next((e.get("count") for e in ((self._scoped_iocs() or {}).get(ioc_type) or [])
+                     if isinstance(e, dict) and e.get("value") == value), None)
+        _why = (f"; the IOC Count of {_cnt:,} counts a record loaded more than once (copies of a log) once"
+                if isinstance(_cnt, int) and _cnt != n else "")
         self._set_status(
             f"IOC pivot: {ioc_type}={value!r}  "
-            f"({n} exact event{'s' if n != 1 else ''})"
+            f"({n:,} exact event{'s' if n != 1 else ''} in the grid{_why})"
         )
 
     def _on_threat_intel_clicked(self) -> None:
@@ -18811,8 +19016,13 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
 
-        # Get current row's value
-        cur_row = tbl.currentRow()
+        # The row under the pointer (pos is in viewport coordinates), made the
+        # current row so it is the one seen; empty space is no row.  The row
+        # selected earlier was used: another value was copied, pivoted or added
+        # to the case (Gemini audit 4, GEM4-104 b).
+        cur_row = tbl.rowAt(pos.y())
+        if cur_row >= 0:
+            tbl.setCurrentCell(cur_row, max(0, tbl.columnAt(pos.x())))
         cur_item = tbl.item(cur_row, 0) if cur_row >= 0 else None
         cur_val = ""
         if cur_item:
@@ -18832,7 +19042,7 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         act_copy     = menu.addAction("Copy Selected")
         act_copy_all = menu.addAction("Copy All in This Tab")
-        action = menu.exec(tbl.mapToGlobal(pos))
+        action = menu.exec(tbl.viewport().mapToGlobal(pos))
 
         if action == act_pivot and cur_val:
             self._ioc_pivot_to_events(ioc_type, cur_val)
@@ -19025,7 +19235,7 @@ class MainWindow(QMainWindow):
         try:
             headers = [
                 "Event ID", "Level", "Timestamp", "Computer",
-                "Channel", "User", "ATT&CK", "Source File",
+                "Channel", "User", "User Name", "ATT&CK", "Source File",
             ]
             with _export_open(path, newline="", encoding="utf-8-sig") as f:   # BOM: Excel reads it as UTF-8 (Gemini 6-10)
                 writer = _safe_csv_writer(f)
@@ -19040,6 +19250,7 @@ class MainWindow(QMainWindow):
                         ev.get("computer", ""),
                         ev.get("channel", ""),
                         ev.get("user_id", ""),
+                        _event_user_name(ev),
                         tids,
                         _os.path.basename(ev.get("source_file", "")),
                     ])
@@ -19203,9 +19414,13 @@ class MainWindow(QMainWindow):
                 text = format_bulk_clipboard(_iocs)
                 QApplication.clipboard().setText(text)
                 count = text.count("\n") + 1 if text else 0
+                # The file named in the dialog is written too: it was asked
+                # for and then ignored (Gemini audit 4, GEM4-104 f).
+                with _export_open(path, encoding="utf-8", newline="") as fh:
+                    fh.write(text)
                 QMessageBox.information(
                     self, "IOCs Copied",
-                    f"Copied {count:,} IOC lines (type:value format) to clipboard."
+                    f"Copied {count:,} IOC lines (type:value format) to the clipboard and saved them to:\n{path}"
                 )
                 return
 
@@ -19305,6 +19520,23 @@ class MainWindow(QMainWindow):
     def _refresh_chains_tab(self) -> None:
         self._tree_chains.clear()
         chains = self._chains
+        # "This File": the chains involving the file in front, as the ATT&CK
+        # and IOC tabs show that file's data; Chains stayed collection-wide
+        # (Gemini audit 4, GEM4-108).  A chain whose events name no file
+        # cannot be placed: it stays listed, and the summary says so.
+        _scope_note = ""
+        _st = self._scoped_file_state() if chains else None
+        if _st is not None:
+            _me = os.path.normcase(os.path.abspath(str(_st.filepath)))
+
+            def _files(c):
+                return {os.path.normcase(os.path.abspath(str(e.get("source_file"))))
+                        for e in (c.get("events") or []) if isinstance(e, dict) and e.get("source_file")}
+            _all = chains
+            _unplaced = sum(1 for c in _all if not _files(c))
+            chains = [c for c in _all if not _files(c) or _me in _files(c)]
+            _scope_note = (f"  —  chains involving this file ({len(chains)} of {len(_all)})"
+                           + (f"; {_unplaced} name no file and are shown" if _unplaced else ""))
         if not chains:
             # Say what actually happened: "run with Correlation Engine enabled"
             # showed after it had run and simply found nothing.
@@ -19328,7 +19560,7 @@ class MainWindow(QMainWindow):
         crit = sum(1 for c in chains if c.get("severity") == "critical")
         high = sum(1 for c in chains if c.get("severity") == "high")
         self._lbl_chains_summary.setText(
-            f"{len(chains)} chains  |  {crit} critical  |  {high} high"
+            f"{len(chains)} chains  |  {crit} critical  |  {high} high" + _scope_note
         )
 
         # Defined once (not inside the loop) — a single class is shared by all
@@ -21840,13 +22072,37 @@ class MainWindow(QMainWindow):
                 )
             report_sections.append(section)
 
+        # Loaded files with no event to check: left out, "across 34 file(s)"
+        # read with 35 loaded (Gemini audit 4, GEM4-118).  All Events only:
+        # a file or Around tab is its own scope.
+        empty_files = 0
+        if self._active_file_tab is None:
+            try:
+                _have = {os.path.normcase(os.path.abspath(s)) for s in by_file if s != "<unknown>"}
+                for _fo in self._coverage_inventory().files:
+                    _p = os.path.normcase(os.path.abspath(_fo.path)) if _fo.path else ""
+                    if not _p or _p in _have:
+                        continue
+                    _have.add(_p)
+                    empty_files += 1
+                    _why = ("it could not be read" if _fo.error else
+                            "it could not be read to its end" if _fo.truncated else
+                            "the log holds no records" if not _fo.events else
+                            "none of its events carries this ID")
+                    report_sections.append(
+                        f"<b>{_html.escape(os.path.basename(_fo.path))}</b><br>"
+                        f"&nbsp;&nbsp;<span style='font-weight:bold;'>No events to check:</span> {_why}.")
+            except Exception:                                      # noqa: BLE001
+                logger.exception("Missing Record IDs: loaded files unavailable")
+
         dlg = _MissingRecordIdDialog(
             total_missing=total_missing,
-            file_count=len(by_file),
+            file_count=len(by_file) + empty_files,
             sections=report_sections,
             parent=self,
             unread_gap_files=unread_gap_files,
             unread_files=unread_files,
+            empty_files=empty_files,
             id_label="Record Number" if field == "record_id" else "Event Record ID",
         )
         dlg.exec()
@@ -22102,7 +22358,11 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
 
-        btn_row = QHBoxLayout()
+        # Wraps instead of squeezing: at 150% text with the Case dock open the
+        # buttons and the count were cut to 72 px ("ter to Book", "Clear Al",
+        # "1 bookmar") (Gemini audit 4, GEM4-119).
+        from .flow_layout import FlowLayout
+        btn_row = FlowLayout()
         from .icons import set_icon as _set_icon
         self._btn_filter_bookmarks = QPushButton("Filter to Bookmarks")
         _set_icon(self._btn_filter_bookmarks, "filter")
@@ -22130,7 +22390,6 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(self._btn_filter_bookmarks)
         btn_row.addWidget(self._btn_clear_bookmarks)
         btn_row.addWidget(self._btn_export_bookmarks)
-        btn_row.addStretch()
         btn_row.addWidget(self._lbl_bm_count)
         layout.addLayout(btn_row)
 
@@ -22382,7 +22641,7 @@ class MainWindow(QMainWindow):
         import json as _json
         if not self._bookmarks:
             return
-        path, _ = QFileDialog.getSaveFileName(
+        path, _flt = QFileDialog.getSaveFileName(
             self,
             "Export Bookmarks",
             "bookmarks",
@@ -22391,7 +22650,13 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
-            ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+            # The file's own extension, else the format chosen in the dialog:
+            # "bookmarks" with CSV chosen was written as JSON, and a dot in a
+            # folder name was read as the extension (Gemini audit 4, GEM4-117).
+            ext = os.path.splitext(path)[1].lstrip(".").lower()
+            if ext not in ("csv", "json"):
+                ext = "csv" if str(_flt or "").upper().startswith("CSV") else "json"
+                path = f"{path}.{ext}"
             # The analyst's note and tags, Event Viewer's record ID and the
             # time in the display zone (named) were not exported; "record_id"
             # is the EVTX header number (Claude audit 4, L6-07).
@@ -22518,6 +22783,33 @@ class MainWindow(QMainWindow):
         self._events_tab_widget.setTabVisible(0, True)
         self._events_tab_widget.setCurrentIndex(0)
         self._active_file_tab = None
+
+
+def _event_user_name(ev: dict) -> str:
+    """The account an event names, as written (domain, backslash, name when it
+    gives the domain), for exports beside the user SID: the tactic CSV had only
+    the SID, or nothing for Sysmon (Gemini audit 4, GEM4-105).  Logon-type
+    events name the target account first, others the subject (as the
+    correlator).  "" when the event names none."""
+    from evtx_tool.analysis.correlator import _TARGET_USER_FIRST
+    ed = ev.get("event_data") or {}
+    if not isinstance(ed, dict):
+        return ""
+    try:
+        eid = int(ev.get("event_id") or 0)
+    except (TypeError, ValueError):
+        eid = 0
+    order = (("Target", "Subject") if eid in _TARGET_USER_FIRST else ("Subject", "Target"))
+    for pre in order:
+        name = str(ed.get(f"{pre}UserName") or "").strip()
+        if name and name != "-":
+            dom = str(ed.get(f"{pre}DomainName") or "").strip()
+            return dom + "\\" + name if dom and dom != "-" else name
+    for k in ("UserName", "User"):
+        v = str(ed.get(k) or "").strip()
+        if v and v != "-":
+            return v
+    return ""
 
 
 def _ioc_sort_key(e):

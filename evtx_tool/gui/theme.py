@@ -68,7 +68,7 @@ LIGHT_COLORS = {
 
     # Accents
     "accent":          "#73571c",  # dark amber
-    "accent_hover":    "#9b7a2e",  # amber hover
+    "accent_hover":    "#7d6120",  # amber hover; 5.1:1 on the light background (#9b7a2e was 3.6:1, GEM4-98)
     "selected_bg":     "#ddd4bc",  # warm tan selected
     "selected_border": "#73571c",  # amber
 
@@ -187,6 +187,7 @@ _DARK_MAP = {
     # so its dark value is a mid amber that reads in both roles.
     "#73571c": "#b7842e",
     "#9b7a2e": "#c09040",
+    "#7d6120": "#bd8d3d",      # accent_hover since GEM4-98 (its own value: the map must reverse)
     "#c4a535": "#d6b84a",
     # Event levels / severities
     "#a01800": "#ff7e65",
