@@ -103,8 +103,9 @@ def main() -> int:
                     or ".exec()" in body)
         check(f"{slot} raises no un-hardened blocking dialog",
               not uses_raw and "_warn_blocking(" in body)
-    check("both Parse Integrity Warnings go through the helper",
-          src.count('"Parse Integrity Warning"') >= 2
+    # (Now titled "Damaged or Unreadable Logs", a table: user, 2026-12-04.)
+    check("both damaged-logs warnings go through the helper",
+          src.count("DAMAGED_LOGS_TITLE") >= 2
           and 'QMessageBox.warning(\n                    self, "Parse Integrity Warning"' not in src)
     # Juggernaut feature fetches and the Juggernaut export run on worker
     # threads; their result/error dialogs appear when the job ends, possibly

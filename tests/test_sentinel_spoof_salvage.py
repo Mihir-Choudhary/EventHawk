@@ -55,7 +55,16 @@ def main() -> int:
     ps = ev(4688, 30, "powershell.exe", pid=300, ppid=200, parent="cmd.exe")
     rp2 = t.process_event(ps)
     chain = t.get_ancestry_chain(ps, n("powershell.exe"), scored_parent(rp2, ps))
-    check("powershell.exe's ancestry stops at cmd.exe", chain == [n("powershell.exe"), n("cmd.exe")], chain)
+    check("powershell.exe's ancestry stops above cmd.exe at the spoofed (unknown) level",
+          chain == [n("powershell.exe"), n("cmd.exe"), "<spoofed parent: " + n("explorer.exe") + ">"], chain)
+    # Gemini audit 5, GEM5-03: stopping with no level left the chain [ps, cmd],
+    # a full match of a baseline [ps, cmd, explorer]: depth score 0.0.
+    from sentinel.baseline.trie import AncestryTrie
+    trie = AncestryTrie()
+    trie.insert([n("powershell.exe"), n("cmd.exe"), n("explorer.exe")])
+    d, ln = trie.query_scored(chain)
+    score = round(1.0 - d / ln, 3) if ln else 0.0
+    check("its depth score against a baseline [ps, cmd, explorer] is 0.333", score == 0.333, (d, ln, score))
 
     t = LineageTracker()
     t.process_event(ev(1, 0, "explorer.exe", pid=110, guid="{G1}", parent="userinit.exe"))

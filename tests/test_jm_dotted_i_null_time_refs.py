@@ -87,8 +87,29 @@ def main() -> int:
            "computer": "H", "source_file": fp, "event_data": {"N": "no-id"}}
     ref = ref_for_event(nid, file_digest=file_digest(fp))
     r = resolve(ref, ResolveContext(events=[nid]))
-    shutil.rmtree(fd, ignore_errors=True)
     check("an event with no record ID (event-file note) resolves loaded", r.state == "loaded", (ref.kind, r.state))
+    # Gemini audit 5, GEM5-04: the same note in Juggernaut was always "not loaded"
+    from types import SimpleNamespace
+    from evtx_tool.case.attach import attach
+    jd = tempfile.mkdtemp(prefix="eh_gem504_")
+    try:
+        T.write_jm([dict(nid, record_id=None, event_record_id=None),
+                    dict(nid, record_id=None, event_record_id=None, event_data={"N": "other"})], jd)
+        from evtx_tool.analysis.process_index import _JM_COLS, _jm_query, _row_event
+        jrow = [_row_event(x) for x in _jm_query(jd, f"SELECT {_JM_COLS} FROM {{src}}", [])][0]
+        jref = ref_for_event(jrow, file_digest=file_digest(fp))
+        case = SimpleNamespace(notes=[SimpleNamespace(id="n1", ref=jref)], aliases={})
+        got = attach(case, ResolveContext(events=[], extra={"parquet_dir": jd}))
+        check("Juggernaut: the event-file note resolves loaded too", got["n1"].state == "loaded",
+              (jref.kind, got["n1"].state))
+        other = ref_for_event(dict(nid, event_data={"N": "absent"}), file_digest=file_digest(fp))
+        case = SimpleNamespace(notes=[SimpleNamespace(id="n2", ref=other)], aliases={})
+        got = attach(case, ResolveContext(events=[], extra={"parquet_dir": jd}))
+        check("Juggernaut: an event-file note whose record is not there stays not loaded",
+              got["n2"].state == "not-loaded", got["n2"].state)
+    finally:
+        shutil.rmtree(jd, ignore_errors=True)
+        shutil.rmtree(fd, ignore_errors=True)
     ok = sum(1 for _, c in CHECKS if c)
     print(f"\n{ok}/{len(CHECKS)} checks passed")
     return 0 if ok == len(CHECKS) else 1

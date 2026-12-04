@@ -48,7 +48,7 @@ def main() -> int:
         w._hw_loading_dlg = dlg
         w._on_hw_finished(tmp)
         T.pump(200)
-        warn = [s for s in seen if s[0] == "Parse Integrity Warning"]
+        warn = [s for s in seen if s[0] in ("Parse Integrity Warning", "Damaged or Unreadable Logs")]
         check("the integrity warning is shown once (not vacuous)", len(warn) == 1, seen)
         check("...after the wait dialog closed", warn and warn[0][1] is False, warn)
     finally:

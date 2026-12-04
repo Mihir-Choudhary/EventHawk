@@ -70,6 +70,7 @@ class ParseWorker(QThread):
         self._stop_event    = threading.Event()
         self._engine        = None
         self.parse_warnings: list[str] = []   # engine integrity warnings (read after finished)
+        self.parse_file_problems: list = []   # the same, per log: (path, not recovered, what happened)
         # Subset of parse_warnings the engine tagged as NOT evidence loss
         # (throttling / RAM / Ctrl+C).  Everything else must reach the examiner.
         self.parse_benign_warnings: list[str] = []
@@ -109,6 +110,10 @@ class ParseWorker(QThread):
             self.parse_warnings = list(engine.state.warnings)
         except Exception:
             self.parse_warnings = []
+        try:
+            self.parse_file_problems = list(getattr(engine.state, "file_problems", []) or [])
+        except Exception:
+            self.parse_file_problems = []
         try:
             self.parse_benign_warnings = list(
                 getattr(engine.state, "benign_warnings", []) or [])

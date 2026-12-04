@@ -93,7 +93,7 @@ def _stix_lit(value: str) -> str:
 
 
 # Categories with no standard STIX 2.1 object: counted and reported, not dropped silently.
-STIX_UNSUPPORTED = ("named_pipes", "services", "tasks", "shares")
+STIX_UNSUPPORTED = ("named_pipes", "services", "tasks", "shares", "computers")   # computers: GEM5-10
 
 
 def _stix_pattern(ioc_type: str, value: str) -> str | None:

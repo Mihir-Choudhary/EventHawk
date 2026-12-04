@@ -196,12 +196,16 @@ def _timestamp_label_expr(fmt: str, n: int) -> str:
         # AT TIME ZONE 'UTC' → TIMESTAMPTZ (treat the naive value as UTC)
         # AT TIME ZONE '<name>' → TIMESTAMP in that zone (DST-aware per event)
         # strftime → 'YYYY-MM-DD'
+        # TRY_CAST, the raw text when it cannot be read (as Normal mode shows
+        # it): one malformed time made CAST fail the whole query -- the date
+        # filter failed open and every column popup failed (Gemini audit 5,
+        # GEM5-23).
         if tz_name:
             return (
-                "strftime("
-                "CAST(timestamp_utc AS TIMESTAMP) AT TIME ZONE 'UTC' "
+                "coalesce(strftime("
+                "TRY_CAST(timestamp_utc AS TIMESTAMP) AT TIME ZONE 'UTC' "
                 f"AT TIME ZONE '{tz_name}', "
-                f"'{fmt}')"
+                f"'{fmt}'), LEFT(CAST(timestamp_utc AS VARCHAR), {n}))"
             )
 
     # local / custom — offset-based fallback (no per-event DST awareness).
@@ -210,9 +214,9 @@ def _timestamp_label_expr(fmt: str, n: int) -> str:
         return f"LEFT(CAST(timestamp_utc AS VARCHAR), {n})"
     sign = "+" if off > 0 else "-"
     return (
-        "strftime("
-        f"CAST(timestamp_utc AS TIMESTAMP) {sign} INTERVAL '{abs(off)} seconds', "
-        f"'{fmt}')"
+        "coalesce(strftime("
+        f"TRY_CAST(timestamp_utc AS TIMESTAMP) {sign} INTERVAL '{abs(off)} seconds', "
+        f"'{fmt}'), LEFT(CAST(timestamp_utc AS VARCHAR), {n}))"
     )
 
 
@@ -254,11 +258,17 @@ def merge_quick_filter(filters: list, key: str, value, include: bool) -> list:
     if include:
         return rest + [new]
     own = [f for f in same if f.get("key") == key and ci_lower(str(f.get("value", ""))) != v]
+    # The other key of the date column stays: excluding a day dropped every
+    # hour filter and widened the view to all hours of the other days
+    # (Gemini audit 5, GEM5-30).  Hours of the excluded day go with it.
+    other = [f for f in same if f.get("key") != key]
+    if key == "timestamp_date":
+        other = [f for f in other if not ci_lower(str(f.get("value", ""))).startswith(v)]
     incl = [f for f in own if f.get("include")]
     excl = [f for f in own if not f.get("include")]
     if incl:
-        return rest + incl + excl          # the set without the value already leaves it out
-    return rest + excl + [new]
+        return rest + other + incl + excl  # the set without the value already leaves it out
+    return rest + other + excl + [new]
 
 
 def hour_counts(arrow_table, day: str, where_sql: "str | None" = None,

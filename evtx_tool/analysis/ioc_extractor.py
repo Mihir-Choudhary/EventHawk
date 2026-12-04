@@ -120,7 +120,9 @@ _SYSTEM_PATHS = ("\\system32\\", "\\syswow64\\", "\\sysnative\\")
 
 _PROCESS_EIDS  = frozenset({1, 4688})
 _FILE_EIDS     = frozenset({11, 15, 4663, 4656, 4660})
-_REG_EIDS      = frozenset({13, 4656, 4657, 4660, 4663})
+# Sysmon 12 (key created / deleted) and 14 (renamed) too: Registry read 13
+# only (Claude audit 4, L5-19).
+_REG_EIDS      = frozenset({12, 13, 14, 4656, 4657, 4660, 4663})
 _NET_EIDS      = frozenset({3, 4624, 4625, 4648, 4776, 5140, 5145})
 _URL_EIDS      = frozenset({4688, 1, 4104})          # cmdline + PS scriptblock
 _SCRIPT_EIDS   = frozenset({4104})                   # PS script text: addresses too (L5-07)
@@ -213,13 +215,22 @@ def _accum(store: dict, key: str,
         store[key] = _Accum(ts, eid, record_id, user, computer, source, keys)
 
 
+def _iso6(ts):
+    if not ts:
+        return None
+    from evtx_tool.core.host_identity import iso_z
+    return iso_z(ts) or ts
+
+
 def _to_entry(val: str, accum: _Accum) -> dict:
     """Convert an _Accum to a fully-structured IOCEntry dict."""
     return {
         "value":         val,
         "count":         accum.count,
-        "first_seen":    accum.first or None,
-        "last_seen":     accum.last  or None,
+        # One form in both modes, six fraction digits (Normal kept the log's 7
+        # to 9, Juggernaut 6: Claude audit 4, L5-18).
+        "first_seen":    _iso6(accum.first),
+        "last_seen":     _iso6(accum.last),
         "event_ids":     sorted(accum.eids)[:20],
         # Every producer, no cap: the pivot is built from record_keys, and a
         # cap (50,000) silently cut a busy IOC's pivot short -- 88,945
@@ -466,17 +477,26 @@ def extract_iocs(events: list[dict], progress_fn: object = None) -> dict:
             if _defines and eid in _FILE_EIDS:
                 for ffield in ("TargetFilename", "ObjectName", "FileName"):
                     val = ed.get(ffield, "")
+                    # A 4656 / 4663 on a registry key names the key, not a
+                    # path: it was listed under Paths too (L5-19).
+                    if ffield == "ObjectName" and (str(ed.get("ObjectType") or "").strip().lower() == "key"
+                                                   or str(val).upper().startswith("\\REGISTRY\\")):
+                        continue
                     if val and ("\\" in str(val) or "/" in str(val)):
                         _a(st_filepaths, str(val))
 
             # ── Registry ──────────────────────────────────────────────────────
             if _defines and eid in _REG_EIDS:
-                for rfield in ("ObjectName", "KeyPath", "TargetObject"):
+                for rfield in ("ObjectName", "KeyPath", "TargetObject", "NewName"):
                     val = ed.get(rfield, "")
                     if val:
                         vs = str(val)
+                        # Any \REGISTRY\ key (\REGISTRY\MACHINE\SAM was not
+                        # Registry), or a key object of a 4656 / 4663 (L5-19).
                         if "HKEY" in vs.upper() or "\\SOFTWARE\\" in vs.upper() \
-                                or "\\SYSTEM\\" in vs.upper():
+                                or "\\SYSTEM\\" in vs.upper() or vs.upper().startswith("\\REGISTRY\\") \
+                                or (rfield == "ObjectName"
+                                    and str(ed.get("ObjectType") or "").strip().lower() == "key"):
                             _a(st_registry, vs)
 
             # ── Windows Defender detections (1116-1119) ─────────────────────

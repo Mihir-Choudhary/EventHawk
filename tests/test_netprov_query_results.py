@@ -32,6 +32,10 @@ def main() -> int:
     check("type 5 is a CNAME", r.cnames == ["alias.example.test"] and r.ips == ["198.51.100.4"], r)
     r = P("type:  16 some text;")
     check("another type is kept as unknown", r.unknown and not r.cnames and not r.ips, r)
+    # Gemini audit 5, GEM5-13: no space after "type:"
+    r = P("type:5 alias2.example.test;type:1 192.0.2.1;")
+    check("'type:5 host' / 'type:1 ip' (no space) are a CNAME and an address",
+          r.cnames == ["alias2.example.test"] and r.ips == ["192.0.2.1"] and not r.unknown, r)
     ok = sum(1 for _, c in CHECKS if c)
     print(f"\n{ok}/{len(CHECKS)} checks passed")
     return 0 if ok == len(CHECKS) else 1

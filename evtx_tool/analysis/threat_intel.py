@@ -30,6 +30,10 @@ from typing import Callable
 
 # ── Rate limiter ──────────────────────────────────────────────────────────────
 
+class _Cancelled(Exception):
+    """The analyst cancelled while a lookup waited for its rate-limit slot."""
+
+
 class _RateLimiter:
     """
     Enforces at most `max_per_minute` calls in any 60-second window.
@@ -40,17 +44,20 @@ class _RateLimiter:
         self._max   = max_per_minute
         self._times: deque[float] = deque()
 
-    def acquire(self) -> None:
-        """Block until a request slot is available."""
+    def acquire(self, cancel=None) -> None:
+        """Block until a request slot is available; raise _Cancelled as soon
+        as *cancel()* is true (a cancel waited out the whole 61 s, GEM5-27)."""
         now = time.monotonic()
         # Drop timestamps older than 60 seconds
         while self._times and now - self._times[0] > 60.0:
             self._times.popleft()
         if len(self._times) >= self._max:
             # Wait until the oldest slot is 60+ seconds old
-            sleep_for = 61.0 - (now - self._times[0])
-            if sleep_for > 0:
-                time.sleep(sleep_for)
+            until = time.monotonic() + 61.0 - (now - self._times[0])
+            while time.monotonic() < until:
+                if cancel is not None and cancel():
+                    raise _Cancelled()
+                time.sleep(min(0.2, max(0.0, until - time.monotonic())))
             # Re-drop after sleeping
             now = time.monotonic()
             while self._times and now - self._times[0] > 60.0:
@@ -195,7 +202,16 @@ def _load_csv(filepath: str) -> dict[str, dict[str, str]]:
     if not rows:
         return result
     head = [c.lower() for c in rows[0]]
-    if head and all(c in _HEADER_WORDS or not c for c in head) and any(c in ("value", "ioc", "indicator", "hash", "ip", "domain", "url") for c in head):
+    _value_cols = ("value", "ioc", "indicator", "hash", "ip", "domain", "url")
+    # A header names a value column; its other cells are column names -- the
+    # known ones, or any plain word that is no IOC ("source", "confidence",
+    # "tags", "description").  Only the known words were allowed, so a
+    # value,type,verdict,source feed was read with no header: types and
+    # values swapped, nothing matched (Gemini audit 5, GEM5-17).
+    import re as _re
+    _is_name = lambda c: (not c or c in _HEADER_WORDS                     # noqa: E731
+                          or (_re.fullmatch(r"[a-z][a-z _-]*", c) is not None and _guess_type(c) == "unknown"))
+    if head and all(_is_name(c) for c in head) and any(c in _value_cols for c in head):
         col = {name: k for k, name in enumerate(head)}
         vi = next((col[n] for n in ("value", "ioc", "indicator", "hash", "ip", "domain", "url") if n in col), 0)
         ti = col.get("type")
@@ -229,6 +245,24 @@ def _load_txt(filepath: str) -> dict[str, dict[str, str]]:
                 continue
             result.setdefault(_guess_type(line), {})[line.lower()] = "malicious"
     return result
+
+
+_SPECIFIC = frozenset({"md5", "sha1", "sha256", "ipv4", "ipv6", "domains", "urls"})
+
+
+def _stix_types(key: str, val: str, pattern_map: dict) -> tuple:
+    """The IOC categories one STIX comparison (object path *key*) loads into."""
+    k = key.strip()
+    if k.lower().startswith("file:hashes."):
+        algo = k.split(".", 1)[1].strip("'\"").replace("-", "").lower()
+        return ({"md5": "md5", "sha1": "sha1", "sha256": "sha256"}.get(algo),) if algo in (
+            "md5", "sha1", "sha256") else ()
+    t = pattern_map.get(k) or {"ipv4-addr:value": "ipv4", "ipv6-addr:value": "ipv6",
+                               "domain-name:value": "domains", "url:value": "urls"}.get(k)
+    if t == "file:name":
+        # export_stix writes processes, file names and DLLs as file:name
+        return ("processes", "filepaths") + (("dlls",) if val.lower().endswith(".dll") else ())
+    return (t,) if t else ()
 
 
 def _load_stix(filepath: str) -> dict[str, dict[str, str]]:
@@ -266,7 +300,8 @@ def _load_stix(filepath: str) -> dict[str, dict[str, str]]:
     def _unescape(s: str) -> str:
         return _re.sub(r"\\(.)", lambda m: _unesc.get(m.group(1), m.group(1)), s)
 
-    with open(filepath, encoding="utf-8") as fh:
+    # A UTF-8 BOM (Windows editors write one) raised JSONDecodeError (GEM5-24).
+    with open(filepath, encoding="utf-8-sig") as fh:
         data = json.load(fh)
 
     objects = data.get("objects", [])
@@ -279,24 +314,35 @@ def _load_stix(filepath: str) -> dict[str, dict[str, str]]:
         # indicators into "suspicious" (GEM4-42).
         kinds = [str(x) for x in (obj.get("indicator_types") or []) + (obj.get("labels") or [])]
         verdict = "malicious" if any("malicious" in k for k in kinds) else "suspicious"
-        terms = {k: _unescape(v) for k, v in _lit_re.findall(pattern)}
-        if not terms:
+        # Every comparison by its own object path.  The whole pattern was
+        # matched against the first prefix it contained and given one value:
+        # [file:name = 'a.exe' AND ipv4-addr:value = '198.51.100.42'] loaded
+        # "a.exe" as an IPv4 and never the address; an OR kept one value; a
+        # second hash was dropped (Gemini audit 5, GEM5-24).
+        pairs = [(k, _unescape(v).strip()) for k, v in _lit_re.findall(pattern)]
+        if not pairs:
             continue
+
+        def _put(t: str, v: str) -> None:
+            if v:
+                result.setdefault(t, {})[v.lower()] = verdict
         # A file path is written as its name plus its parent directory.
-        if "file:parent_directory_ref.path" in terms and "file:name" in terms:
-            d = terms["file:parent_directory_ref.path"].rstrip("\\/")
-            val = f"{d}\\{terms['file:name']}".strip()
-            result.setdefault("filepaths", {})[val.lower()] = verdict
-            continue
-        # Determine type from pattern prefix
-        for prefix, ioc_type in _PATTERN_MAP.items():
-            if prefix in pattern:
-                key = next((k for k in terms if k == prefix or prefix.startswith(k)), None)
-                val = (terms.get(key) if key else next(iter(terms.values()))).strip()
-                # export_stix writes both processes and file paths as file:name
-                for t in (("processes", "filepaths") if ioc_type == "file:name" else (ioc_type,)):
-                    result.setdefault(t, {})[val.lower()] = verdict
-                break
+        names = [v for k, v in pairs if k == "file:name"]
+        dirs = [v for k, v in pairs if k == "file:parent_directory_ref.path"]
+        if len(names) == 1 and len(dirs) == 1:
+            path = f"{dirs[0].rstrip(chr(92) + '/')}\\{names[0]}".strip()
+            _put("filepaths", path)
+            if path.lower().endswith(".dll"):
+                _put("dlls", path)                   # export_stix's dlls (GEM5-10)
+            pairs = [(k, v) for k, v in pairs if k not in ("file:name", "file:parent_directory_ref.path")]
+        typed = [(t, v) for k, v in pairs for t in _stix_types(k, v, _PATTERN_MAP)]
+        # In an AND, a name (file / process) only qualifies the specific
+        # observable beside it (a hash, an address, a domain, a URL): loading
+        # it alone would flag every process of that name.
+        if _re.search(r"\bAND\b", _lit_re.sub("", pattern), _re.I) and any(t in _SPECIFIC for t, _ in typed):
+            typed = [(t, v) for t, v in typed if t in _SPECIFIC]
+        for t, v in typed:
+            _put(t, v)
 
     return result
 
@@ -381,7 +427,7 @@ class ThreatIntelChecker:
             return {"verdict": "unsupported", "positives": 0, "total": 0,
                     "permalink": "", "source": "virustotal"}
 
-        self._limiter.acquire()
+        self._limiter.acquire(getattr(self, "_cancel_fn", None))
 
         req = urllib.request.Request(
             url,
@@ -443,9 +489,12 @@ class ThreatIntelChecker:
         total = len(work)
         stats = {"total": total, "checked": 0, "malicious": 0, "errors": 0,
                  "first_error": "", "not_checked": 0}
+        self._cancel_fn = cancel_fn
+        stopped = False
         for idx, (ioc_type, entry) in enumerate(work):
             if cancel_fn and cancel_fn():
                 stats["not_checked"] += total - idx
+                stopped = True
                 break
 
             value = entry["value"]
@@ -487,6 +536,10 @@ class ThreatIntelChecker:
                             f"({result.get('source', 'offline')})"
                         ]
 
+            except _Cancelled:
+                stats["not_checked"] += total - idx
+                stopped = True
+                break
             except Exception as exc:
                 if (isinstance(exc, urllib.error.HTTPError)
                         and exc.code in (401, 403)):
@@ -504,6 +557,9 @@ class ThreatIntelChecker:
                 if not stats["first_error"]:
                     stats["first_error"] = f"{value}: {exc}"
 
-        if progress_fn:
+        self._cancel_fn = None
+        if progress_fn and not stopped:
+            # Not on a cancel: the bar jumped to 100% for a run that
+            # stopped early (GEM5-27).
             progress_fn(total, total, "")
         return stats

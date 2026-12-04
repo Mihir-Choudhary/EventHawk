@@ -171,7 +171,7 @@ def main() -> int:
           next((x for t, x in shown_text if t == "__handler_raised__"), ""))
 
     integrity = "\n".join(txt for title, txt in shown_text
-                          if "Integrity" in str(title))
+                          if "Integrity" in str(title) or "Damaged" in str(title))
     check("END TO END: 'parse aborted mid-file' reaches the dialog",
           "parse aborted mid-file" in integrity,
           f"dialog text was: {integrity[:160]!r}")

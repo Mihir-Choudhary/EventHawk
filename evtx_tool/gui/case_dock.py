@@ -118,6 +118,11 @@ class CaseDock(QDockWidget):
         split = QSplitter(Qt.Orientation.Vertical, w)
         self._tree = QTreeWidget(split)
         self._tree.setHeaderLabels(["Evidence", "State", "Tags", "Note"])
+        # Evidence wide enough to tell notes apart (it read "2022-0..."), the
+        # whole text in its tooltip (Claude audit 4, L6-09).
+        _fm = self._tree.fontMetrics()
+        self._tree.setColumnWidth(0, _fm.horizontalAdvance("2022-01-01T00:00:00.000000Z  HOST-NAME-01  Event 4624") + 16)
+        self._tree.setColumnWidth(1, _fm.horizontalAdvance("not loaded") + 16)
         self._tree.setAccessibleName("Case notes")
         self._tree.currentItemChanged.connect(self._on_select)
         ed = QWidget(split)
@@ -151,7 +156,22 @@ class CaseDock(QDockWidget):
         lay.addWidget(split, 1)
         self.setWidget(w)
 
+    def commit_pending(self) -> None:
+        """Typed Analyst and Tags text that has not been committed yet (the
+        field still has the focus) goes into the case: closing the window, a
+        save, a new note, a state refresh and a case pack export dropped it
+        (Gemini audit 5, GEM5-15)."""
+        if self._loading:
+            return
+        self._commit_typed_tags(self._current_id())
+        if self._ed_analyst.isModified():
+            self._ed_analyst.setModified(False)
+            self._on_analyst_edited()
+
     def _render(self) -> None:
+        if self._ed_analyst.isModified() and not self._loading:
+            self._ed_analyst.setModified(False)
+            self._on_analyst_edited()               # GEM5-15: not overwritten below
         # Tags being typed reach the note first: a background state refresh
         # rebuilt the tree and reset the editor, dropping them (Codex B-11).
         if self._ed_tags.isModified() and not self._loading:
@@ -181,6 +201,7 @@ class CaseDock(QDockWidget):
                                          _STATE_LABEL.get(self._states.get(n.id)), ", ".join(n.tags),
                                          n.text.replace("\n", " ")])
                 it.setData(0, Qt.ItemDataRole.UserRole, n.id)
+                it.setToolTip(0, it.text(0))                 # L6-09
                 it.setToolTip(3, "")
                 if n.id == cur:
                     self._tree.setCurrentItem(it)
@@ -223,6 +244,7 @@ class CaseDock(QDockWidget):
         return next((n for n in self.case.notes if n.id == note_id), None)
 
     def add(self, ref, snapshot=None, text: str = "", tags=None):
+        self.commit_pending()                                  # GEM5-15
         if not self.case.notes and not self.case.analyst:
             name = self.ask_analyst()
             if name:
@@ -374,12 +396,12 @@ class CaseDock(QDockWidget):
 
     def flush(self) -> bool:
         """Save now if there are unsaved changes (closing, New, Open)."""
-        self._commit_typed_tags(self._current_id())          # GEM4-75
+        self.commit_pending()                                 # GEM4-75, GEM5-15
         self._timer.stop()
         return self._autosave()
 
     def save_as(self, path: str, *, expected_signature=_UNSEEN_DESTINATION) -> bool:
-        self._commit_typed_tags(self._current_id())          # GEM4-75
+        self.commit_pending()                                 # GEM4-75, GEM5-15
         if expected_signature is not _UNSEEN_DESTINATION:
             self._saver.adopt(path, expected_signature)
         elif self.path is None or os.path.normcase(os.path.abspath(path)) != os.path.normcase(os.path.abspath(self.path)):
@@ -413,6 +435,7 @@ class CaseDock(QDockWidget):
         return self._leave_current()
 
     def _leave_current(self) -> bool:
+        self.commit_pending()        # typed only, not yet dirty (GEM5-15)
         if not self.dirty:
             return True
         if self.flush():

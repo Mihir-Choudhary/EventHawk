@@ -46,6 +46,23 @@ def main() -> int:
     dock.path = os.path.join(tempfile.mkdtemp(prefix="eh_tags_"), "c.ehcase")
     dock.flush()
     check("a save (as on close) keeps the typed tags", "confirmed" in n2.tags, n2.tags)
+    # Gemini audit 5, GEM5-15: a clean (just saved) case left on close, a
+    # typed analyst name, and a background state refresh
+    dock.dirty = False
+    dock._ed_tags.setText("benign")
+    dock._ed_tags.setModified(True)
+    dock.leave_current()
+    check("closing a clean case keeps tags still being typed (and saves them)",
+          "benign" in n2.tags and not dock.dirty, (n2.tags, dock.dirty))
+    dock._ed_analyst.setText("Analyst Two")
+    dock._ed_analyst.setModified(True)
+    dock.set_states({})                               # a background refresh re-renders the dock
+    check("a background refresh keeps the analyst name being typed", dock.case.analyst == "Analyst Two",
+          dock.case.analyst)
+    dock._ed_analyst.setText("Analyst Three")
+    dock._ed_analyst.setModified(True)
+    dock.flush()
+    check("a save keeps the analyst name being typed", dock.case.analyst == "Analyst Three", dock.case.analyst)
     dock.close()
     ok = sum(1 for _, c in CHECKS if c)
     print(f"\n{ok}/{len(CHECKS)} checks passed", flush=True)

@@ -50,6 +50,18 @@ def main() -> int:
         dlg._search.setText("")
         check("a value ticked by hand while searching is still ticked after the search is cleared",
               "admin_test" in dlg.selected_values(), (sorted(before), sorted(dlg.selected_values())))
+        # Gemini audit 5, GEM5-12: untick admin_test to keep admin_prod, clear the search
+        for r in range(dlg._model.rowCount()):
+            dlg._model.item(r, 0).setCheckState(Qt.CheckState.Unchecked)
+        dlg._search.setText("adm")
+        dlg._model.item(row, 0).setCheckState(Qt.CheckState.Unchecked)
+        dlg._search.setText("")
+        got = sorted(dlg.selected_values())
+        check("unticking one match to keep the other keeps it after the search is cleared", got == ["admin_prod"], got)
+        dlg._search.setText("guest")
+        dlg._search.setText("")
+        check("a search with no edit is still undone when cleared (3-12)", sorted(dlg.selected_values()) == got,
+              sorted(dlg.selected_values()))
     finally:
         dlg.close()
     ok = sum(1 for _, c in CHECKS if c)

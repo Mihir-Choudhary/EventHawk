@@ -832,8 +832,9 @@ def norm_profile_groups(groups) -> "list[tuple[frozenset, tuple, tuple]]":
     out = []
     for g in groups or ():
         ids = frozenset(int(e) for e in (g.get("event_ids") or ()))
-        srcs = tuple(str(s).lower() for s in (g.get("sources") or ()))
-        chans = tuple(str(c).lower() for c in (g.get("channels") or ()))
+        # ci_lower, as DuckDB's ILIKE reads "İ" (GEM5-18).
+        srcs = tuple(ci_lower(str(s)) for s in (g.get("sources") or ()))
+        chans = tuple(ci_lower(str(c)) for c in (g.get("channels") or ()))
         out.append((ids, srcs, chans, group_extra(g)))
     return out
 
@@ -873,8 +874,8 @@ def profile_groups_match(event_id, provider: str, channel: str, groups, event: "
     """True if the event matches one normalised group (see norm_profile_groups).
     A group's own levels / computers / users / conditions (group_extra) are
     checked on *event*; without the event such a group cannot be confirmed."""
-    prov = (provider or "").lower()
-    chan = (channel or "").lower()
+    prov = ci_lower(provider or "")
+    chan = ci_lower(channel or "")
     for g in groups:
         ids, srcs, chans = g[0], g[1], g[2]
         extra = g[3] if len(g) > 3 else None
@@ -947,8 +948,9 @@ def passes_filter(event: dict, fc: dict) -> bool:
     # build_combined_filter() from profile channels — was entirely unhandled
     # here, so profile/CLI channel restrictions leaked through.
     if fc.get("categories"):
-        channel = (event.get("channel", "") or "").lower()
-        hit = any(str(c).lower() in channel for c in fc["categories"])
+        # Honours case_sensitive and reads "İ" as DuckDB does (GEM5-19).
+        channel = _cf(event.get("channel", "") or "")
+        hit = any(_cf(str(c)) in channel for c in fc["categories"])
         if fc.get("category_exclude"):
             if hit:
                 return False

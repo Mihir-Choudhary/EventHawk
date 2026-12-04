@@ -1056,6 +1056,7 @@ class Aggregate:
     first: str
     last: str
     section_totals: dict
+    start_unknown: int = 0               # instances whose start is not in the logs (L3-11)
 
 
 def _hashes(n: ProcessNode) -> str:
@@ -1135,7 +1136,8 @@ def aggregate(index: ProcessIndex, image: str) -> Aggregate:
     return Aggregate(image, len(nodes), _uniq(n.cmdline for n in nodes),
                      _uniq(index.nodes[n.parent_ref].image if n.parent_ref in index.nodes else "" for n in nodes),
                      _uniq(n.user for n in nodes), _uniq(n.host for n in nodes),
-                     min(starts) if starts else "", max(starts) if starts else "", totals)
+                     min(starts) if starts else "", max(starts) if starts else "", totals,
+                     sum(1 for n in nodes if not n.start))
 
 
 def _render_process(note, resolved, ctx):

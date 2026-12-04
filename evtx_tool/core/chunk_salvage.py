@@ -162,7 +162,7 @@ def read_chunk_index(filepath: str) -> dict:
         with open(filepath, "rb") as fh:
             for i in range(n):
                 fh.seek(_HDR_BLOCK + i * _CHUNK_SIZE)
-                h = fh.read(0x34)
+                h = fh.read(_CHUNK_DATA_START + 4)      # the header and the first record's magic
                 if len(h) < 0x34:
                     break
                 if h[:8] == _CHUNK_MAGIC:
@@ -194,7 +194,19 @@ def read_chunk_index(filepath: str) -> dict:
                         else:
                             out["slack"].append(i)
                     elif 0 < first_id <= last_id:
-                        out["valid"].append((i, first_id, last_id))
+                        # A record range over an EMPTY record area -- the
+                        # free-space offset at the data start and no record
+                        # there -- holds no record: an initialised channel
+                        # never written to declares record 1 this way.  Counted,
+                        # every such log read "1 record declared in chunk
+                        # headers was not parsed" (user, 2026-12-04: 268 logs
+                        # of one machine).  Both signs are required, so a chunk
+                        # with a damaged first record is still counted.
+                        free_off = struct.unpack_from("<I", h, 0x30)[0]
+                        if free_off <= _CHUNK_DATA_START and h[_CHUNK_DATA_START:_CHUNK_DATA_START + 4] != _RECORD_MAGIC:
+                            out["slack"].append(i)
+                        else:
+                            out["valid"].append((i, first_id, last_id))
                     else:
                         out["damaged"].append(i)
                 elif not any(h):

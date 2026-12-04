@@ -348,10 +348,14 @@ def apply_context_rules(ev: dict) -> None:
     tags: list[dict] = list(ev.get("attack_tags") or [])
 
     # ── Step 1: Suppress benign parent→child noise ───────────────────────
-    # Only suppress Execution-tactic tags (T1059 etc.) — leave others intact
+    # Only suppress Execution-tactic tags (T1059 etc.) — leave others intact.
+    # A high-confidence Sigma hit (an encoded command, a download cradle) is
+    # not routine management noise and stays: an SCCM-launched PowerShell
+    # -EncodedCommand lost every Execution tag (Gemini audit 5, GEM5-06).
     if eid in _PROC_CREATE_EIDS and parent_name and child_name:
         if (parent_name, child_name) in _SUPPRESS_PAIRS:
-            tags = [t for t in tags if t.get("tactic") != "Execution"]
+            tags = [t for t in tags if t.get("tactic") != "Execution"
+                    or t.get("attack_confidence") == "high"]
 
     # ── Step 2: Apply lineage rules (add high-confidence tags) ───────────
     if eid in _PROC_CREATE_EIDS and parent_name and child_name:

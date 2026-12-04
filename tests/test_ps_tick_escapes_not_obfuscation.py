@@ -27,6 +27,13 @@ def main() -> int:
     check("tab and newline escapes are not obfuscation", not analyze_script_block(plain).has_obfuscation)
     for text in (f"In{T}vo{T}ke-Expression $x", f"I{T}nv{T}oke-WebRequest", f'& ("{T}I"+"{T}EX") $x'):
         check(f"a word split by backticks is obfuscation: {text[:24]}", analyze_script_block(text).has_obfuscation)
+    # Gemini audit 5, GEM5-11: `e and `u are no escapes in Windows PowerShell 5.1
+    for text in (f"I{T}EX $x", f"i{T}ex $x", f"N{T}ew-Object Net.WebClient", f"[Ref].Assembly.GetType('Amsi{T}Utils')"):
+        r = analyze_script_block(text)
+        check(f"5.1 runs it as the plain word, so it is obfuscation: {text[:28]}", r.has_obfuscation)
+    for text in (f'Write-Host "{T}e[31mred{T}e[0m"', f'Write-Host "{T}u{{2713}} done"'):
+        check(f"a PowerShell 7 escape (ANSI colour, Unicode) is not: {text[:28]}",
+              not analyze_script_block(text).has_obfuscation)
     ok = sum(1 for _, c in CHECKS if c)
     print(f"\n{ok}/{len(CHECKS)} checks passed")
     return 0 if ok == len(CHECKS) else 1

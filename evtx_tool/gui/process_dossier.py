@@ -61,6 +61,72 @@ _READ_FAIL = ("Could not be read: {err}. This is a read failure, not an absence 
               "section are not shown.")
 
 
+def _view_rows(view, only_selected: bool) -> list:
+    """Rows of a QTableWidget / QTreeWidget as lists of cell text (a tree's
+    rows in display order, children included)."""
+    from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItemIterator
+    if isinstance(view, QTreeWidget):
+        cols = view.columnCount()
+        items = []
+        it = QTreeWidgetItemIterator(view)
+        while it.value():
+            items.append(it.value())
+            it += 1
+        if only_selected:
+            sel = set(id(i) for i in view.selectedItems())
+            items = [i for i in items if id(i) in sel]
+        return [[i.text(c) for c in range(cols)] for i in items]
+    cols = view.columnCount()
+    rows = sorted({ix.row() for ix in view.selectedIndexes()}) if only_selected else range(view.rowCount())
+    return [[(view.item(r, c).text() if view.item(r, c) else "") for c in range(cols)] for r in rows]
+
+
+def _headers(view) -> list:
+    from PySide6.QtWidgets import QTreeWidget
+    if isinstance(view, QTreeWidget):
+        h = view.headerItem()
+        return [h.text(c) for c in range(view.columnCount())]
+    return [(view.horizontalHeaderItem(c).text() if view.horizontalHeaderItem(c) else "")
+            for c in range(view.columnCount())]
+
+
+def add_copy_menu(view) -> None:
+    """Right-click: Copy cell, Copy selected rows, Copy all rows (tab-separated,
+    with the header); Ctrl+C copies the selected rows.  The Dossier had no copy
+    menu at all (Gemini audit 4, GEM4-109)."""
+    from PySide6.QtGui import QKeySequence, QShortcut
+    from PySide6.QtWidgets import QMenu
+
+    def text(rows, header=True):
+        lines = (["\t".join(_headers(view))] if header else []) + ["\t".join(r) for r in rows]
+        return "\n".join(lines)
+
+    def copy(t):
+        QApplication.clipboard().setText(t)
+
+    def menu(pos):
+        m = QMenu(view)
+        ix = view.indexAt(pos)
+        cell = ix.data() if ix.isValid() else None
+        a_cell = m.addAction("Copy cell")
+        a_cell.setEnabled(cell is not None)
+        a_sel = m.addAction("Copy selected rows")
+        a_all = m.addAction("Copy all rows")
+        chosen = m.exec(view.viewport().mapToGlobal(pos))
+        if chosen is a_cell and cell is not None:
+            copy(str(cell))
+        elif chosen is a_sel:
+            copy(text(_view_rows(view, True)))
+        elif chosen is a_all:
+            copy(text(_view_rows(view, False)))
+    view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    view.customContextMenuRequested.connect(menu)
+    sc = QShortcut(QKeySequence.StandardKey.Copy, view)
+    sc.setContext(Qt.ShortcutContext.WidgetShortcut)
+    sc.activated.connect(lambda: copy(text(_view_rows(view, True), header=False)))
+    view._copy_rows_text = lambda only_selected=False: text(_view_rows(view, only_selected))
+
+
 def kv_table(parent, name: str) -> "QTableWidget":
     """A read-only Field / Value table: one value per line inside a cell, rows
     as tall as their text, scrolled by pixel (a tall value is reachable)."""
@@ -76,6 +142,7 @@ def kv_table(parent, name: str) -> "QTableWidget":
     hh.setStretchLastSection(True)
     hh.sectionResized.connect(lambda *_a: t.resizeRowsToContents())
     t.setMinimumHeight(60)
+    add_copy_menu(t)                                       # GEM4-109
     return t
 
 
@@ -103,7 +170,12 @@ class Panel(QFrame):
         lay.setSpacing(0)
         self.header = QFrame(self)
         self.header.setObjectName("dossierPanelHeader")
-        self.header.setStyleSheet("QFrame#dossierPanelHeader { background: palette(button); }")
+        # A theme hex, which a live theme switch translates (theme.
+        # _retheme_existing); palette(button) was resolved once and stayed the
+        # old theme's: "Process Summary" unreadable after Light <-> Dark
+        # (Gemini audit 5, GEM5-20).
+        from evtx_tool.gui.theme import tc
+        self.header.setStyleSheet(f"QFrame#dossierPanelHeader {{ background: {tc('#e4ddd3')}; }}")
         hl = QHBoxLayout(self.header)
         hl.setContentsMargins(4, 2, 4, 2)
         self.btn_collapse = QToolButton(self.header)
@@ -138,6 +210,10 @@ class Panel(QFrame):
 
     def set_title(self, text: str) -> None:
         self.title.setText(text)
+        # A narrow panel cuts the title: all of it in the tooltip (L3-11).
+        self.title.setToolTip(text)
+        from PySide6.QtWidgets import QSizePolicy
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
     def set_collapsed(self, on: bool) -> None:
         self.collapsed = bool(on)
@@ -246,6 +322,7 @@ class DossierTab(QWidget):
         tl.addWidget(QLabel("Ancestors in the loaded logs, this process and its children. Enter or "
                             "\"Open this process\" opens the selected one.", tp))
         self.tree = QTreeWidget(tp)
+        add_copy_menu(self.tree)                                   # GEM4-109
         self.tree.setHeaderLabels(["Process tree"])
         self.tree.setAccessibleName("Process tree")
         self.tree.currentItemChanged.connect(self._on_tree_select)
@@ -536,6 +613,7 @@ class DossierTab(QWidget):
         info.setWordWrap(True)
         lay.addWidget(info)
         tbl = QTableWidget(0, 4, w)
+        add_copy_menu(tbl)                                   # GEM4-109
         tbl.setHorizontalHeaderLabels(["Time", "Side", "Link", "What"])
         tbl.setAccessibleName(f"{SECTION_TITLES.get(s, s)} events")
         tbl.verticalHeader().setVisible(False)
@@ -911,6 +989,7 @@ class ProcessDossierWindow(QWidget):
         self._vsplit = QSplitter(Qt.Orientation.Vertical, self)
         self._vsplit.setChildrenCollapsible(False)
         self._results = QTreeWidget()
+        add_copy_menu(self._results)                                   # GEM4-109
         self._results.setHeaderLabels(["Program", "Instances", "First seen", "Last seen", "Hosts", "Command line"])
         self._results.setAccessibleName("Search results")
         for c, wd in ((0, 330), (1, 70), (2, 170), (3, 170), (4, 150)):
@@ -1342,14 +1421,18 @@ class ProcessDossierWindow(QWidget):
         parents = [x for x in a.parents if x]
         users = [x for x in a.users if x]
         acts = [f"{SECTION_TITLES.get(s, s)} {n:,}" for s, n in a.section_totals.items()]
-        lines = [f"Program: {a.image}", f"Instances: {a.instances}",
+        # How many have no start in the logs: they were counted with the rest
+        # unmarked (Claude audit 4, L3-11).
+        _unk = (f" ({a.start_unknown:,} with no start in the loaded logs)"
+                if getattr(a, "start_unknown", 0) else "")
+        lines = [f"Program: {a.image}", f"Instances: {a.instances}{_unk}",
                  f"First start: {first}; last start: {last}",
                  "Command lines: " + (" | ".join(a.cmdlines) or "Unavailable (not recorded)"),
                  "Parents: " + (" | ".join(parents) or "Unavailable (not in the loaded logs)"),
                  "Users: " + (" | ".join(users) or "Unavailable"),
                  "Hosts: " + ", ".join(a.hosts),
                  "Activity: " + (", ".join(acts) or "none in the loaded logs")]
-        rows = [("Program", a.image), ("Instances", f"{a.instances:,}"), ("First start", first),
+        rows = [("Program", a.image), ("Instances", f"{a.instances:,}{_unk}"), ("First start", first),
                 ("Last start", last),
                 ("Command lines", "\n".join(a.cmdlines) or "Unavailable (not recorded)"),
                 ("Parents", "\n".join(parents) or "Unavailable (not in the loaded logs)"),

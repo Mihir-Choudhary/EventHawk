@@ -51,7 +51,12 @@ same_content = _same_content       # public: the session tools use it (Gemini au
 def collapse_copies(events: list[dict]) -> tuple[list[dict], dict[int, list[dict]]]:
     """Return (events with copies removed, {id(kept event): [its copies]}).
 
-    The first occurrence is kept, in input order.
+    Of a record and its copies, the one kept (and cited as the evidence) is the
+    one not named as a Windows copy ("X - Copy.evtx"), then the first file by
+    path, then record number -- not the first in input
+    order, which differs between Normal and Juggernaut: 21 persistence items
+    and 31 chains cited another copy in each mode (Claude audit 4, L4-11 /
+    L5-18).  It keeps the place of the first occurrence.
     """
     # Same identity is a copy only when the payload is the same too.  Two
     # records sharing the identity but not the content are both evidence:
@@ -80,6 +85,30 @@ def collapse_copies(events: list[dict]) -> tuple[list[dict], dict[int, list[dict
             variants.append(ev)
             out.append(ev)
             conflicts += 1
+    if copies:
+        import os as _os
+
+        import re as _re
+        _copy_name = _re.compile(r" - copy( \(\d+\))?(?=( - copy| \(\d+\))*\.evtx$)", _re.I)
+
+        def _rank(e):
+            try:
+                rid = int(e.get("record_id") or 0)
+            except (TypeError, ValueError):
+                rid = 0
+            sf = str(e.get("source_file") or e.get("_source_file") or "")
+            # An original before a file named as a Windows copy ("X - Copy.evtx",
+            # "X - Copy (2).evtx"), then by path and record number.
+            return (bool(_copy_name.search(_os.path.basename(sf))), _os.path.normcase(sf), rid)
+        pos = {id(e): i for i, e in enumerate(out)}
+        new_copies: dict[int, list[dict]] = {}
+        for kid, cps in copies.items():
+            i = pos[kid]
+            group = [out[i]] + cps
+            rep = min(group, key=_rank)
+            out[i] = rep
+            new_copies[id(rep)] = [e for e in group if e is not rep]
+        copies = new_copies
     if conflicts:
         import logging
         logging.getLogger(__name__).warning(

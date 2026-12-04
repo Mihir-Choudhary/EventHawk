@@ -348,6 +348,34 @@ def _low_power(host):
             state = "Hibernate" if tgt == 5 else "Sleep" if tgt in (1, 2, 3, 4) else "Sleep or hibernate"
             out.append(_row(host, "Power", state, a, t, "Kernel-Power 566 (session length)", "Kernel-Power 566",
                             k42[1] if k42 else e, e, ["no Power-Troubleshooter 1 for this sleep"]))
+    # A sleep that became hibernation with no doze record (its zero-length
+    # record carries no doze wake source): it ends where the hibernation
+    # starts, when one Kernel-Power 566 low-power session starts at this 42
+    # and ends at the hibernation's wake -- the rule the Wi-Fi and Remote
+    # Assistance downtime use (host_power).  System Activity said "wake time
+    # not logged" for those sleeps (Claude audit 4, L2-12).
+    k566 = []
+    for t5, e5 in host.events:
+        if _prov(e5) == KP and _int(e5.get("event_id")) == 566 and _int(_data(e5).get("PreviousSessionType")) == 3:
+            k566.append((t5 - timedelta(microseconds=_int(_data(e5).get("PreviousSessionDurationInUs"), 0) or 0), t5))
+    k42s = sorted(t for t, e in host.events if _prov(e) == KP and _int(e.get("event_id")) == 42)
+    hib_win = timedelta(seconds=60)                    # host_power._TRANSITION_SECS
+    for t, e in host.events:
+        if not (_prov(e) == KP and _int(e.get("event_id")) == 42) or covered(t):
+            continue
+        nxt = next((x for x in k42s if x > t), None)
+        hib = next((r for r in sorted((r for r in out if r["start"] is not None and r["end"] is not None),
+                                      key=lambda r: r["start"])
+                    if r["state"] == "Hibernate" and r["started_by"].startswith("Power-Troubleshooter 1")
+                    and r["start"] - t > hib_win / 2 and (nxt is None or r["start"] < nxt)
+                    and any(abs(a5 - t) <= hib_win and abs((b5 - r["end"]).total_seconds()) <= 5
+                            for a5, b5 in k566)), None)
+        if hib is None:
+            continue
+        out.append(_row(host, "Power", "Sleep", t, hib["start"], "Kernel-Power 42",
+                        "Power-Troubleshooter 1 (hibernation start; Kernel-Power 566 agrees)", e, hib["start_ev"],
+                        ["the sleep turned into hibernation"]))
+        hib["notes"] = "; ".join(x for x in ("after sleep", hib["notes"]) if x)
     # Going to sleep with no logged wake time.
     for t, e in host.events:
         if _prov(e) == KP and _int(e.get("event_id")) == 42 and not covered(t):
@@ -540,7 +568,7 @@ _CLOCK_MIN = timedelta(seconds=60)        # smaller changes are routine time syn
 
 
 def _clock_changes(host):
-    """(time, change, label, new time, Kernel-General 1 Reason or None)."""
+    """(time, change, label, new time, Kernel-General 1 Reason or None, event)."""
     out = []
     for t, e in host.events:
         d = _data(e)
@@ -553,8 +581,22 @@ def _clock_changes(host):
         else:
             continue
         if a is not None and b is not None and abs(b - a) >= _CLOCK_MIN:
-            out.append((t, b - a, _label(e), b, reason))
+            out.append((t, b - a, _label(e), b, reason, e))
     return out
+
+
+def _rec_order(a, b):
+    """-1 / 0 / 1: event *a* written before / ? / after event *b*, by record
+    number in one log; 0 when they are in different logs or unnumbered."""
+    if not a or not b:
+        return 0
+    if str(a.get("source_file") or "") != str(b.get("source_file") or ""):
+        return 0
+    try:
+        ra, rb = int(a.get("record_id")), int(b.get("record_id"))
+    except (TypeError, ValueError):
+        return 0
+    return (ra > rb) - (ra < rb)
 
 
 def wake_correction(t, change, new_time, reason, sleeps) -> bool:
@@ -608,8 +650,22 @@ def _clock_checks(host, rows):
             continue
         lo, hi = r["start"] + _CLOCK_SLACK, r["end"]
         moved = [c for c in changes if lo < c[0] < hi]
-        why = [f"the system clock was changed by {'+' if c[1] >= timedelta(0) else '-'}{fmt_secs(abs(c[1]))} "
-               f"at {_fmt(c[0])} ({c[2]})" for c in moved]
+        # By record order as well as by time (Claude audit 4, L2-13): a change
+        # written after the period's last record but stamped inside it is a
+        # later change that set the clock back INTO this period -- named so,
+        # not as a change while it ran; and a change written between the
+        # period's records belongs to it whatever its stamp (the -720 h part
+        # of a month's clock trip was stamped a month early and not named).
+        def _says(c):
+            what = f"{'+' if c[1] >= timedelta(0) else '-'}{fmt_secs(abs(c[1]))}"
+            if _rec_order(c[5], r.get("end_ev")) > 0:
+                return (f"a later clock change of {what} ({c[2]}, written after this period's records but "
+                        f"stamped {_fmt(c[0])}) set the clock back into it: times inside it also belong to "
+                        "events from after that change")
+            return f"the system clock was changed by {what} at {_fmt(c[0])} ({c[2]})"
+        moved += [c for c in changes if c not in moved and _rec_order(c[5], r.get("start_ev")) > 0
+                  and _rec_order(c[5], r.get("end_ev")) < 0]
+        why = [_says(c) for c in moved]
         if r["state"] == "On" and r["started_by"].startswith(("Kernel-General 12", "EventLog 6005", "Security 4608")):
             for t, up, _e in ups:
                 if up is not None and r["start"] < t <= r["end"]:

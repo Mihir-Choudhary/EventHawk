@@ -38,7 +38,7 @@ def iocs():
 def checker_failing(exc):
     import evtx_tool.analysis.threat_intel as ti
     c = ti.ThreatIntelChecker(api_key="k")
-    c._limiter.acquire = lambda: None
+    c._limiter.acquire = lambda *a, **k: None       # it takes a cancel check (GEM5-27)
     calls = []
 
     def boom(req, timeout=None):

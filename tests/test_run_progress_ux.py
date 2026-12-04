@@ -74,6 +74,7 @@ def main() -> int:
     check("mid-parse, ATT&CK says results are coming (not 'was not run')",
           "appear" in txt and "not run" not in txt, txt)
     w._worker = None
+    w._last_parsed_files = ["synthetic.evtx"]     # as a real run leaves it (before any run: the start-up text, L7-11)
     w._refresh_attack_tab()
     check("after the run without results it says it was not run", "not run" in w._lbl_attack_summary.text()
           or "matched" in w._lbl_attack_summary.text(), w._lbl_attack_summary.text())

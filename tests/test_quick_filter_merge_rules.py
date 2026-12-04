@@ -38,6 +38,18 @@ def run(tag, model):
     model.add_quick_filter("timestamp_date", "2026-01-02", True)
     check(f"{tag}: a date filter replaces the hour filter",
           state(model._quick_filters) == [("timestamp_date", "2026-01-02", True)], state(model._quick_filters))
+    # Gemini audit 5, GEM5-30: excluding a day kept no hour filter at all
+    model.set_quick_filters([{"key": "timestamp_hour", "value": h, "include": True}
+                             for h in ("2026-01-01 10", "2026-01-02 11")])
+    model.add_quick_filter("timestamp_date", "2026-01-02", False)
+    check(f"{tag}: excluding a day keeps the other days' hour filters (that day's hours go)",
+          state(model._quick_filters) == [("timestamp_date", "2026-01-02", False),
+                                          ("timestamp_hour", "2026-01-01 10", True)], state(model._quick_filters))
+    model.set_quick_filters([{"key": "timestamp_date", "value": "2026-01-02", "include": True}])
+    model.add_quick_filter("timestamp_hour", "2026-01-02 11", False)
+    check(f"{tag}: excluding an hour of an included day keeps the day and excludes the hour",
+          state(model._quick_filters) == [("timestamp_date", "2026-01-02", True),
+                                          ("timestamp_hour", "2026-01-02 11", False)], state(model._quick_filters))
 
 
 def main() -> int:

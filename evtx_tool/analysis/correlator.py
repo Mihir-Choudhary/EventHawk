@@ -88,8 +88,25 @@ def _ts_ge(a: str, b: str) -> bool:
 _TARGET_USER_FIRST = frozenset({4624, 4625, 4634, 4647, 4648, 4740, 4768, 4769, 4771, 4776, 4778, 4779})
 
 
-def _get_user(ev: dict) -> str:
+def _event_fields(ev: dict) -> dict:
+    """The event's fields, with those nested in <UserData> (1102 / 104 keep
+    Channel and SubjectUserName in <LogFileCleared>) lifted to the top; a
+    top-level field wins a name clash, as in the IOC extractor (GEM4-44).
+    Real clears read "its name is not logged" and no user (Gemini audit 5,
+    GEM5-02)."""
     ed = ev.get("event_data", {}) or {}
+    if not isinstance(ed, dict):
+        return {}
+    if any(isinstance(v, dict) for v in ed.values()):
+        from evtx_tool.core.filters import _flatten_fields_into
+        flat: dict = {}
+        _flatten_fields_into(ed, flat)
+        ed = {**flat, **{k: v for k, v in ed.items() if not isinstance(v, dict)}}
+    return ed
+
+
+def _get_user(ev: dict) -> str:
+    ed = _event_fields(ev)
     try:
         eid = int(ev.get("event_id") or 0)
     except (TypeError, ValueError):
@@ -360,7 +377,8 @@ class _LogonSessionIndex:
             lid = self._norm_lid(raw)
             if lid in ("0x0", "0"):
                 continue
-            k = (str(ev.get("computer") or "").strip().lower(), lid)
+            # One host however it is written (FQDN, short, case): GEM5-07.
+            k = (_hk(ev.get("computer") or ""), lid)
             if eid == 4624:
                 sess = _get(k)
                 if sess["logon"] is not None:
@@ -674,6 +692,45 @@ def _chain(name: str, tactic: str, severity: str, description: str,
 # Sub-lists from the index are already sorted (inheriting parent sort order,
 # perf fix #4), so no _sort_by_ts() calls are needed.
 
+# Kerberos pre-authentication failed with a wrong password (4771 Status 0x18)
+# and NTLM validation with a wrong password (4776 Status 0xC000006A): the
+# brute-force and spray rules read 4625 only (Gemini audit 4, GEM4-126).
+_KRB_BAD_PW = frozenset({"0x18"})
+_NTLM_BAD_PW = frozenset({"0xc000006a"})
+
+
+def _eid_list(evs) -> str:
+    """"4625" or "4625 / 4771" etc.: which failure records a chain holds."""
+    return " / ".join(str(e) for e in sorted({ev.get("event_id") for ev in evs if ev.get("event_id")}))
+
+
+def _failed_auths(idx: _EventIndex, keep) -> list[dict]:
+    """Failed authentications: 4625 passing *keep*, plus Security 4771 / 4776
+    with a wrong-password status.  A 4771 / 4776 within 2 s of a 4625 for the
+    same account on the same computer is the same attempt (a domain
+    controller logs both) and counted once.  In time order."""
+    base = [ev for ev in idx.get_by_eid(4625) if keep(ev)]
+    extra = []
+    for ev in idx.get_by_eid(4771, 4776):
+        if not _is_security_channel(ev):
+            continue
+        st = str((_event_fields(ev).get("Status") or "")).strip().lower()
+        if st not in (_KRB_BAD_PW if ev.get("event_id") == 4771 else _NTLM_BAD_PW):
+            continue
+        user = _get_user(ev)
+        if not user or _is_system_user(user):
+            continue
+        extra.append(ev)
+    if extra:
+        seen = defaultdict(list)
+        for ev in base:
+            seen[(_hk(ev.get("computer") or ""), _get_user(ev))].append(ev.get("timestamp", ""))
+        extra = [ev for ev in extra
+                 if not any(_ts_delta(t, ev.get("timestamp", "")) <= 2
+                            for t in seen.get((_hk(ev.get("computer") or ""), _get_user(ev)), ()))]
+    return sorted(base + extra, key=lambda e: _ts_key(e.get("timestamp", "")))
+
+
 def _rule_brute_force_success(idx: _EventIndex) -> list[dict]:
     """
     5+ Event 4625 (failed logons) from same computer+user within 5 min,
@@ -696,14 +753,15 @@ def _rule_brute_force_success(idx: _EventIndex) -> list[dict]:
     chains: list[dict] = []
     # Group failures by computer+user, applying account and SubStatus filters
     groups: dict[tuple, list[dict]] = defaultdict(list)
-    for ev in idx.get_by_eid(4625):
+
+    def _keep(ev):
         user = _get_user(ev)
         if not user or _is_system_user(user):
-            continue
+            return False
         ss = _get_substatus(ev)
-        if ss and ss not in _WRONG_PW_SS:
-            continue  # present but not a wrong-password code — skip
-        key = (ev.get("computer", ""), user)
+        return not (ss and ss not in _WRONG_PW_SS)   # present but not a wrong-password code: skip
+    for ev in _failed_auths(idx, _keep):
+        key = (ev.get("computer", ""), _get_user(ev))
         groups[key].append(ev)
 
     for (computer, user), failures in groups.items():
@@ -744,7 +802,7 @@ def _rule_brute_force_success(idx: _EventIndex) -> list[dict]:
                         tactic      = "Credential Access -> Initial Access",
                         severity    = "high",
                         description = (
-                            f"{len(window)} failed logons (4625) followed by "
+                            f"{len(window)} failed logons ({_eid_list(window)}) followed by "
                             f"{len(matching_success)} success(es) (4624) "
                             f"on {computer} user={user or '?'} within 5-min window. "
                             f"Indicates credential stuffing, brute force, or password spray."
@@ -1092,11 +1150,12 @@ def _rule_log_clearing(idx: _EventIndex) -> list[dict]:
     # audit 4, GEM4-11).
     sys_clears = [
         ev for ev in idx.get_by_eid(104)
-        if str(ev.get("channel") or "").strip().lower() == "system"
+        # Forwarded (WEF) copies keep the System event's provider (GEM5-02).
+        if str(ev.get("channel") or "").strip().lower() in ("system", "forwardedevents")
         and "eventlog" in str(ev.get("provider") or "").lower()
     ]
     for clr in sys_clears:
-        ed = clr.get("event_data") or {}
+        ed = _event_fields(clr)
         which = str(ed.get("Channel") or ed.get("param2") or "").strip() or "a log (its name is not logged)"
         chains.append(_chain(
             name        = "Log Clearing / Audit Policy Change (Evidence Tampering)",
@@ -1276,16 +1335,21 @@ def _rule_password_spray(idx: _EventIndex) -> list[dict]:
     # (Type 3 Network, Type 8 NetworkCleartext, Type 10 RDP) or no type field.
     # System/machine accounts are excluded as they produce constant auth noise.
     by_computer: dict[str, list[dict]] = defaultdict(list)
-    for ev in idx.get_by_eid(4625):
+
+    def _keep(ev):
         if _get_logon_type(ev) == "2":
-            continue  # interactive console failure — not spray
+            return False  # interactive console failure — not spray
         user = _get_user(ev)
-        if not user or _is_system_user(user):      # "-" is no user (GEM4-59)
-            continue
+        return bool(user) and not _is_system_user(user)      # "-" is no user (GEM4-59)
+    for ev in _failed_auths(idx, _keep):
         # And by source IP, as the rule says: grouped by computer only, twenty
         # users' typos from twenty workstations read as one spray (Gemini 7-11).
-        # Failures with no source IP stay a group of their own.
-        _ip = str((ev.get("event_data") or {}).get("IpAddress") or "").strip()
+        # Failures with no source IP stay a group of their own (a 4776 names
+        # the workstation instead).
+        _f = _event_fields(ev)
+        _ip = str(_f.get("IpAddress") or _f.get("Workstation") or "").strip()
+        if _ip.lower().startswith("::ffff:"):
+            _ip = _ip[7:]
         _ip = "" if _ip in ("-", "::1", "127.0.0.1") else _ip.lower()
         by_computer[(ev.get("computer", ""), _ip)].append(ev)
 
@@ -1309,7 +1373,7 @@ def _rule_password_spray(idx: _EventIndex) -> list[dict]:
                         tactic      = "Credential Access",
                         severity    = "high",
                         description = (
-                            f"{len(window)} failed logons (4625) against "
+                            f"{len(window)} failed logons ({_eid_list(window)}) against "
                             f"{len(distinct_users)} different accounts on {computer} "
                             f"within 60 seconds. "
                             f"Indicates a password spray attack — one password tried "
@@ -1392,7 +1456,7 @@ def _rule_ps_exec_chain(idx: _EventIndex) -> list[dict]:
                 _pid = int(str(_pid_raw).strip(), 0) if str(_pid_raw or "").strip() else None
             except ValueError:
                 _pid = None
-            _key = (str(computer).strip().lower(), _np_base, _pb)
+            _key = (_hk(computer), _np_base, _pb)     # FQDN = short (GEM5-07)
             _t = _ts(pe_ts)
             dup = False
             for k2, pid2, t2 in seen_spawns:

@@ -197,6 +197,15 @@ class PickerDialog(QDialog):
     def _on_item_changed(self, item) -> None:
         if (not self._auto_ticking and item.column() == 0
                 and getattr(self, "_ticks_before_search", None) is not None):
+            # An analyst who edits the search's ticks keeps what the search
+            # shows as it now stands: unticking admin_test to keep admin_prod
+            # lost admin_prod when the search was cleared (Gemini audit 5,
+            # GEM5-12).  With no edit, the search's own ticks are undone (3-12).
+            for proxy_row in range(self._proxy.rowCount()):
+                src = self._proxy.mapToSource(self._proxy.index(proxy_row, 0)).row()
+                shown = self._model.item(src, 0)
+                if shown is not None:
+                    self._search_edits[src] = shown.checkState()
             self._search_edits[item.row()] = item.checkState()
 
     def _on_search_changed(self, text: str) -> None:

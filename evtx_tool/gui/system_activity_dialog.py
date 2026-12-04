@@ -259,6 +259,12 @@ class SystemActivityDialog(QDialog):
     def point_cells(self, p):
         return [p["host"], fmt_time(p["time"], self._digits), p["what"], p["details"], p["evidence"]]
 
+    def refresh_precision(self, digits: int) -> None:
+        """View > Timestamp Precision changed: the tables, filtering and
+        exports follow (the digits were fixed when the window opened, GEM5-21)."""
+        self._digits = int(digits)
+        self._refresh()
+
     def _refresh(self, *_):
         host, layers, text = self._filters()
         rows = [r for r in self._res.get("rows", []) if (host is None or r["host"] == host)

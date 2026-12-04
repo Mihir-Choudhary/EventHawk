@@ -257,6 +257,8 @@ class ThreatIntelDialog(QDialog):
 
     def _set_running(self, running: bool) -> None:
         """Toggle UI between idle and running state."""
+        if running:
+            self._closed = False            # shown again and started (GEM5-27)
         self._tab_widget.setEnabled(not running)
         self._btn_close.setEnabled(not running)
         self._btn_cancel_check.setVisible(running)
@@ -381,6 +383,16 @@ class ThreatIntelDialog(QDialog):
             + (f"   Failed: {errors:,}" if errors else "")
             + (f"   Not checked: {unchecked:,}" if unchecked else "")
         )
+        pw = self._parent_win
+        if getattr(self, "_closed", False):
+            # Closed while it ran: no blocking box from a hidden window (it
+            # popped over the main window, GEM5-27).  The result is said in
+            # the main window's status line, never dropped.
+            if pw and hasattr(pw, "_set_status"):
+                pw._set_status("Threat Intel: " + ("" if not (errors or unchecked) else "INCOMPLETE — ") + msg)
+            if pw and hasattr(pw, "_refresh_iocs_tab"):
+                pw._refresh_iocs_tab()
+            return
         if errors or unchecked:
             box = QMessageBox(QMessageBox.Icon.Warning, "Threat Intel — Incomplete",
                               msg + "\n\nIOCs that failed or were not checked are "
@@ -397,15 +409,22 @@ class ThreatIntelDialog(QDialog):
         self._set_running(False)
         logger.error("Threat Intel worker error: %s", message)
         self._lbl_status.setText(f"Error: {message}")
+        if getattr(self, "_closed", False):
+            pw = self._parent_win
+            if pw and hasattr(pw, "_set_status"):
+                pw._set_status(f"Threat Intel error: {message}")      # GEM5-27
+            return
         QMessageBox.critical(self, "Threat Intel Error", message)
 
     def closeEvent(self, event) -> None:
         # Cancel any running worker on close
         self._cancel_flag[0] = True
+        self._closed = True
         super().closeEvent(event)
 
     def reject(self) -> None:
         # Esc closes a dialog through reject(), not closeEvent: the running
         # lookup went on (Gemini audit 12-05).
         self._cancel_flag[0] = True
+        self._closed = True
         super().reject()

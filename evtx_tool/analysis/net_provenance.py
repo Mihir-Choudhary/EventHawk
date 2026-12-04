@@ -82,8 +82,11 @@ def parse_query_results(s) -> QR:
             continue
         if tok.lower().startswith("type:"):
             parts = tok.split()
-            if len(parts) >= 3:
-                rtype = parts[1] if parts[0].lower() == "type:" else parts[0].split(":", 1)[-1]
+            # "type: 5 host" and "type:5 host" (no space after the colon): the
+            # second was read as an address and fell into unknown (GEM5-13).
+            spaced = parts[0].lower() == "type:"
+            if len(parts) >= (3 if spaced else 2):
+                rtype = parts[1] if spaced else parts[0].split(":", 1)[-1]
                 if rtype == "5":
                     out.cnames.append(parts[-1])
                     continue
@@ -206,6 +209,10 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
         except ValueError:
             return None
 
+    def _guid_of(e):
+        g = str(_get(_ed(e), "ProcessGuid") or "").strip().strip("{}").lower()
+        return "" if not g or set(g) <= {"0", "-"} else g
+
     def within(c, q):
         d = _secs(q["ts"], c["ts"])
         return d is not None and 0 <= d <= window_s
@@ -234,6 +241,12 @@ def build(index, events, window_s: int = DEFAULT_WINDOW_S, coverage=None) -> Net
             # either side has no process the logs do not say which (FH-13).
             if same:
                 kind = "same-process-inferred" if (q["inferred"] or c["inferred"]) else "same-process"
+            elif (q["node"] is None and c["node"] is None and _guid_of(q["ev"]) and _guid_of(c["ev"])
+                  and _guid_of(q["ev"]) != _guid_of(c["ev"])):
+                # Two different ProcessGuids are two processes, whatever the
+                # PIDs: a reused PID was taken for one process (Gemini audit 5,
+                # GEM5-08).
+                kind = "other-process"
             elif (q["node"] is None and c["node"] is None and _pid_of(q["ev"]) is not None
                   and _pid_of(q["ev"]) == _pid_of(c["ev"])):
                 # No process start in the logs for either, but one host and one

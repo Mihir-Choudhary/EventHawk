@@ -1269,6 +1269,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         self._session_logon_id: str | None = None
         self._session_computer: str | None = None
         self._session_linked_lid: str | None = None   # sibling split-token session
+        self._session_source: str | None = None       # blank-Computer session's file (GEM5-05)
         self._session_start_ts: str | None = None
         self._session_end_ts: str | None = None
         self._session_end_inclusive: bool = False
@@ -1382,6 +1383,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         self._session_logon_id   = None
         self._session_computer   = None
         self._session_linked_lid = None
+        self._session_source     = None
         self._session_start_ts   = None
         self._session_end_ts     = None
         self._session_end_inclusive = False
@@ -1475,7 +1477,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         incl: dict[str, set[str]] = {}
         for qf in self._quick_filters:
             key = qf["key"]
-            val = str(qf["value"]).lower()
+            val = ci_lower(str(qf["value"]))
             if qf["include"]:
                 incl.setdefault(key, set()).add(val)
             else:
@@ -1828,7 +1830,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         # conditions (e.g. include "Security" AND include "System" on the same
         # column would match nothing).  Mirrors JM mode behavior.
         from evtx_tool.gui.jm_col_worker import merge_quick_filter
-        self._quick_filters = merge_quick_filter(self._quick_filters, key, str(value).lower(), include)
+        self._quick_filters = merge_quick_filter(self._quick_filters, key, ci_lower(str(value)), include)
         self._rebuild_quick_sets()
         self._update_filter_active()
         self.invalidateFilter()
@@ -1843,7 +1845,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         ``filters`` is a list of dicts with keys 'key', 'value', 'include'.
         """
         new = [
-            {"key": f["key"], "value": str(f["value"]).lower(), "include": bool(f["include"])}
+            {"key": f["key"], "value": ci_lower(str(f["value"])), "include": bool(f["include"])}
             for f in filters
         ]
         if new == self._quick_filters:
@@ -1885,6 +1887,7 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         end_ts: str | None = None,
         end_inclusive: bool = False,
         linked_lid: str | None = None,
+        source_file: str | None = None,
     ) -> None:
         """
         Show only events that belong to a specific logon session.
@@ -1903,9 +1906,13 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         """
         if logon_id is None and self._session_logon_id is None:
             self._session_linked_lid = None
+            self._session_source = None
             return        # already no session filter: skip the full re-filter
         self._session_logon_id = logon_id
         self._session_computer = computer if logon_id else None
+        # The session's file, for a blank Computer only (GEM5-05).
+        self._session_source = (_os.path.normcase(str(source_file))
+                                if logon_id and source_file and not str(computer or "").strip() else None)
         self._session_linked_lid = (linked_lid or None) if logon_id else None
         self._session_start_ts = start_ts if logon_id and start_ts else None
         self._session_end_ts = end_ts if logon_id and end_ts else None
@@ -1942,6 +1949,10 @@ class EventFilterProxyModel(QSortFilterProxyModel):
     def get_session_filter_end_inclusive(self) -> bool:
         """Return whether the active session end boundary is inclusive."""
         return self._session_end_inclusive
+
+    def get_session_filter_source(self) -> str | None:
+        """The file a blank-Computer session is scoped to, or None."""
+        return self._session_source
 
     def get_session_linked_lid(self) -> str | None:
         """Return the active sibling split-token session's LogonId, or None."""
@@ -2083,14 +2094,14 @@ class EventFilterProxyModel(QSortFilterProxyModel):
                 elif key == "timestamp_hour":
                     ev_val = display_hour(ev.get("timestamp", ""))
                 elif key.startswith("custom:"):
-                    ev_val = custom_value(ev, int(key[7:])).lower()
+                    ev_val = ci_lower(custom_value(ev, int(key[7:])))
                 elif key == "log":
-                    ev_val = str(ev.get("log") or ev.get("channel", "")).lower()
+                    ev_val = ci_lower(str(ev.get("log") or ev.get("channel", "")))
                 else:
                     # A missing value (None) is "", not the text "none", as in
                     # Juggernaut's SQL (Gemini audit 3-14).
                     _qv = ev.get(key)
-                    ev_val = ("" if _qv is None else str(_qv)).lower()
+                    ev_val = ci_lower("" if _qv is None else str(_qv))
                 if ev_val in excl_set:
                     return False
         if self._quick_includes:
@@ -2100,14 +2111,14 @@ class EventFilterProxyModel(QSortFilterProxyModel):
                 elif key == "timestamp_hour":
                     ev_val = display_hour(ev.get("timestamp", ""))
                 elif key.startswith("custom:"):
-                    ev_val = custom_value(ev, int(key[7:])).lower()
+                    ev_val = ci_lower(custom_value(ev, int(key[7:])))
                 elif key == "log":
-                    ev_val = str(ev.get("log") or ev.get("channel", "")).lower()
+                    ev_val = ci_lower(str(ev.get("log") or ev.get("channel", "")))
                 else:
                     # A missing value (None) is "", not the text "none", as in
                     # Juggernaut's SQL (Gemini audit 3-14).
                     _qv = ev.get(key)
-                    ev_val = ("" if _qv is None else str(_qv)).lower()
+                    ev_val = ci_lower("" if _qv is None else str(_qv))
                 if ev_val not in incl_set:
                     return False
 
@@ -2122,16 +2133,23 @@ class EventFilterProxyModel(QSortFilterProxyModel):
                 from evtx_tool.analysis.host_power import host_key as _hk
                 if _hk(ev.get("computer") or "") != _hk(self._session_computer):
                     return False
+            if self._session_source is not None:
+                # A blank Computer is one host per file, as the session
+                # browser builds it: two files' sessions mixed (GEM5-05).
+                if _os.path.normcase(str(ev.get("source_file") or ev.get("_source_file") or "")) \
+                        != self._session_source:
+                    return False
             ed = ev.get("event_data", {}) or {}
             # Check both fields independently — an event belongs to the session
-            # if EITHER TargetLogonId OR SubjectLogonId matches.
-            target_lid  = str(ed.get("TargetLogonId",  "") or "").strip()
-            subject_lid = str(ed.get("SubjectLogonId", "") or "").strip()
-            sysmon_lid  = str(ed.get("LogonId", "") or "").strip()     # Sysmon (GEM4-17)
-            _ids = (target_lid, subject_lid, sysmon_lid)
+            # if EITHER TargetLogonId OR SubjectLogonId matches.  As numbers,
+            # as the session browser pairs them: "0xABC" and Sysmon's
+            # "0x0000000000000abc" are "0xabc" (Gemini audit 5, GEM5-05).
+            from evtx_tool.analysis.logon_sessions import lid_key as _lk
+            _ids = {_lk(ed.get(k)) for k in ("TargetLogonId", "SubjectLogonId", "LogonId")   # Sysmon (GEM4-17)
+                    if str(ed.get(k) or "").strip()}
             lids_match = (
-                self._session_logon_id in _ids
-                or bool(self._session_linked_lid and self._session_linked_lid in _ids)
+                _lk(self._session_logon_id) in _ids
+                or bool(self._session_linked_lid and _lk(self._session_linked_lid) in _ids)
             )
             if not lids_match:
                 return False
@@ -2157,7 +2175,9 @@ class EventFilterProxyModel(QSortFilterProxyModel):
         No string lowering, regex compilation, or timestamp parsing happens
         here — all of that was done once in ``set_advanced_filter()``.
         """
-        _low = (lambda s: s) if self._adv_case_sensitive else str.lower
+        # ci_lower as the needles were lowered (GEM5-01: str.lower made an
+        # exact "İ" value match nothing).
+        _low = (lambda s: s) if self._adv_case_sensitive else ci_lower
 
         # ── Event types / levels ────────────────────────────────────────────
         # Standard ETW levels are stored in level_name ("Critical", "Error", …).

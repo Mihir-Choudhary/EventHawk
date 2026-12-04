@@ -30,6 +30,16 @@ def lid_key(raw) -> str:
     return t
 
 
+def lid_key_sql(expr: str) -> str:
+    """DuckDB SQL giving lid_key of the text *expr* (GEM5-05: the
+    Juggernaut session filter compared the raw text)."""
+    t = f"lower(trim(coalesce({expr}, '')))"
+    return (f"(CASE WHEN {t} LIKE '0x%' AND regexp_full_match(substr({t}, 3), '[0-9a-f]+') "
+            f"THEN '0x' || coalesce(nullif(ltrim(substr({t}, 3), '0'), ''), '0') "
+            f"WHEN regexp_full_match({t}, '[0-9]+') AND TRY_CAST({t} AS UBIGINT) IS NOT NULL "
+            f"THEN printf('0x%x', TRY_CAST({t} AS UBIGINT)) ELSE {t} END)")
+
+
 def _before_within(a: dict, b: dict, secs: float) -> bool:
     """Event *a* is at most *secs* seconds before (or at) event *b*."""
     from evtx_tool.core.time_window import parse_event_ts

@@ -26,6 +26,21 @@ from PySide6.QtWidgets import (
 
 from sentinel.gui.widgets import TIER_COLORS, TIER_TEXT_COLORS, section_label
 
+
+class _ScoreItem(QTableWidgetItem):
+    """A score cell that sorts as a number ("10.2" after "9.5", GEM5-22).
+    Not super().__lt__ from the override: it dispatches back here."""
+
+    def __init__(self, text: str, value: float) -> None:
+        super().__init__(text)
+        self._value = value
+
+    def __lt__(self, other):
+        ov = getattr(other, "_value", None)
+        if ov is None:
+            return self.text() < other.text()
+        return self._value < ov
+
 _TIER4_BG = QColor("#3d0000")
 _TIER4_FG = QColor("#ff6b6b")
 _TIER3_BG = QColor("#3d2800")
@@ -81,6 +96,8 @@ class ResultsTab(QWidget):
         self._t3_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self._t3_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self._t3_table.setAlternatingRowColors(True)
+        # Sortable by any column, as the Tier 4 tree (Gemini audit 5, GEM5-22).
+        self._t3_table.setSortingEnabled(True)
         t3_layout.addWidget(self._t3_table)
 
         splitter.addWidget(t3_widget)
@@ -170,12 +187,16 @@ class ResultsTab(QWidget):
                 if ev.justification_text:
                     detail_text += f" | {ev.justification_text}"
                 detail.setText(0, detail_text)
+                # The command line is cut to 200 characters in the row: the
+                # whole of it, and the row, are in the tooltip (GEM5-22).
+                detail.setToolTip(0, detail_text.replace(f"CMD: {cmdline_display} |", f"CMD: {raw.cmdline} |", 1))
                 # The window's own text colour: #cccccc was 1.3:1 on the light
                 # theme (Gemini audit 14-01).
 
             tech_item.setExpanded(True)
 
     def _populate_tier3(self, events: list) -> None:
+        self._t3_table.setSortingEnabled(False)       # rows land where they are put
         self._t3_table.setRowCount(len(events))
         for row, ev in enumerate(sorted(events, key=lambda e: e.composite, reverse=True)):
             raw = ev.raw
@@ -191,10 +212,12 @@ class ResultsTab(QWidget):
                 ev.justification_text,
             ]
             for col, text in enumerate(items):
-                item = QTableWidgetItem(text)
+                item = _ScoreItem(text, float(ev.composite)) if col == 0 else QTableWidgetItem(text)
                 item.setForeground(_TIER3_FG)
                 item.setBackground(_TIER3_BG)
                 self._t3_table.setItem(row, col, item)
+        self._t3_table.setSortingEnabled(True)
+        self._t3_table.sortItems(0, Qt.SortOrder.DescendingOrder)
 
     def clear(self) -> None:
         self._t4_tree.clear()

@@ -55,7 +55,13 @@ def make_evtx(path, chunks):
             blk = bytearray(_CHUNK_SIZE)
             if c is not None:
                 blk[0:8] = _CHUNK_MAGIC
-                struct.pack_into("<QQQQ", blk, 8, *c)
+                struct.pack_into("<QQQQ", blk, 8, *c[:4])
+                if len(c) < 5 or c[4]:
+                    # A chunk that holds records: its free-space offset past
+                    # the header and a record at the data start, as on disk.
+                    if c[2] != _U64_SENTINEL and c[3] != _U64_SENTINEL:
+                        struct.pack_into("<I", blk, 0x30, 0x400)
+                        blk[0x200:0x204] = b"\x2a\x2a\x00\x00"
             fh.write(blk)
     return path
 
@@ -91,6 +97,17 @@ def main() -> int:
     check("two contiguous 100-record chunks expect 200",
           exp3 == 200, f"expected={exp3}")
     check("both chunks are valid", len(i3["valid"]) == 2, str(i3["valid"]))
+
+    print("\n=== 3b. a record range over an empty record area holds no record ===")
+    # User, 2026-12-04: 268 logs of one machine each reported "1 record
+    # declared in chunk headers was not parsed" -- channels never written to,
+    # whose chunk declares record 1 over an empty record area.
+    p3b = make_evtx(os.path.join(tmp, "declared-empty.evtx"), [(1, 1, 1, 1, False)])
+    exp3b, _ = expected_record_count(p3b)
+    check("a chunk declaring record 1 with no record data expects 0, not 1", exp3b == 0, f"expected={exp3b}")
+    p3c = make_evtx(os.path.join(tmp, "declared-one.evtx"), [(1, 1, 1, 1)])
+    check("the same chunk holding its record still expects 1", expected_record_count(p3c)[0] == 1,
+          f"expected={expected_record_count(p3c)[0]}")
 
     print("\n=== 4. genuinely damaged headers are still reported ===")
     p4 = make_evtx(os.path.join(tmp, "damaged.evtx"), [(1, 1, 100, 50)])

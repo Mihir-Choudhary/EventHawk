@@ -30,10 +30,10 @@ def sy(eid, s, rid, **ed):
             "event_data": ed}
 
 
-def kinds(evs, with_start):
+def kinds(evs, with_start, no_index=False):
     from evtx_tool.analysis import process_index as P
     from evtx_tool.analysis.net_provenance import build
-    idx = P.build(evs)
+    idx = None if no_index else P.build(evs)
     res = build(idx, evs)
     rows = res.rows if hasattr(res, "rows") else res.get("rows", [])
     return sorted({str(getattr(r, "match", "")) for r in rows})
@@ -54,6 +54,21 @@ def main() -> int:
     c2 = dict(c, record_id=4, event_data=dict(c["event_data"], ProcessId="901"))
     k = kinds([q, c2], False)
     check("GEM4-65: no start, different PIDs: still process-unknown", "process-unknown" in k, k)
+    # Gemini audit 5, GEM5-08: one PID, two different (non-null) ProcessGuids,
+    # no start in the logs: two processes, not "same-process-inferred".  With
+    # the process index each GUID is a node and this already held; without
+    # one (no index) the PID rule linked them.
+    G1, G2 = "{11111111-0000-0000-0000-000000000001}", "{22222222-0000-0000-0000-000000000002}"
+    qg = dict(q, record_id=5, event_data=dict(q["event_data"], ProcessGuid=G1, Image=r"C:\x\curl.exe"))
+    cg = dict(c, record_id=6, event_data=dict(c["event_data"], ProcessGuid=G2, Image=r"C:\x\svchost.exe"))
+    for no_index in (False, True):
+        k = kinds([qg, cg], False, no_index)
+        check(f"GEM5-08: no start, one PID, different GUIDs{' (no process index)' if no_index else ''}: "
+              "other-process, not same-process-inferred", "other-process" in k and "same-process-inferred" not in k, k)
+    cs = dict(cg, event_data=dict(cg["event_data"], ProcessGuid=G1, Image=r"C:\x\curl.exe"))
+    k = kinds([qg, cs], False)
+    check("GEM5-08 control: no start, one PID, the same GUID: still linked", "process-unknown" not in k
+          and "other-process" not in k, k)
     ok = sum(1 for _, c3 in CHECKS if c3)
     print(f"\n{ok}/{len(CHECKS)} checks passed")
     return 0 if ok == len(CHECKS) else 1

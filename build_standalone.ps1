@@ -106,9 +106,15 @@ Copy-Item "$repo\evtx_tool\resources\images\eventhawk_logo.ico" "$dst\EventHawk.
 # created profiles\ there (Gemini audit 4, GEM4-123).  The caller's folder is
 # passed on, so relative paths given to it still mean what they said (GEM4-91).
 "@echo off`r`nset ""EVENTHAWK_CALLER_CWD=%CD%""`r`nstart """" /D ""%~dp0."" ""%~dp0pythonw.exe"" ""%~dp0eventhawk_gui.py"" %*" | Set-Content "$dst\EventHawk.cmd" -Encoding ascii
+# The documented EventHawk.exe: a default run (-Launcher "") shipped none
+# (Gemini audit 4, GEM4-124).  The launcher built earlier in dist\ is used when
+# none is named; with neither, the build says so (EventHawk.cmd still starts it).
+if (-not $Launcher -and (Test-Path "$repo\dist\EventHawk.exe")) { $Launcher = "$repo\dist\EventHawk.exe" }
 if ($Launcher) {
     if (-not (Test-Path $Launcher)) { throw "launcher not found: $Launcher" }
     Copy-Item $Launcher "$dst\EventHawk.exe" -Force
+} else {
+    Write-Warning "No EventHawk.exe launcher (build launcher.py into dist\EventHawk.exe or pass -Launcher): the portable folder starts with EventHawk.cmd only."
 }
 
 # 4 ── trim dead weight (keep every FEATURE + every dist-info) --------------
@@ -139,6 +145,11 @@ if (Test-Path "$ps6\resources") { Get-ChildItem "$ps6\resources" -File | Where-O
     ForEach-Object { Remove-Item "$ps6\plugins\$_" -Recurse -Force -ErrorAction SilentlyContinue }
 'arrow_flight.dll','arrow_substrait.dll','arrow_python_flight.dll','gandiva.dll' | ForEach-Object {
     Remove-Item "$sp\pyarrow\$_" -Force -ErrorAction SilentlyContinue }
+# Plugins and modules that import a trimmed DLL can never load: removed, so the
+# release holds no file with a dangling import (GEM4-124).  Fails the build if
+# an essential one (the Windows platform plugin, PyArrow's core) is affected.
+& "$dst\python.exe" "$repo\build_prune_imports.py" "$dst"
+if ($LASTEXITCODE -ne 0) { throw "pruning files with trimmed imports failed" }
 
 # Final ._pth: isolated (no `import site`) so the DEPLOYED app never reads the
 # end user's global packages either.

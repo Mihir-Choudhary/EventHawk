@@ -40,6 +40,15 @@ class _ProcEntry:
     ppid: int = 0          # the parent PID: Security logs walk on it (10-14)
 
 
+_SPOOFED = "<spoofed parent: "
+
+
+def _spoofed_name(ev) -> str:
+    """The claimed parent of a PPID_MISMATCH process, named as the scorer
+    names it (engine.scored_parent)."""
+    return f"{_SPOOFED}{normalize_procname(ev.parent_name) or 'unknown'}>"
+
+
 class LineageTracker:
     """
     Stateful per-host, per-analysis-run tracker.  Feed events in timestamp order.
@@ -109,6 +118,9 @@ class LineageTracker:
             if entry.create_time > below or (entry.exit_time is not None and entry.exit_time < below):
                 break
             visited.add(id(entry))
+            if entry.parent_name.startswith(_SPOOFED):
+                chain.append(entry.parent_name)     # unknown above here (GEM5-03)
+                break
             gp_norm = normalize_procname(entry.parent_name)
             if not gp_norm:
                 break
@@ -170,11 +182,15 @@ class LineageTracker:
             guid=ev.process_guid,
             parent_guid=ev.parent_guid,  # B26: store for ancestry chain walk
             create_time=ev.timestamp,
-            # A parent flagged PPID_MISMATCH is a claim, not a parent: kept as
-            # unknown, so the ancestry walk of this process's children stops
-            # here.  The spoofed name went into every grandchild's chain and
-            # matched the baseline (VAL4-11: depth score 0.0 instead of 0.333).
-            parent_name="" if "PPID_MISMATCH" in ev.flags else (resolved_parent_name or ev.parent_name),
+            # A parent flagged PPID_MISMATCH is a claim, not a parent: kept
+            # under the scorer's "<spoofed parent: ...>" name, a level no
+            # baseline holds, where the ancestry walk of this process's
+            # children stops.  The spoofed name went into every grandchild's
+            # chain and matched the baseline (VAL4-11); stopping with no level
+            # left the chain one short, still a full match (Gemini audit 5,
+            # GEM5-03: depth score 0.0 instead of 0.333).
+            parent_name=(_spoofed_name(ev) if "PPID_MISMATCH" in ev.flags
+                         else (resolved_parent_name or ev.parent_name)),
             ppid=ev.ppid,
         )
         if ev.process_guid:

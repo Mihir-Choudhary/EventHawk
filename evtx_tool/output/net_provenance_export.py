@@ -31,6 +31,9 @@ def _resolved_text(r) -> str:
         parts = str(tok).split()
         if len(parts) >= 3 and parts[0].lower() == "type:":
             return f"{_RR_NAMES.get(parts[1], 'type ' + parts[1])} {parts[-1]}"
+        if len(parts) >= 2 and parts[0].lower().startswith("type:") and parts[0][5:].isdigit():
+            n = parts[0][5:]                                   # "type:2 host", no space (GEM5-13)
+            return f"{_RR_NAMES.get(n, 'type ' + n)} {parts[-1]}"
         return str(tok)
     return "; ".join(list(r.answers) + [f"CNAME {c}" for c in r.cnames] + [_lbl(u) for u in r.unknown])
 

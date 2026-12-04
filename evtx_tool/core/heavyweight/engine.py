@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import atexit
 import binascii
+import gc
 import io
 import itertools
 import logging
@@ -164,6 +165,25 @@ _SEARCH_TEXT_EXPR = (
 )
 
 BATCH_SIZE         = 50_000   # rows accumulated in consumer before one Parquet write (controls shard size)
+# Under memory pressure the accumulator is written once it holds this many
+# rows instead of BATCH_SIZE: Juggernaut had no memory check at all (Normal
+# mode pauses; Gemini audit 4, GEM4-28).
+PRESSURE_FLUSH_ROWS = 2_000
+RAM_PRESSURE_PCT    = 90.0    # as the Normal engine's ResourceMonitor
+_mem_check = {"t": 0.0, "pressed": False}
+
+
+def _memory_pressed() -> bool:
+    """System RAM above RAM_PRESSURE_PCT, read at most once a second."""
+    now = time.monotonic()
+    if now - _mem_check["t"] >= 1.0:
+        _mem_check["t"] = now
+        try:
+            import psutil
+            _mem_check["pressed"] = psutil.virtual_memory().percent > RAM_PRESSURE_PCT
+        except Exception:                                   # noqa: BLE001
+            _mem_check["pressed"] = False
+    return _mem_check["pressed"]
 _WORKER_PUSH_SIZE  =  5_000   # rows per queue message from each worker (controls in-flight RAM)
 
 _LEVEL_MAP = {0: "Information", 1: "Critical", 2: "Error", 3: "Warning",   # 0: as Event Viewer
@@ -1309,6 +1329,7 @@ class HeavyweightEngine:
         # is itself a forensic finding and must never be silent.
         parse_stats: dict[str, dict] = {}
         write_lost_rows = 0   # rows dropped because a Parquet shard failed to write
+        pressure_noted = False   # the memory-pressure note, once (GEM4-28)
 
         def _flush_shard():
             nonlocal shard_idx, write_lost_rows
@@ -1382,6 +1403,16 @@ class HeavyweightEngine:
                     total_events += len(data)
 
                     # Flush when accumulator is large enough for a good Parquet shard
+                    if len(accum_rows) >= PRESSURE_FLUSH_ROWS and len(accum_rows) < BATCH_SIZE \
+                            and _memory_pressed():
+                        # Memory is short: write what is held now (smaller
+                        # shards), and say so once (GEM4-28).
+                        if not pressure_noted:
+                            pressure_noted = True
+                            logger.warning("Memory pressure: writing Parquet shards early (smaller shards) "
+                                           "to keep the parse's memory down")
+                        _flush_shard()
+                        gc.collect()
                     if len(accum_rows) >= BATCH_SIZE:
                         _flush_shard()
 

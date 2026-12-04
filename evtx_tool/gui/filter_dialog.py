@@ -1315,6 +1315,28 @@ class FilterDialog(QDialog):
     # JUGGERNAUT MODE — disable widgets whose backend can't honour them
     # =====================================================================
 
+    def _re2_problem(self, pattern: str) -> "str | None":
+        """In Juggernaut mode, why DuckDB's regex engine (RE2) refuses *pattern*,
+        or None.  A Python-valid lookaround or backreference passed the check,
+        the query then failed and the view showed every row (Gemini audit 5,
+        GEM5-09)."""
+        if not self._juggernaut_mode:
+            return None
+        try:
+            import duckdb
+        except ImportError:
+            return None
+        con = duckdb.connect()
+        try:
+            con.execute("SELECT regexp_matches('', ?)", [pattern]).fetchall()
+            return None
+        except Exception as exc:                                    # noqa: BLE001
+            why = str(exc).split("Error:", 1)[-1].strip()
+            return (f"Juggernaut mode's regular expressions (RE2) do not support this pattern — {why}.\n"
+                    "Lookarounds such as (?= and (?! and backreferences such as \\1 are not available there.")
+        finally:
+            con.close()
+
     def _validate_inputs(self) -> list[str]:
         """Return a list of human-readable error messages.
 
@@ -1377,6 +1399,10 @@ class FilterDialog(QDialog):
                     f"Uncheck 'RegExp' for a literal substring match, "
                     f"or fix the pattern."
                 )
+            else:
+                _re2 = self._re2_problem(text_expr)
+                if _re2:
+                    errors.append(f"Text: {_re2}")
 
         # ── Custom conditions with regex / numeric operators ──────────────
         for row in range(self._tbl_conditions.rowCount()):
@@ -1399,6 +1425,10 @@ class FilterDialog(QDialog):
                         f"Condition #{row + 1} ({name_text} regex): "
                         f"invalid regular expression — {exc}."
                     )
+                else:
+                    _re2 = self._re2_problem(val_text)
+                    if _re2:
+                        errors.append(f"Condition #{row + 1} ({name_text} regex): {_re2}")
             elif op_text in ("greater than", "less than"):
                 # DuckDB uses TRY_CAST so the query won't crash, but a
                 # non-numeric value silently matches zero rows — warn the user.

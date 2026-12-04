@@ -352,6 +352,9 @@ class EngineState:
     # never reached the analyst.  Anything not listed here is treated as an
     # integrity finding and shown, so a NEW warning fails loud, not silent.
     benign_warnings: list[str] = field(default_factory=list)
+    # The same findings per log, for the table the window shows: (path,
+    # records not recovered as text, what happened).
+    file_problems: list = field(default_factory=list)
     # One outcome per input file (path, size, records, skipped, cut, error), so
     # data coverage can name a file that loaded nothing or failed -- Juggernaut
     # keeps the same in its parse stats.
@@ -385,6 +388,11 @@ class EngineState:
             self.warnings = self.warnings + [msg]
             if benign:
                 self.benign_warnings = self.benign_warnings + [msg]
+
+    def append_problem(self, path: str, not_recovered: str, what: str) -> None:
+        """One row of the damaged-logs table (the warning text says it too)."""
+        with self._lock:
+            self.file_problems = self.file_problems + [(path, not_recovered, what)]
 
     def snapshot(self) -> dict:
         """Return a plain dict copy (for TUI reads)."""
@@ -838,6 +846,12 @@ class ProcessingEngine:
                 f"{_fname}: parse aborted mid-file ({_stream_err}){_recovered}"
             )
             self.state.append_warning(_msg)
+            self.state.append_problem(
+                filepath,
+                (f"{_salvage_unrec:,} damaged chunk(s)" if _salvage_unrec
+                 else ("none (all recovered)" if _salvaged else "unknown")),
+                "damaged chunk: reading stopped there"
+                + (f"; {_salvaged:,} record(s) recovered from the intact chunks" if _salvaged else ""))
             logger.warning("Parse integrity: %s", _msg)
         if _missing_exp:
             _msg2 = (
@@ -846,6 +860,9 @@ class ProcessingEngine:
                 f"skipped silently) — see Missing Record IDs for the exact gaps"
             )
             self.state.append_warning(_msg2)
+            self.state.append_problem(filepath, f"{_missing_exp:,} record(s)",
+                                      "damaged records: the log declares them but they cannot be read "
+                                      "(see Missing Record IDs)")
             logger.warning("Parse integrity: %s", _msg2)
         if skipped_rec:
             # A skipped-record count is itself a forensic finding — never silent.
@@ -854,6 +871,7 @@ class ProcessingEngine:
                 f"{skipped_rec} record(s) could not be parsed and were skipped"
             )
             self.state.append_warning(_msg)
+            self.state.append_problem(filepath, f"{skipped_rec:,} record(s)", "records that cannot be decoded")
             logger.warning("Parse integrity: %s", _msg)
 
         with self._events_lock:

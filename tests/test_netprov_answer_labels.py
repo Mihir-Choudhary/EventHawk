@@ -29,6 +29,11 @@ def main() -> int:
     check("CNAME labelled", "CNAME alias.example" in txt, txt)
     check("NS and SRV labelled", "NS ns1.example" in txt and "SRV srv.example" in txt, txt)
     check("an unknown type keeps its number", "type 99 odd" in txt, txt)
+    # written with no space after "type:" (the form GEM5-13 found)
+    qr = parse_query_results("type:6 soa.example;type:2 ns2.example")
+    txt = _resolved_text(SimpleNamespace(answers=qr.ips, cnames=qr.cnames, unknown=qr.unknown))
+    check("'type:6' / 'type:2' (no space) are labelled SOA / NS", "SOA soa.example" in txt and "NS ns2.example" in txt,
+          txt)
     ok = sum(1 for _, c in CHECKS if c)
     print(f"\n{ok}/{len(CHECKS)} checks passed")
     return 0 if ok == len(CHECKS) else 1

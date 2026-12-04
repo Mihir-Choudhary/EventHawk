@@ -13,9 +13,10 @@ from PySide6.QtWidgets import QLayout, QSizePolicy
 
 
 class FlowLayout(QLayout):
-    def __init__(self, parent=None, spacing: int = 6) -> None:
+    def __init__(self, parent=None, spacing: int = 6, one_row: bool = False) -> None:
         super().__init__(parent)
         self._items: list = []
+        self._one_row = one_row          # prefer one line (a header's buttons, GEM5-14)
         self.setSpacing(spacing)
         self.setContentsMargins(0, 0, 0, 0)
 
@@ -45,6 +46,12 @@ class FlowLayout(QLayout):
         self._do_layout(rect, apply=True)
 
     def sizeHint(self) -> QSize:                           # noqa: N802
+        if self._one_row:
+            # Preferred: every item on one line; it wraps only when squeezed.
+            hints = [it.sizeHint() for it in self._items]
+            m = self.contentsMargins()
+            w = sum(h.width() for h in hints) + self.spacing() * max(0, len(hints) - 1)
+            return QSize(w + m.left() + m.right(), max((h.height() for h in hints), default=0) + m.top() + m.bottom())
         return self.minimumSize()
 
     def minimumSize(self) -> QSize:                        # noqa: N802

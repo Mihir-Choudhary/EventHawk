@@ -1225,7 +1225,13 @@ class ColumnFilterPopup(QDialog):
             self._tree_pre_search = None
 
         self._refresh_all_groups()
-        if text_lower:
+        if text_lower and self._is_date_tree:
+            # Down to the days, not into them: expanding a day loads its
+            # hours, one query each -- a search over N days ran N hour
+            # queries on the GUI thread (Gemini audit 5, GEM5-29).
+            # (All = 0, year = 1, month = 2.)
+            self._tree.expandToDepth(2)
+        elif text_lower:
             self._tree.expandAll()
         else:
             self._tree.collapseAll()
@@ -1575,7 +1581,15 @@ class ColumnFilterPopup(QDialog):
         if self._is_date_tree and any(
                 p._item.checkState(0) == Qt.CheckState.PartiallyChecked
                 for p in self._checkboxes):
-            checked, unchecked, keep_unknown = self._hour_selection()
+            checked, unchecked, keep_unknown, drop_unknown = self._hour_selection()
+            if drop_unknown and not keep_unknown and checked:
+                # An unticked row that is not a real date has no hours to name
+                # in an exclusion: only the ticked hours, included, leave it
+                # out.  An exclusion kept it in view and ticked on reopen
+                # (Gemini audit 5, GEM5-26).
+                self.filterApplied.emit(self._col, "include", checked)
+                self.accept()
+                return
         else:
             for chk in self._checkboxes:
                 val = chk.property("filter_value")
@@ -1630,20 +1644,23 @@ class ColumnFilterPopup(QDialog):
             self.filterApplied.emit(self._col, "exclude", unchecked)
         self.accept()
 
-    def _hour_selection(self) -> "tuple[list[str], list[str], bool]":
-        """(ticked, unticked, keep_unknown) at hour level: ``"YYYY-MM-DD HH"``.
+    def _hour_selection(self) -> "tuple[list[str], list[str], bool, bool]":
+        """(ticked, unticked, keep_unknown, drop_unknown) at hour level:
+        ``"YYYY-MM-DD HH"``.
 
         Used when some day is only partly ticked.  A whole day stands for its
         24 hours; a day whose hours are loaded contributes them one by one.
-        keep_unknown is True when a ticked row is not a real date.
+        keep_unknown is True when a ticked row is not a real date,
+        drop_unknown when an unticked one is.
         """
         checked: list[str] = []
         unchecked: list[str] = []
-        keep_unknown = False
+        keep_unknown = drop_unknown = False
         for proxy in self._checkboxes:
             item, day = proxy._item, str(proxy.property("filter_value") or "")
             if self._split_date(day) is None:
                 keep_unknown = keep_unknown or proxy.isChecked()
+                drop_unknown = drop_unknown or not proxy.isChecked()
                 continue
             if item.childCount():
                 for i in range(item.childCount()):
@@ -1653,7 +1670,7 @@ class ColumnFilterPopup(QDialog):
             else:
                 (checked if proxy.isChecked() else unchecked).extend(
                     f"{day} {h:02d}" for h in range(24))
-        return checked, unchecked, keep_unknown
+        return checked, unchecked, keep_unknown, drop_unknown
 
     def _emit_sort(self, order: Qt.SortOrder) -> None:
         """Emit sortRequested and close the popup without changing filter state."""
@@ -3062,6 +3079,10 @@ class _LogonSessionDialog(QDialog):
         QMessageBox.information(self, "Export Complete", f"Saved {n} session(s) to:\n{path}")
 
     # ── Interaction ───────────────────────────────────────────────────────
+
+    def refresh_precision(self, digits: int) -> None:
+        """View > Timestamp Precision changed: re-draw the times (GEM5-21)."""
+        self._apply_display_filters()
 
     def _apply_display_filters(self, *_) -> None:
         """Re-filter the session table applying both the search bar and the
@@ -4537,6 +4558,10 @@ class _WifiHistoryDialog(QDialog):
         return conn, disc, dur
 
     # ── Filtering / summary ───────────────────────────────────────────────
+
+    def refresh_precision(self, digits: int) -> None:
+        """View > Timestamp Precision changed: re-draw the times (GEM5-21)."""
+        self._apply_display_filters()
 
     def _apply_display_filters(self, *_) -> None:
         t           = self._search_edit.text().strip().lower()
@@ -6274,6 +6299,10 @@ class _RemoteAssistanceDialog(QDialog):
         root.addLayout(brow)
 
     # ── Display logic ──────────────────────────────────────────────────────
+
+    def refresh_precision(self, digits: int) -> None:
+        """View > Timestamp Precision changed: re-draw the times (GEM5-21)."""
+        self._apply_display_filters()
 
     def _apply_display_filters(self) -> None:
         type_flt   = self._cmb_type.currentText()   if hasattr(self, "_cmb_type")   else "All Types"
@@ -9226,6 +9255,98 @@ class _DropOverlay(QWidget):
         p.end()
 
 
+DAMAGED_LOGS_TITLE = "Damaged or Unreadable Logs"
+
+
+class _DamagedLogsDialog(QDialog):
+    """The logs that did not fully load, as a table: the log, what of it could
+    not be recovered, and what happened.  It was a wall of text titled "Parse
+    Integrity Warning", which read as a fault of the parser; the faults are in
+    the logs (damaged records or chunks, files that cannot be opened).  The log
+    file holding every detail opens from the link (user, 2026-12-04)."""
+
+    def __init__(self, parent, title: str, rows: list, note: str = "", log_path: str = "") -> None:
+        super().__init__(parent)
+        from html import escape as _esc
+        from PySide6.QtWidgets import QTableWidgetItem
+        self.setWindowTitle(title)
+        self.resize(980, 520)
+        lay = QVBoxLayout(self)
+        n = len({r[0] for r in rows})
+        intro = QLabel(f"{n:,} log{'s are' if n != 1 else ' is'} damaged or could not be read. The records shown "
+                       "as not recovered are missing from the results; everything else in these logs was read.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        self.table = QTableWidget(len(rows), 3, self)
+        self.table.setHorizontalHeaderLabels(["Log", "Not recovered", "What happened"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setWordWrap(False)                 # one line a log; the whole text in the tooltip
+        self.table.setAlternatingRowColors(True)
+        for r, row in enumerate(rows):
+            name, lost, what = row[0], row[1], row[2]
+            full = row[3] if len(row) > 3 else name
+            for c, text in enumerate((name, lost, what)):
+                it = QTableWidgetItem(str(text))
+                it.setToolTip(str(full) if c == 0 else str(text))
+                self.table.setItem(r, c, it)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(0, 360)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setSortingEnabled(True)
+        self.table.sortItems(0, Qt.SortOrder.AscendingOrder)
+        lay.addWidget(self.table, 1)
+        if note.strip():
+            nl = QLabel(note.strip())
+            nl.setWordWrap(True)
+            lay.addWidget(nl)
+        self.log_path = log_path
+        if log_path:
+            from PySide6.QtCore import QUrl
+            link = QLabel(f'Every detail is in the log file: <a href="{_esc(QUrl.fromLocalFile(log_path).toString())}">'
+                          f"{_esc(os.path.normpath(log_path))}</a>")
+            link.setTextFormat(Qt.TextFormat.RichText)
+            link.setWordWrap(True)
+            link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+            link.linkActivated.connect(self._open_log)
+            self.link = link
+            lay.addWidget(link)
+        btns = QHBoxLayout()
+        b_copy = QPushButton("Copy table")
+        b_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.table_text()))
+        b_ok = QPushButton("OK")
+        b_ok.setDefault(True)
+        b_ok.clicked.connect(self.accept)
+        btns.addWidget(b_copy)
+        btns.addStretch()
+        btns.addWidget(b_ok)
+        lay.addLayout(btns)
+
+    def table_text(self) -> str:
+        t = self.table
+        lines = ["\t".join(t.horizontalHeaderItem(c).text() for c in range(t.columnCount()))]
+        for r in range(t.rowCount()):
+            lines.append("\t".join((t.item(r, c).text() if t.item(r, c) else "") for c in range(t.columnCount())))
+        return "\n".join(lines)
+
+    def _open_log(self, *_):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        if not os.path.exists(self.log_path):
+            QMessageBox.information(self, "Log file", f"The log file is not there:\n{self.log_path}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.log_path))
+
+
+def _tactic_title(t) -> str:
+    """A tactic as MITRE spells it: "Command and Control", not .title()'s
+    "Command And Control" (Claude audit 4, L5-19)."""
+    return str(t or "").title().replace(" And ", " and ")
+
+
 def _qt_alive(w) -> bool:
     """True while the Qt object behind *w* still exists (a closed window is deleted)."""
     try:
@@ -10522,7 +10643,8 @@ class MainWindow(QMainWindow):
         from .icons import set_icon
         header = QWidget()
         header.setObjectName("detailHeader")
-        header.setFixedHeight(32)
+        # At least 32 px: fixed, larger text cut the buttons off (GEM5-14).
+        header.setMinimumHeight(32)
         header.setStyleSheet(f"QWidget#detailHeader{{background:{COLORS['bg_panel']};"
                              f"border-bottom:1px solid {COLORS['border']};}}")
         hdr_layout = QHBoxLayout(header)
@@ -10591,14 +10713,30 @@ class MainWindow(QMainWindow):
         set_icon(self._btn_analysis_panel, "sidebar")
         self._btn_analysis_panel.toggled.connect(self._set_analysis_panel_visible)
 
-        hdr_layout.addWidget(lbl)
-        hdr_layout.addStretch()
-        hdr_layout.addWidget(self._btn_analysis_panel)
-        hdr_layout.addWidget(self._btn_bookmark_event)
-        hdr_layout.addWidget(detail_mode)
+        # The title gives way first when the pane is narrow, and the buttons
+        # go to a second line instead of being cut ("Analysi | Bookma | rief"
+        # with the Case dock open, Gemini audit 5, GEM5-14).
+        lbl.setMinimumWidth(0)
+        lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        hdr_layout.addWidget(lbl, 1)
+        from .flow_layout import FlowLayout
+        btns = QWidget(header)
+        btns.setStyleSheet("background:transparent;border:none;")
+        flow = FlowLayout(btns, spacing=6, one_row=True)
+        flow.setContentsMargins(0, 3, 0, 3)
+        flow.addWidget(self._btn_analysis_panel)
+        flow.addWidget(self._btn_bookmark_event)
+        flow.addWidget(detail_mode)
+        _sp = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        _sp.setHeightForWidth(True)
+        btns.setSizePolicy(_sp)
+        hdr_layout.addWidget(btns, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(header)
 
         self._detail_browser = QTextBrowser()
+        # Readable width kept: with its buttons free to wrap, the pane was
+        # squeezed to ~175 px beside the Case dock (GEM5-14).
+        self._detail_browser.setMinimumWidth(240)
         self._detail_browser.setOpenLinks(False)
         self._detail_browser.setPlaceholderText(
             "Select an event to see its description and fields here.")
@@ -10678,12 +10816,14 @@ class MainWindow(QMainWindow):
         self._tbl_attack.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         _atk_hdr = self._tbl_attack.horizontalHeader()
         _atk_hdr.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)  # all cols user-draggable
-        _atk_hdr.setStretchLastSection(False)
-        _atk_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self._tbl_attack.setColumnWidth(0, 160)  # Tactic
-        self._tbl_attack.setColumnWidth(1, 80)   # Events
-        self._tbl_attack.setColumnWidth(2, 200)  # Top Technique
-        self._tbl_attack.setColumnWidth(3, 90)   # TID
+        # Widths from the text they hold, and no stretched column: in a
+        # narrow pane the stretched Top Technique was squeezed to "'echn"
+        # (Gemini audit 5, GEM5-14); now the table scrolls sideways instead.
+        _atk_hdr.setStretchLastSection(True)
+        _fm = self._tbl_attack.fontMetrics()
+        for _c, _sample, _floor in ((0, "Command and Control", 120), (1, "Events", 56),
+                                    (2, "Top Technique", 200), (3, "T1059.001", 80)):
+            self._tbl_attack.setColumnWidth(_c, max(_floor, _fm.horizontalAdvance(_sample) + 28))
         self._tbl_attack.verticalHeader().setVisible(False)
         self._tbl_attack.setShowGrid(False)
         self._tbl_attack.setAlternatingRowColors(True)
@@ -10809,6 +10949,24 @@ class MainWindow(QMainWindow):
         _wrap_summary(self._lbl_chains_summary)
         layout.addWidget(self._lbl_chains_summary)
 
+        # Filter and export (Gemini audit 4, GEM4-108: the tab had neither).
+        frow = QHBoxLayout()
+        self._cmb_chain_sev = QComboBox()
+        self._cmb_chain_sev.addItems(["All severities", "Critical", "High", "Medium", "Low"])
+        self._cmb_chain_sev.setAccessibleName("Chain severity filter")
+        self._cmb_chain_sev.currentIndexChanged.connect(lambda *_: self._apply_chain_filter())
+        self._txt_chain_filter = QLineEdit()
+        self._txt_chain_filter.setPlaceholderText("Filter chains: rule, computer, user, description…")
+        self._txt_chain_filter.setClearButtonEnabled(True)
+        self._txt_chain_filter.textChanged.connect(lambda *_: self._apply_chain_filter())
+        self._btn_chain_export = QPushButton("Export…")
+        self._btn_chain_export.setToolTip("Export the chains shown (after the filter) as CSV or JSON")
+        self._btn_chain_export.clicked.connect(self._on_export_chains)
+        frow.addWidget(self._cmb_chain_sev)
+        frow.addWidget(self._txt_chain_filter, 1)
+        frow.addWidget(self._btn_chain_export)
+        layout.addLayout(frow)
+
         self._tree_chains = QTreeWidget()
         self._tree_chains.setColumnCount(5)
         self._tree_chains.setHeaderLabels(["Severity", "Rule", "Computers", "Events", "First Seen"])
@@ -10926,7 +11084,8 @@ class MainWindow(QMainWindow):
                 "anywhere on this window.\n\nCtrl+O  add files      Ctrl+Shift+O  add a folder")
 
     def _warn_blocking(self, title: str, text: str, *,
-                       icon=None, detail: "str | None" = None) -> None:
+                       icon=None, detail: "str | None" = None,
+                       rows: "list | None" = None, note: str = "") -> None:
         """A modal warning that cannot end up hidden behind the main window.
 
         ``QMessageBox.warning()`` runs a NESTED event loop: until it is
@@ -10943,6 +11102,12 @@ class MainWindow(QMainWindow):
         any blocking warning raised automatically at the end of a long
         operation, where the user may well have switched away.
         """
+        if rows:
+            # The damaged-logs table (*text* says the same, for logs and tests).
+            dlg = _DamagedLogsDialog(self, title, rows, note,
+                                     os.path.join(_log_folder(), "eventhawk_gui.log"))
+            self._exec_on_top(dlg)
+            return
         box = QMessageBox(icon if icon is not None else QMessageBox.Icon.Warning,
                           title, text, QMessageBox.StandardButton.Ok, self)
         if detail:
@@ -10950,7 +11115,7 @@ class MainWindow(QMainWindow):
         self._exec_on_top(box)
 
     @staticmethod
-    def _exec_on_top(box: QMessageBox) -> None:
+    def _exec_on_top(box) -> None:
         """exec() a prepared message box raised and on top (see _warn_blocking);
         for boxes that need their own buttons, e.g. "Open Folder"."""
         box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
@@ -11306,11 +11471,18 @@ class MainWindow(QMainWindow):
             if self._view_mode == "separate":
                 self._events_tab_widget.setTabVisible(0, False)
                 self._update_tree_item_style("__all_events__", is_open=False)
+                self._after_tab_closed()
             return
         for fp, state in list(self._file_tabs.items()):
             if state.table is widget:
                 self._close_file_tab(fp)
+                self._after_tab_closed()
                 return
+
+    def _after_tab_closed(self) -> None:
+        self._update_count_label()
+        if self._no_tab_open():
+            self._set_status("All tabs are closed: open All Events or a file from the list on the left.")
 
     def _on_file_tab_changed(self, index: int) -> None:
         """Handle switching between file tabs."""
@@ -12534,11 +12706,11 @@ class MainWindow(QMainWindow):
         # ── Parse-integrity check: unparsed records must be visible ──────────
         # A skipped-record count is a forensic finding (possible corruption,
         # tampering, or tool limitation) — surface it, never bury it in logs.
-        def _post_warn(title, text):
+        def _post_warn(title, text, **kw):
             # Its text is fixed now; it opens once this load is done and the
             # window-modal wait dialog is closed (GEM4-95), and an early return
             # cannot lose it.
-            QTimer.singleShot(0, lambda: self._warn_blocking(title, text))
+            QTimer.singleShot(0, lambda: self._warn_blocking(title, text, **kw))
         try:
             _stats = getattr(self._hw_worker, "parse_stats", {}) or {}
 
@@ -12578,7 +12750,25 @@ class MainWindow(QMainWindow):
                     bits.append(v["truncation"])
                 return "; ".join(bits)
 
+            def _not_recovered(v: dict) -> str:
+                """What of one log could not be recovered, for the table."""
+                parts = []
+                _recs = (v.get("json_errors", 0) + v.get("extract_errors", 0)
+                         + (v.get("missing_vs_expected") or 0))
+                if _recs:
+                    parts.append(f"{_recs:,} record(s)")
+                if v.get("salvage_unrecoverable"):
+                    parts.append(f"{v['salvage_unrecoverable']:,} damaged chunk(s)")
+                if v.get("open_error"):
+                    parts.append("whole file")
+                if v.get("rows_lost_to_write_failure"):
+                    parts.append(f"{v['rows_lost_to_write_failure']:,} row(s)")
+                if v.get("stream_error") and not (v.get("salvaged") or v.get("salvage_unrecoverable")):
+                    parts.append("rest of the file")
+                return "; ".join(parts) or ("none (all recovered)" if v.get("salvaged") else "unknown")
+
             _problems = []
+            _rows = []
             _labels = unique_display_names(
                 [k for k in _stats if k != "__shard_write_loss__"])
             for k, v in _stats.items():
@@ -12590,6 +12780,8 @@ class MainWindow(QMainWindow):
                     _name = ("[storage]" if k == "__shard_write_loss__"
                              else _labels.get(k, os.path.basename(k)))
                     _problems.append(f"{_name}: {desc}")
+                    _rows.append((_name if k != "__shard_write_loss__" else "EventHawk's Juggernaut store",
+                                  _not_recovered(v), desc, k))
 
             if _problems:
                 from evtx_tool.core.open_errors import explain_open_errors
@@ -12607,9 +12799,13 @@ class MainWindow(QMainWindow):
                 # Shown once this load has finished and the window-modal wait
                 # dialog is gone: it opened over that dialog (Gemini audit 4,
                 # GEM4-95).  Posted, so an early return cannot lose it.
+                _note16 = ((f"{_why}\n\n" if _why else "")
+                           + ("A damaged chunk stops the normal reader; the records of every intact "
+                              "chunk after it are then recovered." if _aborted else ""))
                 _post_warn(
-                    "Parse Integrity Warning",
-                    "Some evidence did NOT fully load — results may be "
+                    DAMAGED_LOGS_TITLE,
+                    rows=_rows, note=_note16,
+                    text="Some evidence did NOT fully load — results may be "
                     "incomplete:\n\n"
                     + "\n".join(_problems[:15])
                     + (f"\n…and {len(_problems) - 15:,} more (see parse_stats.json)"
@@ -13769,16 +13965,15 @@ class MainWindow(QMainWindow):
                 qf["value"] for qf in _col_qfs if qf.get("include", True)
             }
 
-            # Normal mode stores quick-filter values lowercased (they match
-            # case-insensitively): compared as typed, a reopened popup showed
-            # nothing ticked and OK emptied the grid (Gemini audit 4, GEM4-03).
-            # Juggernaut keeps the case.
-            if _qf_src is None:
-                _fold = lambda v: str(v).lower()                      # noqa: E731
-                _included_vals = {_fold(v) for v in _included_vals}
-                _excluded_vals = {_fold(v) for v in _excluded_vals}
-            else:
-                _fold = lambda v: v                                   # noqa: E731
+            # Quick filters match without case in both modes (Normal stores
+            # them lowered, Juggernaut compares lower(col)): compared as typed,
+            # a reopened popup showed nothing ticked and OK emptied the grid
+            # (Gemini audit 4, GEM4-03), and in Juggernaut "host-b" read as
+            # not filtered when "HOST-B" was (Gemini audit 5, GEM5-32).
+            from evtx_tool.core.filters import ci_lower as _cil
+            _fold = lambda v: _cil(str(v))                            # noqa: E731
+            _included_vals = {_fold(v) for v in _included_vals}
+            _excluded_vals = {_fold(v) for v in _excluded_vals}
             if _included_vals:
                 # Include-mode: only checked values are the included ones.
                 for chk in popup._checkboxes:
@@ -14603,14 +14798,31 @@ class MainWindow(QMainWindow):
                 _lines = _pe + _pw
                 from evtx_tool.core.open_errors import explain_open_errors, engine_error_text
                 _why = explain_open_errors(engine_error_text(x) for x in _pe)
+                # One row per log (the engine's per-file findings), and a row
+                # for each file that could not be read at all.
+                _fp = list(getattr(self._worker, "parse_file_problems", []) or [])
+                _lbl = unique_display_names([p for p, *_r in _fp])
+                _rows = [(_lbl.get(p, os.path.basename(p)), lost, what, p) for p, lost, what in _fp]
+                for x in _pe:
+                    _t = engine_error_text(x)
+                    _f, _sep, _rest = _t.partition(": ")
+                    _rows.append((_f if _sep and _f.lower().endswith(".evtx") else "(not named)",
+                                  "whole file", _rest if _sep else _t, _f))
+                # Warnings the engine did not tie to a log stay visible too.
+                _tied = {os.path.basename(p) for p, *_r in _fp}
+                for x in _pw:
+                    if x.split(": ", 1)[0] not in _tied:
+                        _rows.append(("(not named)" if ": " not in x else x.split(": ", 1)[0],
+                                      "unknown", x.split(": ", 1)[-1], ""))
                 self._warn_blocking(
-                    "Parse Integrity Warning",
+                    DAMAGED_LOGS_TITLE,
                     "Some evidence did NOT fully load — results may be "
                     "incomplete:\n\n"
                     + "\n".join(_lines[:15])
                     + (f"\n…and {len(_lines) - 15:,} more (see the log)"
                        if len(_lines) > 15 else "")
                     + (f"\n\n{_why}" if _why else ""),
+                    rows=_rows, note=_why or "",
                 )
         except Exception as _ie:
             # The integrity check failing invisibly is worse than any single
@@ -14853,7 +15065,6 @@ class MainWindow(QMainWindow):
         self._lbl_analysis_progress.setText("")
         self._component_pcts.clear()
 
-    @Slot(object, object, object)
     def _stale_analysis(self) -> bool:
         """True when the signal comes from an analysis run that is no longer
         the current one.  A run stopped by a new parse could still deliver its
@@ -14862,6 +15073,7 @@ class MainWindow(QMainWindow):
         src = self.sender()
         return src is not None and src is not self._analysis_runner and type(src).__name__ == "AnalysisRunner"
 
+    @Slot(object, object, object)       # it was on _stale_analysis, a plain check (GEM5-22)
     def _on_analysis_finished(self, iocs, chains, metadata) -> None:
         if self._stale_analysis():
             return
@@ -15416,6 +15628,9 @@ class MainWindow(QMainWindow):
         if not text:
             if self._quick_search_owned_cfg or not had_cfg:
                 # The Advanced Filter existed only for this search: remove it.
+                # The status said 'Search "x" - 607 events' after Esc cleared
+                # it (Claude audit 4, L7-11).
+                self._say_after("Search removed")
                 self._clear_advanced_filter()
                 return
             cfg = dict(_here)
@@ -15620,7 +15835,17 @@ class MainWindow(QMainWindow):
         except (AttributeError, RuntimeError):
             pass
 
+    def _no_tab_open(self) -> bool:
+        """Every events tab is closed (Separate View lets All Events close)."""
+        tw = getattr(self, "_events_tab_widget", None)
+        return tw is not None and tw.count() > 0 and not any(tw.isTabVisible(i) for i in range(tw.count()))
+
     def _update_count_label_text(self) -> None:
+        # Every tab closed: the grid shows nothing, and the count still said
+        # "130,028 events" (Claude audit 4, L7-11).
+        if self._no_tab_open():
+            self._lbl_count.setText("No tab open")
+            return
         # Bug 5 fix: in Juggernaut Mode read count from hw_model
         if self._hw_model is not None:
             # Per-file tab: show that file's filtered row count, not the global total
@@ -15970,6 +16195,13 @@ class MainWindow(QMainWindow):
         events = self._events
         if not events:
             QMessageBox.information(self, "Logon Sessions", "No events loaded.")
+            return
+        if not any(e.get("event_id") in (4624, 4634, 4647, 4672, 4688) for e in events):
+            # Said as Juggernaut says it; an empty browser opened here
+            # (Gemini audit 5, GEM5-22).
+            QMessageBox.information(
+                self, "Logon Sessions",
+                "No logon events (4624 / 4634 / 4647 / 4672 / 4688) found in the loaded files.")
             return
         # Reuse the existing dialog if it is still alive — avoids rebuilding
         # sessions (O(n) scan) every time the user reopens the browser.
@@ -16979,6 +17211,16 @@ class MainWindow(QMainWindow):
         if not related_keys:
             self._set_status("No events associated with this Remote Assistance session.")
             return
+        # One session filter at a time, said so (Gemini audit 5, GEM5-16): a
+        # logon-session filter left under it kept its banner state and was
+        # orphaned on Clear, and a bookmark filter was replaced silently.
+        if self._hw_model is not None:
+            _had_bm = (not self._ra_filter_active and not getattr(self, "_active_jm_session_keys", None)
+                       and bool(getattr(self._hw_model, "_record_id_where_sql", "")))
+        else:
+            _had_bm = (not self._ra_filter_active
+                       and getattr(self._proxy_model, "_bookmark_key_filter", None) is not None)
+        self._drop_logon_session_filter()
         if self._hw_model is not None:
             self._hw_model.apply_bookmark_filter(related_keys)
             for _fm in self._global_filter_models():
@@ -17011,7 +17253,26 @@ class MainWindow(QMainWindow):
             f"Filtered to {n} event{'s' if n != 1 else ''} "
             f"for {typ} session"
             + (f" starting {ts}" if ts else "")
+            + (" (it replaces the bookmark filter)" if _had_bm else "")
         )
+
+    def _drop_logon_session_filter(self) -> None:
+        """Remove an active logon-session filter before another session-type
+        filter replaces it, and tell the session browser (GEM5-16)."""
+        active = (bool(getattr(self, "_active_jm_session_keys", None)) and not self._ra_filter_active
+                  if self._hw_model is not None else self._proxy_model.has_session_filter())
+        if not active:
+            return
+        if self._hw_model is not None:
+            self._active_jm_session_keys = frozenset()
+        else:
+            self._set_session_filter(None, None)
+        _dlg = getattr(self, "_logon_sessions_dlg", None)
+        if _dlg is not None:
+            try:
+                _dlg.notify_filter_cleared()
+            except RuntimeError:
+                pass
 
     # ── Computer Normalisation browser ─────────────────────────────────────────
 
@@ -17222,6 +17483,7 @@ class MainWindow(QMainWindow):
         """Write the case pack (HTML, PDF, JSON) into *folder*; *done(paths or error)*."""
         from evtx_tool.output.case_sections import export_case_pack
         dock = self._case_dock
+        dock.commit_pending()        # Analyst / Tags still being typed (GEM5-15)
 
         def _go(cov):
             try:
@@ -17787,7 +18049,7 @@ class MainWindow(QMainWindow):
                 busy.dismiss()
             QMessageBox.information(
                 self, "Logon Sessions",
-                "No logon events (4624 / 4634 / 4672 / 4688) found in the loaded files."
+                "No logon events (4624 / 4634 / 4647 / 4672 / 4688) found in the loaded files."
             )
             return
 
@@ -17865,25 +18127,25 @@ class MainWindow(QMainWindow):
             _JM_SESSION_ROW_WARN  = 100_000   # ask before continuing
             _JM_SESSION_ROW_LIMIT = None      # every event (it stopped at 500,000)
 
-            if _linked_lid:
-                _where_parts: list[str] = [
-                    "("
-                    "json_extract_string(event_data_json, '$.TargetLogonId') IN (?, ?) "
-                    "OR json_extract_string(event_data_json, '$.SubjectLogonId') IN (?, ?) "
-                    "OR json_extract_string(event_data_json, '$.LogonId') IN (?, ?)"   # Sysmon (GEM4-17)
-                    ")"
-                ]
-                _params: list[object] = [logon_id, _linked_lid, logon_id, _linked_lid, logon_id, _linked_lid]
-            else:
-                _where_parts = [
-                    "("
-                    "json_extract_string(event_data_json, '$.TargetLogonId') = ? "
-                    "OR json_extract_string(event_data_json, '$.SubjectLogonId') = ? "
-                    "OR json_extract_string(event_data_json, '$.LogonId') = ?"   # Sysmon (GEM4-17)
-                    ")"
-                ]
-                _params = [logon_id, logon_id, logon_id]
+            # LogonIds compared as numbers, as the session browser pairs them
+            # (logon_sessions.lid_key): "0xABC" and Sysmon's
+            # "0x0000000000000abc" are "0xabc" (Gemini audit 5, GEM5-05).
+            from evtx_tool.analysis.logon_sessions import lid_key as _lk, lid_key_sql as _lid_sql
+            _wanted = sorted({_lk(logon_id)} | ({_lk(_linked_lid)} if _linked_lid else set()))
+            _in = ", ".join("?" * len(_wanted))
+            _where_parts: list[str] = [
+                "(" + " OR ".join(
+                    f"{_lid_sql(f'json_extract_string(event_data_json, {path!r})')} IN ({_in})"
+                    for path in ("$.TargetLogonId", "$.SubjectLogonId", "$.LogonId"))   # Sysmon (GEM4-17)
+                + ")"
+            ]
+            _params: list[object] = _wanted * 3
             _host_scope = "computer" in (session_info or {})
+            _src = (session_info or {}).get("source_file") or ""
+            if _host_scope and not str(_computer or "").strip() and _src:
+                # A blank Computer is one host per file (GEM5-05).
+                _where_parts.append("source_file = ?")
+                _params.append(_src)
             # timestamp_utc is stored as TEXT in the shards.  Comparing it with
             # a TIMESTAMP made DuckDB refuse the query ("Cannot compare values
             # of type VARCHAR and type TIMESTAMP") on every session with a time
@@ -18037,6 +18299,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Logon Sessions",
                                         f"No events found for LogonId {logon_id}.")
 
+            # It replaces a remote-access filter on the same layer: that one's
+            # Clear then skipped the session browser (GEM5-16).
+            self._ra_filter_active = False
             # Apply composite-key filter to merged model and all open per-file JM tabs.
             _hw_model.apply_bookmark_filter(composite_keys, empty_shows_nothing=True)
             for _fm in self._global_filter_models():
@@ -18075,6 +18340,10 @@ class MainWindow(QMainWindow):
 
     def _set_session_filter_impl(self, logon_id: str | None, session_info: dict | None) -> None:
         """Apply or clear the session LogonId filter on all proxy models."""
+        if logon_id:
+            # One session filter at a time: a remote-access filter left under
+            # it showed its own event under this session's banner (GEM5-16).
+            self._clear_ra_filter_if_active()
         # Extract host + time scope so the filter doesn't match same-LUID
         # sessions from other hosts or later reuse on the same host.
         computer = (session_info or {}).get("computer", "") if logon_id else None
@@ -18102,14 +18371,16 @@ class MainWindow(QMainWindow):
         # atomically before the single invalidateFilter() call — avoids the
         # double-invalidation that occurred when set_session_linked_lid() was
         # called as a separate step.
+        # A blank-Computer session is one file's (GEM5-05).
+        source_file = (session_info or {}).get("source_file") if logon_id else None
         self._proxy_model.set_session_filter(
             logon_id, computer, scope_start_ts, scope_end_ts, scope_end_inclusive,
-            linked_lid=linked_lid,
+            linked_lid=linked_lid, source_file=source_file,
         )
         for state in self._global_filter_tabs():
             state.proxy.set_session_filter(
                 logon_id, computer, scope_start_ts, scope_end_ts, scope_end_inclusive,
-                linked_lid=linked_lid,
+                linked_lid=linked_lid, source_file=source_file,
             )
         self._invalidate_col_value_cache()
         self._update_session_filter_badge(logon_id, session_info)
@@ -18118,11 +18389,10 @@ class MainWindow(QMainWindow):
     def _clear_session_filter(self) -> None:
         """Clear the session filter from all proxies and hide the badge."""
         if getattr(self, "_ra_filter_active", False):
-            # The badge is the remote-access filter's (L1-09).
+            # The badge is the remote-access filter's (L1-09); a session
+            # filter under it is cleared too, not orphaned (GEM5-16).
             self._clear_ra_filter_if_active()
             self._session_filter_widget.setVisible(False)
-            self._update_count_label()
-            return
         if self._hw_model is not None:
             # Juggernaut mode — filter lives on ArrowTableModels (merged + per-file tabs)
             self._hw_model.clear_record_id_filter()
@@ -18621,6 +18891,11 @@ class MainWindow(QMainWindow):
                 # the box ticked: the IOC and Chains tabs already said "appear".
                 self._lbl_attack_summary.setText(
                     "ATT&CK techniques appear here when parsing and mapping finish.")
+            elif not getattr(self, "_events", None) and not getattr(self, "_last_parsed_files", None):
+                # Nothing parsed yet: the start-up text.  A theme switch re-drew
+                # the tab and said "was not run ... Tick ATT&CK Mapping" with
+                # the box ticked (Claude audit 4, L7-11).
+                self._lbl_attack_summary.setText("No ATT&CK data — run with ATT&CK Mapping enabled.")
             else:
                 self._lbl_attack_summary.setText(
                     "ATT&CK mapping was not run. Tick ATT&CK Mapping in the side panel and parse again.")
@@ -18662,7 +18937,7 @@ class MainWindow(QMainWindow):
                 default=(None, {}),
             )
 
-            tactic_item = QTableWidgetItem(tactic.title())
+            tactic_item = QTableWidgetItem(_tactic_title(tactic))
             tactic_item.setForeground(QColor(color))
             self._tbl_attack.setItem(row, 0, tactic_item)
             self._tbl_attack.setItem(row, 1, QTableWidgetItem(f"{count:,}"))
@@ -19166,8 +19441,8 @@ class MainWindow(QMainWindow):
         """Build and display the two-option ATT&CK context menu."""
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
-        act_export = menu.addAction(f"Export '{tactic.title()}' Events as CSV")
-        act_filter = menu.addAction(f"Filter Table to '{tactic.title()}'")
+        act_export = menu.addAction(f"Export '{_tactic_title(tactic)}' Events as CSV")
+        act_filter = menu.addAction(f"Filter Table to '{_tactic_title(tactic)}'")
         if self._active_tactic_filter:
             menu.addSeparator()
             act_clear = menu.addAction("Clear Tactic Filter")
@@ -19223,14 +19498,14 @@ class MainWindow(QMainWindow):
         if not filtered:
             QMessageBox.information(
                 self, "No Events",
-                f"No events found for tactic '{tactic.title()}'."
+                f"No events found for tactic '{_tactic_title(tactic)}'."
             )
             return
 
         default_name = f"tactic_{tactic_lower.replace(' ', '_')}.csv"
         path, _ = QFileDialog.getSaveFileName(
             self,
-            f"Export '{tactic.title()}' Events",
+            f"Export '{_tactic_title(tactic)}' Events",
             default_name,
             "CSV Files (*.csv);;All Files (*)",
         )
@@ -19273,13 +19548,13 @@ class MainWindow(QMainWindow):
         under this tactic or a specific technique within it.
         """
         techniques = self._get_attack_row_techniques(tactic)
-        all_label = f"All events under '{tactic.title()}'"
+        all_label = f"All events under '{_tactic_title(tactic)}'"
         items = [all_label] + [f"{tid}  —  {name}" for tid, name in techniques]
 
         choice, ok = QInputDialog.getItem(
             self,
             "Filter by Tactic",
-            f"Select scope for tactic '{tactic.title()}':",
+            f"Select scope for tactic '{_tactic_title(tactic)}':",
             items,
             0,
             False,
@@ -19304,10 +19579,10 @@ class MainWindow(QMainWindow):
 
         if technique:
             label_text = (
-                f"\u25b6  Tactic filter: {tactic.title()}  /  {technique}"
+                f"\u25b6  Tactic filter: {_tactic_title(tactic)}  /  {technique}"
             )
         else:
-            label_text = f"\u25b6  Tactic filter: {tactic.title()}"
+            label_text = f"\u25b6  Tactic filter: {_tactic_title(tactic)}"
         self._lbl_tactic_active.setText(label_text)
         self._tactic_filter_widget.setVisible(True)
 
@@ -19328,7 +19603,7 @@ class MainWindow(QMainWindow):
         self._active_technique_filter = tech
         if tac:
             self._lbl_tactic_active.setText(
-                f"▶  Tactic filter: {tac.title()}" + (f"  /  {tech.upper()}" if tech else ""))
+                f"▶  Tactic filter: {_tactic_title(tac)}" + (f"  /  {tech.upper()}" if tech else ""))
         self._tactic_filter_widget.setVisible(bool(tac))
 
     def _clear_tactic_filter(self) -> None:
@@ -19617,6 +19892,7 @@ class MainWindow(QMainWindow):
 
         for _c in (0, 2, 3, 4):
             self._tree_chains.resizeColumnToContents(_c)
+        self._apply_chain_filter()           # the filter set stays on (GEM4-108)
 
     def _fill_chain_events(self, top: QTreeWidgetItem) -> None:
         """Build a chain's event rows the first time it is expanded."""
@@ -19644,13 +19920,136 @@ class MainWindow(QMainWindow):
                 ev_item.setForeground(_c, QColor(COLORS["text_dim"]))
             if raw_ts:
                 ev_item.setToolTip(4, f"UTC {raw_ts}")
+            if isinstance(ev, dict):
+                ev_item.setData(0, self._CHAIN_EV_KEY_ROLE, (str(ev.get("source_file") or ""), ev.get("record_id")))
+                ev_item.setToolTip(1, "Double-click to go to this event in the grid")
             top.addChild(ev_item)
+
+    _CHAIN_EV_KEY_ROLE = Qt.ItemDataRole.UserRole + 11
+
+    def _chain_of(self, top) -> dict:
+        wrap = top.data(0, Qt.ItemDataRole.UserRole)
+        return getattr(wrap, "data", None) or {}
+
+    def _chain_matches(self, chain: dict, top) -> bool:
+        sev = self._cmb_chain_sev.currentText().lower() if hasattr(self, "_cmb_chain_sev") else "all severities"
+        if sev != "all severities" and str(chain.get("severity") or top.text(0)).lower() != sev:
+            return False
+        needle = self._txt_chain_filter.text().strip().lower() if hasattr(self, "_txt_chain_filter") else ""
+        if not needle:
+            return True
+        hay = " ".join([top.text(c) for c in range(top.columnCount())]
+                       + [str(chain.get(k) or "") for k in ("rule_name", "description", "tactic")]
+                       + [str(x) for k in ("computers", "users") for x in (chain.get(k) or [])]).lower()
+        return needle in hay
+
+    def _apply_chain_filter(self) -> None:
+        """Hide chains the severity / text filter leaves out, and say how many show."""
+        tree = getattr(self, "_tree_chains", None)
+        if tree is None:
+            return
+        n = tree.topLevelItemCount()
+        shown = 0
+        for i in range(n):
+            top = tree.topLevelItem(i)
+            ok = self._chain_matches(self._chain_of(top), top)
+            top.setHidden(not ok)
+            shown += ok
+        filtered = n and shown != n
+        self._btn_chain_export.setText(f"Export {shown:,} of {n:,}…" if filtered else "Export…")
+
+    def _shown_chains(self) -> list:
+        tree = self._tree_chains
+        return [self._chain_of(tree.topLevelItem(i)) for i in range(tree.topLevelItemCount())
+                if not tree.topLevelItem(i).isHidden()]
+
+    @staticmethod
+    def _chain_record(ch: dict) -> dict:
+        evs = [e for e in (ch.get("events") or []) if isinstance(e, dict)]
+        return {
+            "severity": ch.get("severity", ""), "rule": ch.get("rule_name", ""), "tactic": ch.get("tactic", ""),
+            "computers": "; ".join(str(x) for x in (ch.get("computers") or [])),
+            "users": "; ".join(str(x) for x in (ch.get("users") or [])),
+            "event_count": len(ch.get("events") or []),
+            "first_seen_utc": ch.get("first_ts") or "", "last_seen_utc": ch.get("last_ts") or "",
+            "description": ch.get("description", ""),
+            "evidence": "; ".join(f"{os.path.basename(str(e.get('source_file') or ''))} record "
+                                  f"{e.get('record_id')} (Event Record ID {e.get('event_record_id')})"
+                                  for e in evs),
+        }
+
+    def write_chains(self, path: str, chains: list) -> int:
+        """Write *chains* to *path* (.csv or .json by extension); return the count."""
+        import json as _json
+        rows = [self._chain_record(c) for c in chains]
+        if path.lower().endswith(".json"):
+            with _export_open(path, encoding="utf-8") as fh:
+                _json.dump(rows, fh, indent=2, ensure_ascii=False, default=str)
+        else:
+            with _export_open(path, newline="", encoding="utf-8-sig") as fh:
+                w = _SafeDictWriter(fh, fieldnames=list(self._chain_record({}).keys()))
+                w.writeheader()
+                w.writerows(rows)
+        return len(rows)
+
+    def _on_export_chains(self) -> None:
+        chains = self._shown_chains()
+        if not chains:
+            self._set_status("No chains to export")
+            return
+        path, flt = QFileDialog.getSaveFileName(self, "Export Chains", "chains", "CSV (*.csv);;JSON (*.json)")
+        if not path:
+            return
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in (".csv", ".json"):
+            path += ".json" if str(flt or "").upper().startswith("JSON") else ".csv"
+        try:
+            n = self.write_chains(path, chains)
+        except OSError as exc:
+            QMessageBox.critical(self, "Export Chains", f"Could not write {path}:\n{exc}")
+            return
+        self._set_status(f"Exported {n:,} chain{'s' if n != 1 else ''} to {path}")
+
+    def _reveal_in_main(self, sf: str, rid) -> bool:
+        """Select the event (source_file, record_id) in All Events; say so when
+        a filter hides it."""
+        self._show_main_table()
+        table = self._table
+        model = table.model()
+        row = None
+        try:
+            if hasattr(model, "find_row"):
+                row = model.find_row(sf, int(rid))
+            elif hasattr(model, "mapFromSource"):
+                src = model.sourceModel()
+                events = getattr(src, "_events", None) or []
+                i = next((k for k, e in enumerate(events)
+                          if e.get("record_id") == rid and str(e.get("source_file") or "") == sf), None)
+                if i is not None:
+                    pidx = model.mapFromSource(src.index(i, 0))
+                    row = pidx.row() if pidx.isValid() else None
+        except (TypeError, ValueError, RuntimeError):
+            row = None
+        if row is None or row < 0:
+            self._set_status(f"Record {rid} of {os.path.basename(sf)} is not in the grid as filtered now: "
+                             "clear the filters to see it.")
+            return False
+        self._select_and_centre(table, row)
+        self._set_status(f"Record {rid} of {os.path.basename(sf)}")
+        return True
 
     def _on_chain_double_click(self, item: QTreeWidgetItem, col: int) -> None:
         """Open the chain's events in a tab, as "View Chain Events in New Tab".
 
         It built a list of event IDs and did nothing with it: double-clicking
-        a chain had no effect (Gemini audit 14-02 / 5-12 / 7-15)."""
+        a chain had no effect (Gemini audit 14-02 / 5-12 / 7-15).  An event row
+        of an expanded chain goes to that event in the grid (GEM4-108: it
+        opened the whole chain)."""
+        _par = item.parent() if callable(getattr(item, "parent", None)) else None
+        key = item.data(0, self._CHAIN_EV_KEY_ROLE) if _par is not None else None
+        if key:
+            self._reveal_in_main(key[0], key[1])
+            return
         chain_wrap = item.data(0, Qt.ItemDataRole.UserRole)
         chain = chain_wrap.data if hasattr(chain_wrap, 'data') else None
         if not chain:
@@ -19858,6 +20257,7 @@ class MainWindow(QMainWindow):
                     scope_end_ts,
                     scope_end_incl,
                     linked_lid=linked_lid,
+                    source_file=self._proxy_model.get_session_filter_source(),
                 )
 
         # ── Tab bar: must be visible so user can navigate between tabs ────────
@@ -19895,10 +20295,16 @@ class MainWindow(QMainWindow):
         group = identity.group_of(comp)
         names = set(group.members) | {comp}
         lines = [f"Hosts: {', '.join(repr(n) if not n.strip() else n for n in sorted(names))}"]
+        # The names as recorded (the link keys are lower case) and the rename
+        # time with its offset, as the Window line (Claude audit 4, L6-12).
+        from evtx_tool.core.host_identity import name_key as _nk
+
+        def _rec(key):
+            return next((m for m in sorted(names) if key in _nk(m)), key)
         for ln in group.links:
-            lines.append(f"  {ln.a} = {ln.b}: "
+            lines.append(f"  {_rec(ln.a)} = {_rec(ln.b)}: "
                          + ("confirmed, " if ln.state == "confirmed" else "")
-                         + link_reason(ln, apply_tz))
+                         + link_reason(ln, apply_tz_exact))
         if scope == "host+suggested":
             for ln in identity.suggestions_for(comp):
                 # Only names on events: a suggested rename can point at a setup
@@ -19906,7 +20312,7 @@ class MainWindow(QMainWindow):
                 for end in (ln.a, ln.b):
                     if identity.knows(end):
                         names |= set(identity.group_of(end).members)
-                lines.append(f"  {ln.a} = {ln.b}: suggested, {link_reason(ln, apply_tz)}")
+                lines.append(f"  {_rec(ln.a)} = {_rec(ln.b)}: suggested, {link_reason(ln, apply_tz_exact)}")
             lines[0] = f"Hosts: {', '.join(repr(n) if not n.strip() else n for n in sorted(names))}"
         bad = getattr(identity, "unreadable_renames", 0)
         if bad:
@@ -20086,7 +20492,10 @@ class MainWindow(QMainWindow):
         head = [
             f"Anchor: {apply_tz_exact(anchor.get('timestamp'))}  Event {anchor.get('event_id', '?')}"
             f"  {anchor.get('computer') or '(no computer)'}",
-            f"  {anchor.get('source_file') or '?'}  record {_rid if _rid is not None else '?'}",
+            # The header Record Number, named, beside Event Viewer's own ID (L6-12).
+            f"  {anchor.get('source_file') or '?'}  Record Number {_rid if _rid is not None else '?'}"
+            + (f"  (Event Record ID {anchor.get('event_record_id')})"
+               if anchor.get("event_record_id") not in (None, "", _rid) else ""),
             f"Window: {apply_tz_exact(start.strftime('%Y-%m-%dT%H:%M:%S.%fZ'))}"
             f"  to  {apply_tz_exact(end.strftime('%Y-%m-%dT%H:%M:%S.%fZ'))}",
             *host_lines,
@@ -20547,12 +20956,21 @@ class MainWindow(QMainWindow):
         counts = {str(r["values"]): int(r["counts"])
                   for r in _pc.value_counts(full["source_file"]).to_pylist()
                   if r["values"] is not None}
+        # The parsed files that gave no rows are listed, as in the file tree
+        # and Normal mode: from the rows alone they were missing and the
+        # separate export's "empty" note never fired (Gemini audit 5, GEM5-31).
+        for _fp in getattr(self, "_last_parsed_files", None) or []:
+            counts.setdefault(str(_fp), 0)
         all_files = sorted(counts)
+        # Any filter makes the view a subset: a quick or column filter alone
+        # preselected "All files combined" (GEM5-28).
+        _filtered = getattr(_export_model, "has_any_filter_active", None) or getattr(
+            _export_model, "has_filter", lambda: False)
         scope_dlg = _ExportScopeDialog(
             all_file_paths=all_files, active_file=_active_fp,
             view_mode=self._view_mode, total_events=len(full), parent=self,
             backend="jm",
-            view_filtered=bool(getattr(_export_model, "has_filter", lambda: False)()),
+            view_filtered=bool(_filtered()),
         )
         if scope_dlg.exec() != QDialog.DialogCode.Accepted:
             return
@@ -20710,6 +21128,12 @@ class MainWindow(QMainWindow):
 
         def _on_failed(msg: str) -> None:
             dlg.close()
+            if msg == "__cancelled__" and getattr(self, "_export_closing", False):
+                # Cancelled because the window is closing: no "Export
+                # Cancelled" box over the closing window (Gemini audit 5,
+                # GEM5-33); the worker already removed its partial output.
+                logger.info("Juggernaut export cancelled: the window was closed")
+                return
             on_done(("cancelled",) if msg == "__cancelled__" else ("failed", msg))
         worker.progress.connect(_on_progress)
         worker.finished_ok.connect(_on_ok)
@@ -21616,6 +22040,9 @@ class MainWindow(QMainWindow):
                          + (f" ({_tz_unavailable} not available)" if _tz_unavailable else ""))
         self._refresh_v2_times()
         self._retime_views()
+        # A date filter matches other rows in the new zone: the event count
+        # and the filter cue kept the old zone's (Gemini audit 5, GEM5-25).
+        self._update_count_label()
 
     def _retime_views(self) -> None:
         """Re-draw the time text views keep as fixed strings, after a zone or
@@ -21733,6 +22160,16 @@ class MainWindow(QMainWindow):
 
         # Re-render detail panel if a row is currently selected
         self._refresh_detail_for_selection()
+
+        # The open session browsers and System Activity kept the old
+        # precision (Gemini audit 5, GEM5-21).
+        for _w in QApplication.topLevelWidgets():
+            _fn = getattr(_w, "refresh_precision", None)
+            if callable(_fn) and _qt_alive(_w):
+                try:
+                    _fn(int(digits))
+                except Exception:                                   # noqa: BLE001
+                    logger.exception("precision change: %s not refreshed", type(_w).__name__)
 
         _plabels = {0: "Seconds", 3: "Milliseconds", 6: "Microseconds"}
         self._set_status(f"Timestamp precision: {_plabels.get(digits, 'Seconds')}")
@@ -22135,6 +22572,7 @@ class MainWindow(QMainWindow):
         or the level *pct*.  Applies to every open window at once."""
         from . import text_size as TS
         app = QApplication.instance()
+        _old = max(50, int(TS.current() or 100))
         if pct is not None:
             new = TS.apply(app, pct)
         elif direction == 0:
@@ -22144,6 +22582,22 @@ class MainWindow(QMainWindow):
         act = getattr(self, "_text_size_acts", {}).get(new)
         if act is not None:
             act.setChecked(True)
+        # Column widths follow the text: only new tables were sized for it,
+        # so a live change to 200% cut "Event ID" to "ent ID" (Gemini audit 5,
+        # GEM5-14).  Scaled by the change, keeping the analyst's own widths.
+        try:
+            _ratio = max(50, int(new or 100)) / _old
+            if abs(_ratio - 1.0) > 1e-6:
+                _tables = [getattr(self, "_table", None), getattr(self, "_tbl_attack", None)]
+                _tables += [getattr(st, "table", None) for st in self._file_tabs.values()]
+                for _t in dict.fromkeys(t for t in _tables if t is not None):
+                    _h = _t.horizontalHeader()
+                    for _c in range(_h.count()):
+                        if not _h.isSectionHidden(_c):
+                            _t.setColumnWidth(_c, max(_h.minimumSectionSize(),
+                                                      int(round(_h.sectionSize(_c) * _ratio))))
+        except Exception:                            # noqa: BLE001
+            logger.debug("column widths after text size failed", exc_info=True)
         try:
             if getattr(self, "_panel_open", True) and getattr(self, "_left_panel_wrapper", None) is not None:
                 # Now and once the new font has re-laid out the controls (L7-05).
@@ -22250,6 +22704,7 @@ class MainWindow(QMainWindow):
         for _attr in ("_jm_export_worker", "_jm_mat_worker"):
             _w = getattr(self, _attr, None)
             if _w is not None and _w.isRunning():
+                self._export_closing = True          # its cancel is not reported (GEM5-33)
                 _w.cancel()
                 _w.wait(5000)
         if not getattr(self, "_close_stop_requested", False):
@@ -22257,13 +22712,20 @@ class MainWindow(QMainWindow):
             self._v2_new_job()               # a late 2.0 result opens nothing after close (B-06)
             self._v2_busy_done()
             self._cleanup_juggernaut()
+            # Asked to stop, not waited for here: closing during a Normal
+            # parse froze the window ~8.5 s with nothing said (3 s here and
+            # 5 s below).  A worker still running after a short wait keeps the
+            # window open with "Closing - waiting ..." in the status line and
+            # it closes when the worker ends (Claude audit 4, L7-11).
+            self._set_status("Closing — stopping background tasks…")
+            QApplication.processEvents()
             if self._worker and self._worker.isRunning():
                 self._worker.request_stop()
-                self._worker.wait(3000)
+                self._worker.wait(200)
             for _ow in getattr(self, "_orphan_workers", []):      # stopped by Clear Files
                 if self._thread_running(_ow):
                     _ow.request_stop()
-                    _ow.wait(3000)
+                    _ow.wait(200)
             if self._analysis_runner is not None and self._analysis_runner.is_running():
                 self._analysis_runner.request_stop()
         # Never let the window be destroyed while one of its threads runs: Qt
@@ -22274,7 +22736,7 @@ class MainWindow(QMainWindow):
         # and if any is still busy keep the window open, say why, and close as
         # soon as the last one ends.
         running = self._stop_running_threads()
-        _deadline = time.monotonic() + 5.0
+        _deadline = time.monotonic() + 0.5      # then the non-blocking wait below (L7-11)
         for _t in running:
             _t.wait(max(0, int((_deadline - time.monotonic()) * 1000)))
         running = [t for t in running if self._thread_running(t)]

@@ -24,10 +24,14 @@ _JOIN_OBFUSC_RE = re.compile(r'-join\s*[\[\(]', re.IGNORECASE)
 # Obfuscation: backtick-based splitting/concatenation (not normal line continuation)
 # Matches patterns like: "`I"+"`EX" or "In`vo`ke" (mid-word tick insertion)
 # A backtick before a letter that is NOT one of PowerShell's escapes (`0 `a
-# `b `e `f `n `r `t `u `v): it means nothing there except splitting a word.
+# `b `f `n `r `t `v): it means nothing there except splitting a word.
 # The old "`letter ... `letter" flagged any line with a tab and a new line
 # escape (`t ... `n) as obfuscation, and T1027 (Gemini audit 4, GEM4-120).
-_TICK_SPLIT_RE = re.compile(r'`(?![0abefnrtuvABEFNRTUV])[A-Za-z]')
+# `e and `u are escapes only in PowerShell 6+, and only as "`e[" (an ANSI
+# colour sequence) and "`u{hex}" are they used as such; Windows PowerShell
+# 5.1 runs I`EX, N`ew-Object and Amsi`Utils as the plain words, and they
+# were not flagged (Gemini audit 5, GEM5-11).
+_TICK_SPLIT_RE = re.compile(r'`(?![0abfnrtvABFNRTV])(?![eE]\[)(?![uU]\{)[A-Za-z]')
 # Char concatenation: [char]0x48+[char]0x65 or [char]72+[char]101
 _CHAR_CONCAT_RE = re.compile(
     r'\[char\]\s*(?:0x[0-9a-f]+|\d+)\s*\+\s*\[char\]',
