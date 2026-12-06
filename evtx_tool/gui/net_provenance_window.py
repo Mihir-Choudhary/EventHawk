@@ -228,6 +228,7 @@ class NetProvenanceWindow(QWidget):
     def _fill(self) -> None:
         self._rows = [r for r in self.result.rows if self._passes(r)]
         t = self._tree
+        t.setCurrentItem(None)          # no selection pointing into the items cleared next
         t.clear()
         no_data = self.result.coverage is not None and self.result.coverage.state is State.UNAVAILABLE
         t.setVisible(not no_data)
@@ -268,7 +269,10 @@ class NetProvenanceWindow(QWidget):
         self._mode = mode or "chains"
         i = self._modebox.findData(self._mode)
         if i >= 0 and i != self._modebox.currentIndex():
+            # Its signal calls set_mode again, which fills the tree: filling
+            # here too rebuilt it twice in a row (on CI that crashed, 0xC0000005).
             self._modebox.setCurrentIndex(i)
+            return
         self._fill()
 
     def set_search(self, text: str) -> None:

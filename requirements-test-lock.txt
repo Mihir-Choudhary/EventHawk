@@ -1,0 +1,7 @@
+# Test-only packages: the PDF tests read the reports back with them.
+# Installed by CI for the test suite, never bundled into a release.
+# Exact versions, hash-checked (pip install --require-hashes --only-binary=:all: --no-deps).
+pymupdf==1.28.2 \
+    --hash=sha256:ebd244918798502d7b4504c90410d1711a4d7675a32584ca30f1bab419ecbffe
+pypdf==6.19.0 \
+    --hash=sha256:7e5d6e730e7dae87d560a2cee218b852f6498c8be61966f3cd02ead971e48d14

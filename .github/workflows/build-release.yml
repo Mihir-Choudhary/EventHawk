@@ -87,6 +87,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --require-hashes --only-binary=:all: -r requirements-lock.txt
 
+      - name: Install the test-only packages (PDF readers; exact versions, hash-checked)
+        run: |
+          # The PDF tests read the reports back with PyMuPDF and pypdf; without
+          # them six tests failed on CI only.  Not part of any release.
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r requirements-test-lock.txt
+
       - name: Test suite
         timeout-minutes: 120
         run: |

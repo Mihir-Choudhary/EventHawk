@@ -36,7 +36,9 @@ def main() -> int:
     app.processEvents()
     dom = next((r.domain for r in w._rows if r.domain and r.match.startswith("same-process")), None)
     check("a same-process row with a domain exists (not vacuous)", dom is not None)
+    top = cur = None
     for mode in ("process", "domain"):
+        top = cur = None             # no reference into the tree the mode change rebuilds
         w.set_mode(mode)
         top = w._tree.topLevelItem(0)
         check(f"{mode}: groups open on their rows", top is not None and top.childCount() and top.isExpanded())
