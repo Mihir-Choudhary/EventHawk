@@ -9361,6 +9361,10 @@ class MainWindow(QMainWindow):
     All parsing runs in ParseWorker(QThread) — GUI never freezes.
     """
 
+    # Paths handed over by another EventHawk process (Explorer's "Open with
+    # EventHawk"), delivered on the GUI thread.
+    shell_paths_received = Signal(object)
+
     def __init__(self, initial_paths: list[str] | None = None):
         super().__init__()
         self.setWindowTitle("EventHawk  v2.0")
@@ -11687,6 +11691,56 @@ class MainWindow(QMainWindow):
     # =========================================================================
     # FILE MANAGEMENT
     # =========================================================================
+
+    # ── Explorer: "Open with EventHawk" ───────────────────────────────────────
+
+    def start_open_receiver(self, listener) -> None:
+        """Take the paths later "Open with EventHawk" clicks hand to this window."""
+        from . import single_instance as _si
+        self.shell_paths_received.connect(self.open_from_shell)
+        self._open_listener = listener
+        _si.start_receiver(listener, self.shell_paths_received.emit)
+
+    def _parse_busy(self) -> bool:
+        return any(self._thread_running(getattr(self, a, None)) for a in ("_worker", "_hw_worker"))
+
+    def open_from_shell(self, paths) -> None:
+        """Files or folders opened from Explorer.  An empty window loads them
+        (after a moment, so several files clicked together load as one set);
+        a window holding other logs adds them to the list and leaves the
+        loaded view as it is until the analyst presses Parse."""
+        paths = [p for p in (paths or []) if isinstance(p, str) and p.strip()]
+        if not paths:
+            return
+        fresh = (self._file_list.count() == 0 and not self._has_loaded_events() and not self._parse_busy())
+        before = self._file_list.count()
+        for p in paths:
+            self._add_path(p)
+        added = self._file_list.count() - before
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if fresh or getattr(self, "_shell_parse_pending", False):
+            self._shell_parse_pending = True
+            t = getattr(self, "_shell_parse_timer", None)
+            if t is None:
+                t = self._shell_parse_timer = QTimer(self)
+                t.setSingleShot(True)
+                t.setInterval(1500)
+                t.timeout.connect(self._parse_from_shell)
+            t.start()
+            self._set_status(f"Opening {self._file_list.count():,} log(s) from Explorer…")
+        else:
+            self._set_status(f"Added {added:,} from Explorer to the file list: press Parse to load them "
+                             "(the logs shown now stay until then)")
+
+    def _parse_from_shell(self) -> None:
+        self._shell_parse_pending = False
+        if self._parse_busy():
+            self._set_status("Files from Explorer are in the file list: press Parse when this load ends")
+            return
+        self._on_parse_clicked()
 
     def _add_path(self, path: str) -> None:
         """Add a single path to the file list widget (dedup)."""

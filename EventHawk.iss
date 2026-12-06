@@ -67,12 +67,32 @@ VersionInfoProductVersion={#NumericVersion}
 VersionInfoProductTextVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription={#MyAppName} Setup
+; Explorer re-reads the file associations below after install / uninstall.
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "explorer"; Description: "Add ""Open with EventHawk"" to the right-click menu of .evtx files and folders"; GroupDescription: "Windows Explorer:"
+
+[Registry]
+; Right-click an .evtx file or a folder: "Open with EventHawk" (user, 2026-12-06).
+; Event Viewer stays the default program for .evtx: EventHawk is added to the
+; "Open with" list and the menu, the default is not taken over.  HKA is the
+; current user's classes for a per-user install, the machine's for all users.
+; Every key is removed on uninstall.
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.evtx\shell\EventHawk"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Open with EventHawk"; Flags: uninsdeletekey; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.evtx\shell\EventHawk"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppIcon}"; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.evtx\shell\EventHawk\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{app}\{#MyAppEntryScript}"" gui --open ""%1"""; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\Directory\shell\EventHawk"; ValueType: string; ValueName: "MUIVerb"; ValueData: "Open folder with EventHawk"; Flags: uninsdeletekey; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\Directory\shell\EventHawk"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppIcon}"; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\Directory\shell\EventHawk\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{app}\{#MyAppEntryScript}"" gui --open ""%1"""; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\EventHawk.evtx"; ValueType: string; ValueName: ""; ValueData: "Windows Event Log (EventHawk)"; Flags: uninsdeletekey; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\EventHawk.evtx\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppIcon}"; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\EventHawk.evtx\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""{app}\{#MyAppEntryScript}"" gui --open ""%1"""; Tasks: explorer
+Root: HKA; Subkey: "Software\Classes\.evtx\OpenWithProgids"; ValueType: string; ValueName: "EventHawk.evtx"; ValueData: ""; Flags: uninsdeletevalue; Tasks: explorer
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

@@ -342,7 +342,18 @@ def launch(initial_paths: list[str] | None = None) -> None:
     by ProcessPoolExecutor don't try to open windows.
     """
     _setup_gui_logging()
+    # "--open": started by Explorer's "Open with EventHawk" on files or a
+    # folder.  Files go to the window already open (one window, not one per
+    # file), and load at once when that window is empty.
+    initial_paths = list(initial_paths or [])
+    open_mode = "--open" in initial_paths
+    initial_paths = [p for p in initial_paths if p != "--open"]
     initial_paths = resolve_caller_paths(initial_paths)
+    from . import single_instance as _si
+    _listener = _si.try_serve()
+    if _listener is None and open_mode and initial_paths:
+        if _si.send_paths(initial_paths):
+            return                      # handed to the open window
 
     # Required for frozen executables (PyInstaller) + ProcessPoolExecutor on Windows
     multiprocessing.freeze_support()
@@ -419,7 +430,11 @@ def launch(initial_paths: list[str] | None = None) -> None:
     install_at_start(app)              # View > Text Size, remembered between runs
 
     from .main_window import MainWindow
-    window = MainWindow(initial_paths=initial_paths or [])
+    window = MainWindow(initial_paths=[] if open_mode else (initial_paths or []))
+    if _listener is not None:
+        window.start_open_receiver(_listener)
+    if open_mode and initial_paths:
+        window.open_from_shell(initial_paths)
     # Open maximized (expanded) so the multi-pane DFIR layout is usable on first
     # launch; the 1420x860 resize() in MainWindow becomes the un-maximized size.
     window.showMaximized()
