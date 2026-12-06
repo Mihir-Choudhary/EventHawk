@@ -60,12 +60,14 @@ An empty category can mean the logs lack those fields or the analysis did not ru
 
 ## Chains
 
+<img src="screenshots/chains_tab.png" alt="The Chains tab with its severity and text filters and Export button (made-up demo data)"/>
+
 **Correlation Engine** links events into multi-step chains with rules:
 
 | Rule | Looks for |
 |---|---|
-| Brute force then success | 5+ failed logons (4625) for one account on one computer within 5 minutes, then a success (4624) within 2 minutes |
-| Password spray | 20+ failures (4625) against at least 5 **different** accounts from one source IP within 60 seconds; interactive (type 2) logons and system accounts are left out |
+| Brute force then success | 5+ failed authentications for one account on one computer within 5 minutes, then a success (4624) within 2 minutes |
+| Password spray | 20+ failed authentications against at least 5 **different** accounts from one source (IP, or the workstation a 4776 names) within 60 seconds; interactive (type 2) logons and system accounts are left out |
 | Kerberoasting | 3+ service tickets (4769) **issued** with RC4 encryption within 5 minutes |
 | Pass the hash | A network logon (4624 type 3) with NTLM, a non-machine account, a remote IP and no session key (KeyLength 0) |
 | Network logon then service install | A network logon, then a service installed (7045 / 4697) on that computer within 2 minutes: the PsExec / Impacket pattern |
@@ -78,9 +80,20 @@ An empty category can mean the logs lack those fields or the analysis did not ru
 | Lateral movement across hosts | One account logging on to 3+ computers within 30 minutes |
 | Suspicious process tree | Suspicious parent-to-child chains (an Office program starting a shell, anywhere in the tree), linked by Sysmon ProcessGuid; runs when Sysmon 1 is loaded |
 
+**Failed authentications** for brute force and spray are failed logons (4625, wrong-password sub-status) plus, from a domain controller, Kerberos pre-authentication failures with a wrong password (4771, status 0x18) and NTLM validations with a wrong password (4776, status 0xC000006A). One attempt logged as both a 4625 and a 4771 / 4776 on the same computer within 2 seconds counts once.
+
 Every chain is in cause-then-effect order: a rule never links an effect that happened before its cause, and times are compared to the microsecond with UTC offsets converted. One exception, as Windows writes it: the special-privileges record (4672) of a logon can be stamped up to 5 seconds before its 4624, and is linked to that logon. A logon's chain stops at its logoff and names its LogonId; logon sessions are per host and per logon.
 
-The tab lists **Severity**, **Rule**, **Computers**, **Events** and **First Seen**. Expand a chain for its events; **double-click** opens them in a chain tab. A rule that fails is reported, not silently dropped. Severity is the rule's rating, not a confirmed incident. [Hayabusa](10-hayabusa.md) detections appear here as chains too.
+The tab lists **Severity**, **Rule**, **Computers**, **Events** and **First Seen**. A rule that fails is reported, not silently dropped. Severity is the rule's rating, not a confirmed incident. [Hayabusa](10-hayabusa.md) detections appear here as chains too.
+
+| Do | How |
+|---|---|
+| Show one severity | The severity box above the list (All severities, Critical, High, Medium, Low) |
+| Find chains | The filter box: rule, computer, user, tactic or description text |
+| Export the chains shown | **Export…**: CSV or JSON of the chains the filters leave (the button says "Export N of M…" when filtered), with severity, rule, tactic, computers, users, event count, first and last time (UTC), description and the evidence (file, Record Number and Event Record ID of each event) |
+| See a chain's events | Expand it |
+| Open a chain's events in a tab | **Double-click** the chain, or right-click > View Chain Events in New Tab |
+| Go to one event in the grid | **Double-click** the event row of an expanded chain: All Events comes to the front with that event selected; the status line says so if a filter hides it |
 
 Lateral movement across hosts is seen only when the logs of both ends are loaded.
 

@@ -4,6 +4,8 @@ Open **Tools > Persistence**. One list of everything installed, created or chang
 
 **The logs show changes inside the period they cover.** An item created before the logs begin does not appear, and "deleted" means a deletion was logged, not that nothing remains. The view and every export say so.
 
+<img src="screenshots/persistence.png" alt="Persistence: a service, a scheduled task, a Run key, a new account and its group membership, with coverage per mechanism (made-up demo data)"/>
+
 ## Mechanisms
 
 | Mechanism | Evidence | Needs |

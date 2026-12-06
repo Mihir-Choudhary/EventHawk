@@ -68,6 +68,6 @@ Sentinel complements the main analyses: EventHawk's [correlation](09-analysis-ta
 
 - Results depend on the baseline, its configuration, the fields the logs recorded and the target scope.
 - Baseline artifacts include pickled models: load only artifacts you built or trust ([details](16-sentinel-baseline.md#artifacts)).
-- The screenshots in `docs/screenshots/` are illustrations, not a record of current output.
+- The screenshots in `docs/screenshots/` show EventHawk itself with a made-up demo case; Sentinel has none.
 
 See also: [building a baseline](16-sentinel-baseline.md), [running analysis](17-sentinel-analysis.md), [Sigma pre-tagging](18-sentinel-sigma.md).

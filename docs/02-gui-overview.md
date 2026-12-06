@@ -20,9 +20,9 @@ py -3.12 evtx_tool.py gui
 | **Detail panel** | The selected event ([detail panel](05-event-detail-panel.md)) |
 | **Analysis tabs** | ATT&CK, IOCs, Chains, Bookmarks ([analysis tabs](09-analysis-tabs.md)) |
 
-The left panel queues files, selects profiles and analysis, and starts parsing. **Add files** and **Add folder** add inputs; **Parse** starts parsing (large loads offer a mode choice) and the square button beside it requests cancellation. Local file/folder drag and drop is also supported. Review messages about missing or unmatched inputs. The Hayabusa path setting appears when **Hayabusa Rules** is ticked; progress and run statistics appear once a parse starts.
+The left panel queues files, selects profiles and analysis, and starts parsing. **Add files** and **Add folder** add inputs; **Parse** starts parsing (large loads offer a mode choice) and the square button beside it requests cancellation. Local file/folder drag and drop is also supported, and with the installer's Explorer option a right-click on an `.evtx` file or a folder offers **Open with EventHawk**: an empty window loads the files at once, a window holding other logs adds them to the list for the next **Parse**, and several files opened together go to one window ([installation](01-installation.md#open-with-eventhawk-windows-explorer)). Review messages about missing or unmatched inputs; logs that could not be read in full are listed in the **Damaged or Unreadable Logs** window at the end of a load ([Normal mode](03-normal-mode.md#damaged-or-unreadable-logs)). The Hayabusa path setting appears when **Hayabusa Rules** is ticked; progress and run statistics appear once a parse starts.
 
-Until events are loaded, the empty event grid says what to do next (add inputs, press Parse, or wait for parsing). On a window narrower than 1240 px the side panel folds away after a parse so the grid gets the room; the arrow at the left edge brings it back. This automatic fold is not remembered; folding the panel yourself is.
+Until events are loaded, the empty event grid says what to do next (add inputs, press Parse, or wait for parsing). In the **Tab per file** view every tab can be closed; with all of them closed the count reads **No tab open** until you open All Events or a file from the list. On a window narrower than 1240 px the side panel folds away after a parse so the grid gets the room; the arrow at the left edge brings it back. This automatic fold is not remembered; folding the panel yourself is.
 
 The event grid begins with **All Events**. In the **Tab per file** view the file list shows each log's event count; logs with no events (empty, or cleared) are grouped under a collapsed **Empty logs** entry at the bottom rather than hidden. File tabs and investigation tabs have their own scope and column filters. The detail pane describes the selected row. The analysis area has **ATT&CK**, **IOCs**, **Chains**, and **Bookmarks** tabs.
 
@@ -72,7 +72,9 @@ The window's size, position and grid/detail split are restored at the next start
 
 The built-in grid has 23 columns; the initial visible set is the first nine: row number, Event ID, Level, Timestamp, Computer, Channel, User, ATT&CK, and Source File. Add the other columns through the header menu.
 
-The light theme uses a cream palette; **View > Theme > Dark** switches every window, and the choice is remembered. Text Size scales the whole interface and is remembered too. Screenshots under `screenshots/` show earlier versions and may differ from the current layout.
+The light theme uses a cream palette; **View > Theme > Dark** switches every window, and the choice is remembered. Text Size (80% to 200%) scales the whole interface, column widths included, and is remembered too. The screenshots under `screenshots/` show version 2.0 with a made-up demo case.
+
+<img src="screenshots/main_window.png" alt="The main window: file list and analysis options on the left, the event grid, the event detail and the ATT&CK tab (made-up demo data)"/>
 
 ---
 

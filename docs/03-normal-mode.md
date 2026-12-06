@@ -18,6 +18,20 @@ When a load is too large for Normal mode on your machine, EventHawk offers [Jugg
 
 Damaged and truncated files are read as far as possible. Records that could not be read, files that are not EVTX and inputs that could not be opened are reported per file; a short result is never presented as complete.
 
+### Damaged or Unreadable Logs
+
+<img src="screenshots/damaged_logs.png" alt="The Damaged or Unreadable Logs window (made-up example rows)"/>
+
+When a load ends with logs that could not be read in full, the **Damaged or Unreadable Logs** window lists them, one row per log:
+
+| Column | What it says |
+|---|---|
+| **Log** | The log's name (its full path on hover) |
+| **Not recovered** | What of it is missing from the results: a number of records, a number of damaged chunks, "whole file" (it could not be opened), or "none (all recovered)" when salvage read every record of a damaged chunk |
+| **What happened** | Damaged records (the log declares them but they cannot be read; [Missing Record IDs](09b-missing-record-ids.md) gives the exact gaps), a damaged chunk (how many records were recovered from the intact chunks after it), or why the file could not be opened |
+
+The problem is in the log, not in EventHawk: everything intact in these logs was read. Sort by any column; **Copy table** copies the rows tab-separated; the link at the bottom opens `eventhawk_gui.log`, which records every detail. A log Windows set up but never wrote to holds no records and is not listed.
+
 ---
 
 ## Step by step

@@ -21,9 +21,26 @@ Each [release](https://github.com/Mihir-Choudhary/EventHawk/releases) has two do
 2. Choose **only for me** (no administrator rights needed) or **all users**.
 3. Accept the licence (Next stays disabled until you do).
 4. Optionally tick **Create a desktop shortcut**; EventHawk is in the Start Menu and Windows search either way.
-5. Finish, optionally with **Launch EventHawk**.
+5. Keep **Add "Open with EventHawk" to the right-click menu of .evtx files and folders** ticked (the default) to open logs straight from Windows Explorer (below).
+6. Finish, optionally with **Launch EventHawk**.
 
-To uninstall: **Settings > Apps > EventHawk > Uninstall**. It removes the program folder; your own data in `%LOCALAPPDATA%\EventHawk` (profiles, logs, cases) is kept.
+To uninstall: **Settings > Apps > EventHawk > Uninstall**. It removes the program folder and the Explorer menu entries; your own data in `%LOCALAPPDATA%\EventHawk` (profiles, logs, cases) is kept.
+
+### Open with EventHawk (Windows Explorer)
+
+With that installer option ticked:
+
+| Right-click | Choice | What happens |
+|---|---|---|
+| An `.evtx` file (or several selected) | **Open with EventHawk** | The files are loaded |
+| A folder | **Open folder with EventHawk** | Every `.evtx` file in the folder and its subfolders is loaded |
+| An `.evtx` file, **Open with** submenu | **EventHawk** | The same as **Open with EventHawk** |
+
+- **One window.** Files opened while EventHawk is running go to the window already open, not to a new one; several files selected together load as one set.
+- **An empty window loads them at once.** A window that already shows other logs adds the new files to its file list and leaves the view as it is: press **Parse** to load the new set. The status line says which happened.
+- **Event Viewer stays the default program** for `.evtx` (double-click still opens Event Viewer); EventHawk is added to the menu and to **Open with**, the default is not changed.
+- On Windows 11 the entries are under **Show more options** (Shift+F10) in the right-click menu.
+- The portable ZIP does not change Explorer; use the installer for the menu entries.
 
 **Check the download** against `SHA256SUMS.txt` from the same release:
 

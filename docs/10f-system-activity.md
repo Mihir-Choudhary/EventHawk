@@ -4,6 +4,8 @@
 
 **System Activity** reconstructs, per computer, when it was running, asleep or shut down, when the screen was on and when the session was locked, from the power, screen and lock events in the loaded logs. Every period names the events that started and ended it, and a boundary the logs do not show is not invented.
 
+<img src="screenshots/system_activity.png" alt="System Activity: boot, sleep and shutdown periods for one host (made-up demo data)"/>
+
 ---
 
 Open **Tools > System Activity** after loading events. The tool builds a computer-by-computer power, screen and lock history from recognized records. It works in both modes. Juggernaut counts relevant records first and asks before loading more than **200,000** into memory; that threshold is not a cap.

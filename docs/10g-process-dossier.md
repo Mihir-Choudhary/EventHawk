@@ -6,6 +6,8 @@ The **Process Dossier** puts everything the loaded logs say about one process in
 
 The dossier shows links and review priorities, not proof. Every link says how it was made, by Sysmon's ProcessGuid or inferred from the PID.
 
+<img src="screenshots/process_dossier.png" alt="Process Dossier: powershell.exe started by WINWORD.EXE, its parent chain, decoded command and process tree (made-up demo data)"/>
+
 ---
 
 ## Opening it
@@ -41,6 +43,8 @@ The programs list has [quick column filters](08-column-filters.md) like the main
 | **Focus** / **Restore** | F11 | Give the whole window to the process, then put back what was shown |
 
 A hidden part is named in a line under the toolbar, with **Show again**. Drag the dividers to resize; once you have moved the list's divider, opening a process no longer changes it.
+
+**Copying.** Every table and tree in the window (the programs list, the summary, the process details, the process tree and each activity section) has a right-click menu: **Copy cell**, **Copy selected rows** and **Copy all rows**. Rows are copied tab-separated with the column names first, so they paste into a spreadsheet as columns. **Ctrl+C** copies the selected rows.
 
 ---
 

@@ -13,6 +13,8 @@ The Advanced Filter narrows the event grid to the events you care about. It comb
 
 The dialog has five sections, most used first: **Find**, **Levels**, **Source, channel, user, computer**, **Time** and **Field conditions**.
 
+<img src="screenshots/advanced_filter.png" alt="The Advanced Filter dialog"/>
+
 ---
 
 ## Find

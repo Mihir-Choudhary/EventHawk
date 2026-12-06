@@ -6,6 +6,8 @@
 
 It is a GUI tool and works in both Normal and Juggernaut mode.
 
+<img src="screenshots/logon_sessions.png" alt="Logon Sessions browser (made-up demo data)"/>
+
 ---
 
 ## How to open it

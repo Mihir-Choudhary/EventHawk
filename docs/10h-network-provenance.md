@@ -2,6 +2,8 @@
 
 Open **Tools > Network Provenance**. One table answers: which process looked up which name (Sysmon 22), then connected to which address (Sysmon 3), and which part of that chain is missing. It works in both modes; Juggernaut asks first when the events are many. Rows are leads, not proof.
 
+<img src="screenshots/network_provenance.png" alt="Network Provenance: DNS lookups linked to the connections that used their answers (made-up demo data)"/>
+
 ## How a link is made
 
 On the same host, an **outbound** connection (Sysmon `Initiated` true) to one of the addresses a lookup returned, from the same process, at or after the lookup and at most the **window** later, is linked. The window defaults to **300 s** and can be changed: DNS TTL is not logged, so it is a choice, not a measured rule, and every export states the value used. A link reads "connected to an address this lookup returned": a time association, not proof that the connection used that answer.
