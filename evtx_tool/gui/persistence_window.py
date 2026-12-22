@@ -183,6 +183,8 @@ class PersistenceWindow(QWidget):
             b.setAccessibleName(f"Export as {fmt.upper()}")
             b.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
             frow.addWidget(b)
+        from evtx_tool.gui.tool_help import help_button
+        frow.addWidget(help_button(self, "persistence"))
         lower_l.addLayout(frow)
 
         # ── items | details + evidence ───────────────────────────────────

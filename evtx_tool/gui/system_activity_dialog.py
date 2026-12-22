@@ -160,6 +160,8 @@ class SystemActivityDialog(QDialog):
         self._search.setPlaceholderText("Filter by activity, evidence or notes…")
         self._search.textChanged.connect(self._refresh)
         bar.addWidget(self._search, 1)
+        from evtx_tool.gui.tool_help import help_button
+        bar.addWidget(help_button(self, "system"))
         root.addLayout(bar)
 
         legend = QHBoxLayout()

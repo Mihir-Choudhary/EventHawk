@@ -134,6 +134,8 @@ class NetProvenanceWindow(QWidget):
         self._colval.textChanged.connect(self._fill)
         row.addWidget(self._colbox)
         row.addWidget(self._colval)
+        from evtx_tool.gui.tool_help import help_button
+        row.addWidget(help_button(self, "net"))
         lay.addLayout(row)
         self._tree = QTreeWidget(self)
         self._tree.setHeaderLabels(COLUMNS)
