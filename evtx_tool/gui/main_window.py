@@ -9891,6 +9891,10 @@ class MainWindow(QMainWindow):
         self._file_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._file_list.customContextMenuRequested.connect(
             lambda pos: self._file_list_menu().exec(self._file_list.viewport().mapToGlobal(pos)))
+        from .file_search import FileSearch
+        self._file_list_search = FileSearch(self._file_list)
+        self._file_list_search.open_requested.connect(self._select_input)
+        layout.addWidget(self._file_list_search)
         layout.addWidget(self._file_list)
         # Shown while the loaded results include events of a removed input, until
         # the next parse or clear: the status bar alone is overwritten (R-2).
@@ -10380,6 +10384,15 @@ class MainWindow(QMainWindow):
                 background: {COLORS.get('bg_hover', '#1c2130')};
             }}
         """)
+        from .file_search import FileSearch
+        self._file_tree_search = FileSearch(
+            self._file_tree, group_key=self._EMPTY_GROUP_KEY,
+            is_file=lambda p: p != "__all_events__" and not _is_pivot_tab_key(p or ""))
+        self._file_tree_search.open_requested.connect(lambda it: self._on_tree_item_clicked(it, 0))
+        srow = QHBoxLayout()
+        srow.setContentsMargins(6, 0, 6, 4)
+        srow.addWidget(self._file_tree_search)
+        tree_layout.addLayout(srow)
         tree_layout.addWidget(self._file_tree)
         self._file_tree_panel.setVisible(False)  # hidden in merged mode
 
@@ -11564,6 +11577,7 @@ class MainWindow(QMainWindow):
                         self._file_tree.takeTopLevelItem(self._file_tree.indexOfTopLevelItem(group))
                 break
             it += 1
+        self._file_tree_search.refresh()
 
     def _update_tree_item_style(self, filepath: str, is_open: bool) -> None:
         """Bold tree items that have an open tab (also inside the empty group)."""
@@ -11642,6 +11656,7 @@ class MainWindow(QMainWindow):
         file; Juggernaut Mode has no rows to show for it).
         """
         from .icons import icon as _icon
+        self._file_tree_search.clear()       # it was typed for the logs shown before
         self._file_tree.clear()
         total = sum(counts.values())
         # "All Events" entry at top so user can reopen the merged tab
@@ -11764,6 +11779,7 @@ class MainWindow(QMainWindow):
         item.setData(Qt.ItemDataRole.UserRole, path)
         item.setToolTip(path)
         self._file_list.addItem(item)
+        self._file_list_search.clear()       # a search on would hide it, as if it had not been added
         if self._persist_layout_enabled():
             self._remember_input(path)
         self._act_ps_extract.setEnabled(True)
@@ -21576,7 +21592,17 @@ class MainWindow(QMainWindow):
         if self._file_list.selectedItems():
             self._remove_selected_inputs()
             return
+        if self._file_list_search.text():
+            # Not every input: most of them are not on screen.
+            self._file_list_search.clear()
+            self._set_status("Search ended. Press x again to remove every input.")
+            return
         self._clear_all_inputs(ask=True)
+
+    def _select_input(self, item) -> None:
+        self._file_list.clearSelection()
+        self._file_list.setCurrentItem(item)
+        self._file_list.scrollToItem(item)
 
     def _file_list_menu(self):
         """Right-click on the inputs: remove the selected ones, or all."""
@@ -21631,6 +21657,7 @@ class MainWindow(QMainWindow):
         paths = [it.data(Qt.ItemDataRole.UserRole) or "" for it in items]
         for it in items:
             self._file_list.takeItem(self._file_list.row(it))
+        self._file_list_search.refresh()
         names = ", ".join(os.path.basename(p.rstrip("\\/")) or p for p in paths)
         left = [self._file_list.item(i).data(Qt.ItemDataRole.UserRole) or "" for i in range(self._file_list.count())]
         loaded = self._loaded_source_files() if self._results_loaded() else set()
@@ -21670,6 +21697,7 @@ class MainWindow(QMainWindow):
                                        QMessageBox.StandardButton.No)
             if ans != QMessageBox.StandardButton.Yes:
                 return
+        self._file_list_search.clear()
         self._file_list.clear()
         self._carry_specs = []        # a deliberate clear: nothing carries over
         self._stop_background_work()
@@ -21784,6 +21812,7 @@ class MainWindow(QMainWindow):
         self._active_file_tab = None
 
         # Clear file tree
+        self._file_tree_search.clear()
         self._file_tree.clear()
 
         # Hide tree panel and reset toggle button
