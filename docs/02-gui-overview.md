@@ -47,6 +47,8 @@ ATT&CK Mapping starts checked. IOC Extraction, Correlation Engine and Hayabusa R
 
 Click a supported column header for its value filter. Right-click a header for sorting, **Add / Remove Columns**, custom columns, and the two record-ID gap checks on their respective headers. Right-click a cell for quick filters and event actions. The search box at the left of the toolbar (**Ctrl+F**) is the Advanced Filter's text criterion without the dialog: **Enter** applies it, **Esc** or emptying the box removes it, and it stacks on any other Advanced Filter criteria. While any filter narrows the view, the event count reads *shown / total* in bold and **Clear All Filters** is highlighted. **Filter** opens Advanced Filter; **Clear All Filters** clears the filter layers handled by that action. Investigation tabs can also have a fixed base scope that clearing ordinary filters does not expand.
 
+**Search files** above the inputs, and above the log list of **Tab per file**, narrows that list as you type: every word must occur in the log's name or its folder's name. The box says how many match, **Enter** opens the first one and **Esc** shows them all. It only hides rows: every input is still parsed, and **Remove** takes only rows on screen.
+
 A cell whose text is cut off shows its full text on hover; double-click a column header's edge to fit the column to its content. **View > Grid Lines** draws lines between the cells of every table (on by default).
 
 Critical, Error, Audit Failure and Warning rows carry a small coloured marker in the Level column; the level name is always shown beside it.
