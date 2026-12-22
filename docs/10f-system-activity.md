@@ -18,7 +18,11 @@ Open **Tools > System Activity** after loading events. The tool builds a compute
 |---|---|
 | Power | Kernel-General startup/shutdown, supported shutdown/crash observations, Power-Troubleshooter sleep/wake, Kernel-Power sleep/hibernation and Modern Standby 506/507 |
 | Screen | Kernel-Power 566 session-type observations |
-| Lock | Security 4800/4801 lock/unlock and 4802/4803 screen-saver observations |
+| Lock | Security 4800/4801 lock/unlock and 4802/4803 screen-saver observations; where Security did not log a lock, Winlogon/Operational 811 (session notifications) |
+
+**Locks without auditing.** Windows writes 4800-4803 only when *Audit Other Logon/Logoff Events* is on, which it is not by default. `Microsoft-Windows-Winlogon%4Operational.evtx` records every lock and unlock without it: event 811 with code 4 (lock) or 5 (unlock). Microsoft does not document these codes. They are **inferred** from a laptop's logs, where they go only to the two services registered for lock events, alternate 173 of 173 times, and every unlock follows a Windows Hello sign-in and has a type 7 logon wherever the Security log still reaches. Each such period says so in its Notes. The event does not name the session: with Remote Desktop or fast user switching, one user's lock can be followed by another's unlock. Where an unlock too many shows that sessions overlap, the end is **Unavailable** rather than guessed.
+
+**How it was unlocked.** Load `Microsoft-Windows-HelloForBusiness%4Operational.evtx` as well: **Ended by** and the moments then name the Windows Hello method (PIN, fingerprint, face, iris) and the user, the summary counts the methods, and failed Hello sign-ins are listed. The names are Windows' own tables for event 5002; a code they do not name is shown as a number. A sign-in names one unlock, and only when Windows logged that it succeeded (5001). An unlock with none in the 10 seconds before it says that none is logged. It is not called a password: the logs do not show that.
 
 The 566 session-type interpretation (0 screen on, 1 screen off, 3 sleep) is **inferred by the implementation**, not a Microsoft-documented mapping or proof of a person's presence. Layers reflect available records only.
 

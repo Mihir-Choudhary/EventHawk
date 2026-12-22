@@ -36,6 +36,17 @@ events with Windows' own message tables, Get-WinEvent):
   lock             Security 4800/4801 (locked/unlocked), 4802/4803 (screen saver),
                    4624 logon type 7 (unlock).  Needs "Audit Other Logon/Logoff
                    Events"; off by default.
+                   Winlogon/Operational 811 (a subscriber is told of a session
+                   event), logged without any audit policy: codes 4 (lock) and
+                   5 (unlock).  Windows does not document the codes; inferred
+                   2026-12-23 from a laptop's logs: only TermSrv and Sens get
+                   them, the services registered for Lock / Unlock; they
+                   alternate 173 of 173 times; every 5 follows a Windows Hello
+                   sign-in (173/173, median 0.2 s) and, where the Security log
+                   still reaches, has its type 7 logon (21/21).
+  unlock method    HelloForBusiness 5002 (gesture used), 5001 (signed in, user),
+                   7001 (failed).  Gesture names are Windows' own value maps
+                   (cryptngc.dll: GestureType, GestureSubtype).
   moments          Kernel-Boot 27 (boot type), Diagnostics-Performance 100/200
                    (boot / shutdown start and end), Kernel-General 1 and Security
                    4616 (clock changed), Kernel-Power 105 (AC / battery),
@@ -46,6 +57,7 @@ why.  Copies of the same log count once.
 """
 from __future__ import annotations
 
+import bisect
 import json
 from datetime import datetime, timedelta
 
@@ -57,6 +69,8 @@ PT = "microsoft-windows-power-troubleshooter"
 KB = "microsoft-windows-kernel-boot"
 WL = "microsoft-windows-winlogon"
 DP = "microsoft-windows-diagnostics-performance"
+HB = "microsoft-windows-helloforbusiness"
+WL_OP = WL + "/operational"
 
 # (provider, event IDs) the tool reads.  Security-channel events by channel.
 PROVIDER_EIDS = {
@@ -68,12 +82,14 @@ PROVIDER_EIDS = {
     "user32": (1074,),
     WL: (7001, 7002),
     DP: (100, 200),
+    HB: (5001, 5002, 7001),
 }
+WL_LOCK, WL_UNLOCK = 4, 5             # Winlogon 811 "Event" codes (see the module doc)
 SECURITY_EIDS = (1100, 4608, 4609, 4616, 4800, 4801, 4802, 4803)
 # The log each provider writes these IDs to (checked on the corpus: each ID
 # in one channel).  Gemini audit 8-06: read from any channel or provider,
 # a third-party 4800 in Security or a Kernel-Power 42 elsewhere was read.
-_PROVIDER_CHANNEL = {DP: "microsoft-windows-diagnostics-performance/operational"}
+_PROVIDER_CHANNEL = {DP: "microsoft-windows-diagnostics-performance/operational", HB: HB + "/operational"}
 _SEC_PROVIDER = {1100: "microsoft-windows-eventlog"}       # else Security-Auditing
 
 
@@ -90,6 +106,8 @@ ACTIVITY_SQL = "(" + " OR ".join(
     [f"(lower(provider) = '{p}' AND event_id IN ({', '.join(map(str, ids))}) "
      f"AND {_sql_ch(_PROVIDER_CHANNEL.get(p, 'system'))})"
      for p, ids in PROVIDER_EIDS.items()]
+    + [f"(event_id = 811 AND lower(provider) = '{WL}' AND {_sql_ch(WL_OP)} "
+       f"AND json_extract_string(event_data_json, '$.Event') IN ('{WL_LOCK}', '{WL_UNLOCK}'))"]
     + [f"(lower(channel) = 'security' AND event_id IN ({', '.join(map(str, SECURITY_EIDS))}) "
        f"AND {_SEC_PROV_SQL})",
        f"(lower(channel) = 'security' AND event_id = 4624 AND ed_logon_type = '7' AND {_SEC_PROV_SQL})"]) + ")"
@@ -134,6 +152,8 @@ def relevant(ev) -> bool:
     ch = str(ev.get("channel") or "").strip().lower()
     if eid in PROVIDER_EIDS.get(p, ()):
         return not ch or ch == _PROVIDER_CHANNEL.get(p, "system")
+    if eid == 811 and p == WL:
+        return (not ch or ch == WL_OP) and _wl_code(ev) in (WL_LOCK, WL_UNLOCK)
     if ch == "security":
         if p and p != _SEC_PROVIDER.get(eid, "microsoft-windows-security-auditing"):
             return False
@@ -148,6 +168,11 @@ def relevant(ev) -> bool:
 def _data(ev) -> dict:
     d = ev.get("event_data")
     return d if isinstance(d, dict) else {}
+
+
+def _wl_code(ev) -> "int | None":
+    """The session event of a Winlogon 811 (its "Event" field)."""
+    return _int(_data(ev).get("Event"))
 
 
 def _params(ev) -> list:
@@ -171,7 +196,7 @@ def _params(ev) -> list:
 def _label(ev) -> str:
     p = _prov(ev)
     short = {KG: "Kernel-General", KP: "Kernel-Power", PT: "Power-Troubleshooter", KB: "Kernel-Boot",
-             WL: "Winlogon", DP: "Diagnostics-Performance", "eventlog": "EventLog",
+             WL: "Winlogon", DP: "Diagnostics-Performance", HB: "HelloForBusiness", "eventlog": "EventLog",
              "user32": "User32"}.get(p)
     if short is None:
         short = "Security" if str(ev.get("channel") or "").lower() == "security" else (ev.get("provider") or "?")
@@ -199,7 +224,7 @@ class _Host:
 
 
 def build(events, identity=None) -> dict:
-    """{"hosts": [names], "rows": [...], "points": [...]} - see module doc.
+    """{"hosts": [names], "rows": [...], "points": [...], "unlocks": {host: {method: count}}} - see module doc.
 
     row:   host, layer (Power | Screen | Lock), state, start, end (naive UTC
            datetimes or None), duration (timedelta or None), started_by,
@@ -242,7 +267,7 @@ def build(events, identity=None) -> dict:
         seen.add(k)
         h = _machine(str(ev.get("computer") or "").strip())
         hosts.setdefault(h.lower(), _Host(h)).events.append((t, ev))
-    rows, points = [], []
+    rows, points, unlocked = [], [], {}
     # Restarts of every host, looked up by host key: a restart logged under
     # the host's FQDN also bounds a lock logged under its short name (8-03).
     _hp_all = HostPower([e for h in hosts.values() for _, e in h.events])
@@ -252,13 +277,26 @@ def build(events, identity=None) -> dict:
         power = _power_rows(host, evs)
         screen = _screen_rows(host, power)
         _flag_conflicts(sorted(screen, key=_order))
-        mine = power + screen + _lock_rows(host, _hp_all.restarts.get(host_key(host.name), []))
+        hello = _hello_sign_ins(host)
+        wl_locks, unlocks = _winlogon_events(host, WL_LOCK), _winlogon_events(host, WL_UNLOCK)
+        _bars = _hp_all.restarts.get(host_key(host.name), [])
+        locks = _lock_rows(host, _bars)
+        times, how = _unlock_evidence(host, hello, locks, wl_locks, unlocks)
+        locks += _winlogon_locks(host, _bars, locks, wl_locks, unlocks)
+        if hello:
+            _name_unlock_methods(locks, hello, times, how)
+        mine = power + screen + locks
         _clock_checks(host, mine)
         rows.extend(mine)
         points.extend(_points(host))
+        mp, counts = _hello_points(host, hello, wl_locks, unlocks, times, how)
+        points.extend(mp)
+        if counts:
+            unlocked[host.name] = counts
     rows.sort(key=lambda r: (r["host"].lower(), r["layer"] != "Power", _order(r)))
     points.sort(key=lambda p: (p["host"].lower(), p["time"]))
-    return {"hosts": sorted({h.name for h in hosts.values()}, key=str.lower), "rows": rows, "points": points}
+    return {"hosts": sorted({h.name for h in hosts.values()}, key=str.lower), "rows": rows, "points": points,
+            "unlocks": unlocked}
 
 
 def _order(r):
@@ -857,6 +895,189 @@ def _lock_rows(host, restarts=()):
         for pt, pe, cand in open_.values():
             _settle(pt, pe, cand, f"no {finish} logged")
     return out
+
+
+# ── lock without auditing (Winlogon), and Windows Hello ─────────────────────
+
+_HELLO_TYPE = {1: "PIN", 4: "preboot", 8: "companion device", 16: "recovery", 32: "authentication ticket"}
+_HELLO_BIO = {1: "face", 2: "fingerprint", 3: "iris"}
+_WL_NOTE = ("from Winlogon's session notifications, logged without auditing; their codes (4 lock, 5 unlock) are "
+            "inferred, not documented by Microsoft, and it does not say whose session it was (RDP, fast user switching)")
+
+
+def hello_method(gesture, subtype) -> str:
+    """The name of a HelloForBusiness 5002 gesture; the codes when Windows' map has no name for them."""
+    g, s = _int(gesture), _int(subtype)
+    if g == 2:
+        return f"Windows Hello {_HELLO_BIO[s]}" if s in _HELLO_BIO else "Windows Hello biometrics"
+    if g in _HELLO_TYPE:
+        return f"Windows Hello {_HELLO_TYPE[g]}"
+    return f"Windows Hello (type {gesture if g is None else g}, subtype {subtype if s is None else s})"
+
+
+def _winlogon_events(host, code) -> list:
+    """[(time, event)]: one per lock or unlock.  Each subscriber is told, so
+    one unlock writes several 811, milliseconds apart."""
+    out: list = []
+    for t, e in host.events:
+        if _prov(e) == WL and _int(e.get("event_id")) == 811 and _wl_code(e) == code:
+            if out and t - out[-1][0] < timedelta(seconds=2):
+                continue
+            out.append((t, e))
+    return out
+
+
+def _winlogon_locks(host, restarts, security, locks, unlocks) -> list:
+    """Locked periods from Winlogon 811, for the locks Security did not log.
+
+    811 does not name the session.  With one session locks and unlocks take
+    turns; an unlock too many means two sessions were in use, and the end of
+    the locks before it is not stated (whose it was is not known).
+    """
+    near = timedelta(seconds=5)
+    mine = [r for r in security if r["state"] == "Locked"]
+    known = sorted(r["start"] for r in mine if r["start"] is not None)
+    known_end = sorted(r["end"] for r in mine if r["end"] is not None)
+    marks = sorted([(t, 0, None) for r in restarts for t in ((r.get("shutdown") or r["boot"])[0],)]
+                   + [(t, 1, e) for t, e in locks] + [(t, 2, e) for t, e in unlocks], key=lambda m: m[:2])
+    found: list = []                       # [start, lock event, end, unlock event, why there is no end]
+    group: list = []                       # the locks since the last one that ended cleanly
+    prev = None
+    for t, kind, e in marks:
+        if kind == 0:
+            if prev == 1:
+                found[-1][4] = "the host restarted before an unlock was logged"
+            group, prev = [], None
+            continue
+        if kind == 1:
+            if prev == 1:
+                found[-1][4] = "no unlock logged before the next lock"
+            else:
+                group = []
+            found.append([t, e, None, None, "no unlock logged"])
+            group.append(found[-1])
+        elif prev == 1:
+            found[-1][2:5] = [t, e, ""]
+        elif group:
+            for f in group:
+                f[2:5] = [None, None, "locks and unlocks of more than one session overlap here, so its end is not stated"]
+        prev = kind
+    out = []
+    for t, e, ut, ue, why in found:
+        if _any_near(known, t, near) or (ut is not None and _any_near(known_end, ut, near)):
+            continue                              # Security has it
+        out.append(_row(host, "Lock", "Locked", t, ut, "Winlogon 811 (lock)",
+                        "Winlogon 811 (unlock)" if ue is not None else "Unavailable", e, ue, [why, _WL_NOTE]))
+    return out
+
+
+def _any_near(times, t, near) -> bool:
+    i = bisect.bisect_left(times, t - near)
+    return i < len(times) and times[i] <= t + near
+
+
+def _hello_sign_ins(host) -> list:
+    """[{t, ev, method, user, failed, done}] of HelloForBusiness: each gesture
+    (5002, "is signing in") with its result: 5001 signed in, 7001 failed."""
+    out: list = []
+    for t, e in host.events:
+        if _prov(e) != HB:
+            continue
+        eid, d = _int(e.get("event_id")), _data(e)
+        if eid == 5002:
+            out.append({"t": t, "ev": e, "method": hello_method(d.get("GestureType"), d.get("GestureSubtype")),
+                        "user": "", "failed": None, "done": None})
+            continue
+        last = out[-1] if out and out[-1]["done"] is None and t - out[-1]["t"] <= timedelta(seconds=30) else None
+        if last is None:
+            last = {"t": t, "ev": e, "method": "Windows Hello", "user": "", "failed": None, "done": None}
+            out.append(last)
+        last["done"], last["user"] = t, str(d.get("UserName") or "")
+        if eid == 7001:
+            last["failed"] = e
+    return out
+
+
+def _match_unlocks(hello, unlock_times, lock_times) -> dict:
+    """{unlock time: its Hello sign-in}: the last one completed in the 10 s
+    before it, after the last lock.  A sign-in makes one unlock."""
+    good = [h for h in hello if h["failed"] is None and h["done"] is not None]
+    at = [h["done"] for h in good]
+    locks_ = sorted(lock_times)
+    out, last = {}, -1
+    for t in sorted(unlock_times):
+        i = bisect.bisect_right(at, t + timedelta(seconds=1)) - 1
+        j = bisect.bisect_left(locks_, t) - 1
+        if i > last and at[i] >= t - timedelta(seconds=10) and (j < 0 or at[i] >= locks_[j]):
+            out[t], last = good[i], i
+    return out
+
+
+def _unlock_evidence(host, hello, security, locks, unlocks) -> tuple:
+    """(unlock times, {unlock time: its Hello sign-in}).  Winlogon's unlocks and, where it has none, Security's."""
+    wl = [t for t, _e in unlocks]
+    mine = [r for r in security if r["state"] == "Locked"]
+    times = wl + [r["end"] for r in mine if r["end"] is not None and not _any_near(wl, r["end"], timedelta(seconds=5))]
+    starts = [t for t, _e in locks] + [r["start"] for r in mine if r["start"] is not None]
+    return sorted(times), _match_unlocks(hello, times, starts) if hello else {}
+
+
+def _name_unlock_methods(rows, hello, times, how) -> None:
+    """Say with what each lock ended; only where the Hello log covers it."""
+    first, last = hello[0]["t"], hello[-1]["t"]
+    near = timedelta(seconds=5)
+    for r in rows:
+        if r["state"] != "Locked" or r["end"] is None:
+            continue
+        i = bisect.bisect_left(times, r["end"] - near)
+        h = min(((abs(t - r["end"]), how[t]["t"], how[t]) for t in times[i:i + 4] if abs(t - r["end"]) <= near and t in how),
+                key=lambda x: x[:2], default=(None, None, None))[2]
+        if h is not None:
+            r["ended_by"] = f"{h['method']}, {r['ended_by']}"
+            more = f"unlocked by {h['user']} (HelloForBusiness)" if h["user"] else ""
+        elif first <= r["end"] <= last:
+            more = "no completed Windows Hello sign-in is logged with this unlock"
+        else:
+            more = ""
+        r["notes"] = "; ".join(x for x in (more, r["notes"]) if x)
+
+
+def _hello_points(host, hello, locks, unlocks, times, how) -> tuple:
+    """(moments, {method: unlocks}): locks and unlocks from Winlogon, and Hello sign-ins."""
+    out, counts, used = [], {}, set()
+
+    def add(t, what, det, e):
+        out.append({"host": host.name, "time": t, "what": what, "details": det, "evidence": _label(e), "ev": e})
+    for t, e in locks:
+        add(t, "Locked", "Winlogon told its subscribers of a lock (code 4)", e)
+    for t, e in unlocks:
+        h = how.get(t)
+        if h is None:
+            add(t, "Unlocked", "Winlogon told its subscribers of an unlock (code 5)"
+                + ("; no completed Windows Hello sign-in is logged with it" if hello else ""), e)
+            continue
+        used.add(id(h))
+        add(t, f"Unlocked with {h['method']}", (f"user {h['user']}, " if h["user"] else "")
+            + f"signed in at {_fmt(h['t'])} ({_label(h['ev'])})", e)
+    if hello or unlocks:
+        for t in times:
+            m = how[t]["method"] if t in how else "not recorded"
+            counts[m] = counts.get(m, 0) + 1
+    for h in hello:
+        if id(h) in used:
+            continue
+        user = f"user {h['user']}" if h["user"] else "user not given"
+        if h["failed"] is not None:
+            d = _data(h["failed"])
+            add(h["t"], f"{h['method']} sign-in failed", f"{user}, status {d.get('AuthenticationErrorStatus', '?')}, "
+                f"substatus {d.get('AuthenticationErrorSubStatus', '?')}, lockout counter "
+                f"{d.get('SoftwareLockoutCounter', '?')}", h["failed"])
+        elif h["done"] is None:
+            add(h["t"], f"{h['method']} sign-in, result not logged", "a gesture was used (5002); neither 5001 (signed in) "
+                "nor 7001 (failed) follows", h["ev"])
+        else:
+            add(h["t"], f"Signed in with {h['method']}", user, h["ev"])
+    return out, counts
 
 
 # ── moments ──────────────────────────────────────────────────────────────────
