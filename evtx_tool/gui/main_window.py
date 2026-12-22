@@ -6186,6 +6186,8 @@ class _RemoteAssistanceDialog(QDialog):
 
     def _build_ui(self) -> None:
         self.setWindowTitle("Remote Assistance Sessions")
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowMinMaxButtonsHint
+                            | Qt.WindowType.WindowCloseButtonHint)
         self.resize(1150, 650)
         self.setStyleSheet(self._BASE_QSS)
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -7570,6 +7572,8 @@ class _ComputerNormalisationDialog(QDialog):
 
     def _build_ui(self) -> None:
         self.setWindowTitle("Computer Normalisation")
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowMinMaxButtonsHint
+                            | Qt.WindowType.WindowCloseButtonHint)
         self.resize(1100, 600)
         self.setStyleSheet(self._BASE_QSS)
         self.setAttribute(Qt.WA_DeleteOnClose)
@@ -16263,6 +16267,7 @@ class MainWindow(QMainWindow):
         existing = getattr(self, "_logon_sessions_dlg", None)
         if existing is not None:
             try:
+                self._unminimise(existing)
                 existing.show()
                 existing.raise_()
                 existing.activateWindow()
@@ -16501,6 +16506,7 @@ class MainWindow(QMainWindow):
             self._proxy_model.set_bookmark_filter(keys)
         self._update_count_label()
         self._set_status(f"{label or 'Showing'}: {len(keys):,} event(s) in the grid")
+        self._bring_to_front()
 
     # ── tool data: memory while a window shows it, disk for the session ──────
 
@@ -16543,6 +16549,46 @@ class MainWindow(QMainWindow):
         another copy and its data alive); the reference *attr* is dropped."""
         win.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         win.destroyed.connect(lambda *_a, w=win, a=attr: self._forget_tool_window(w, a))
+        self._separate_window(win)
+
+    def _separate_window(self, win) -> None:
+        """Make a tool a window of its own, before it is first shown (user 2026-12-23).
+
+        Qt makes a window with a parent an OWNED window: Windows gives it no
+        taskbar button, keeps it on top of its owner and hides it when the
+        owner is minimised.  Without the owner it has none of that; Qt's
+        parent stays, for its lifetime and self.parent().  closeEvent closes
+        them, which the owner did.
+        """
+        # Not exactly over the last one: each opened centred on the main window.
+        open_ = [x for x in getattr(self, "_tool_windows", []) if _qt_alive(x) and x.isVisible()]
+        if open_:
+            scr = open_[-1].screen() or self.screen()
+            area, at = scr.availableGeometry(), open_[-1].pos() + QPoint(32, 32)
+            if at.x() + 200 > area.right() or at.y() + 200 > area.bottom():
+                at = area.topLeft() + QPoint(16, 16)
+            win.move(max(at.x(), area.left()), max(at.y(), area.top()))
+        # winId() even when there is a windowHandle(): after a move that is one
+        # Qt has not created yet, and creating it (show) sets the owner again.
+        win.winId()
+        win.windowHandle().setTransientParent(None)
+        self._tool_windows = [x for x in getattr(self, "_tool_windows", []) if _qt_alive(x)] + [win]
+        # Dropped when it closes: kept here, it kept all its data in memory.
+        win.destroyed.connect(self._drop_closed_tools)
+
+    def _drop_closed_tools(self, *_a) -> None:
+        self._tool_windows = [x for x in self._tool_windows if _qt_alive(x)]
+
+    @staticmethod
+    def _unminimise(win) -> None:
+        if win.isMinimized():
+            win.setWindowState(win.windowState() & ~Qt.WindowState.WindowMinimized)
+
+    def _bring_to_front(self) -> None:
+        """Show this window over the tool whose action it carries out."""
+        self._unminimise(self)
+        self.raise_()
+        self.activateWindow()
 
     def _forget_tool_window(self, win, attr) -> None:
         if attr and getattr(self, attr, None) is win:
@@ -16796,6 +16842,7 @@ class MainWindow(QMainWindow):
         from .process_dossier import ProcessDossierWindow
         win = getattr(self, "_dossier_win", None)
         if win is not None and _qt_alive(win) and win.index is index and not win.out_of_date:
+            self._unminimise(win)                # asked for again: show() alone leaves it minimised
             return win
         if win is not None and _qt_alive(win):
             win.close()
@@ -17244,6 +17291,7 @@ class MainWindow(QMainWindow):
             self._say_no_remote_access()                     # L1-10
             return
         self._ra_dlg = dlg
+        self._separate_window(dlg)
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -17309,6 +17357,7 @@ class MainWindow(QMainWindow):
             + (f" starting {ts}" if ts else "")
             + (" (it replaces the bookmark filter)" if _had_bm else "")
         )
+        self._bring_to_front()
 
     def _drop_logon_session_filter(self) -> None:
         """Remove an active logon-session filter before another session-type
@@ -17843,6 +17892,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._computer_norm_dlg = dlg
+        self._separate_window(dlg)
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -17882,6 +17932,7 @@ class MainWindow(QMainWindow):
             f"Filtered to events where Computer matches "
             f"{n} variant{'s' if n != 1 else ''}."
         )
+        self._bring_to_front()
 
     # ── Juggernaut Mode — post-parse analysis (Hayabusa) ─────────────────────
 
@@ -18479,6 +18530,7 @@ class MainWindow(QMainWindow):
                 f"  \u2022  LogonId {logon_id}  \u2022  started {start}{dur_part}"
             )
             self._session_filter_widget.setVisible(True)
+            self._bring_to_front()
         else:
             self._session_filter_widget.setVisible(False)
 
@@ -20574,6 +20626,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_status_seq", 0) == _status_before:
             self._say_after(f"Around this event: {self._around_window_label(before, after)} "
                             f"of {a_disp[:19]} on {host_label}")
+        self._bring_to_front()
 
     @staticmethod
     def _around_counts_lines(n: int, no_ts: int, snapshot: bool) -> list[str]:
@@ -22817,6 +22870,11 @@ class MainWindow(QMainWindow):
                 "EventHawk could not delete this session's temporary tool data (a file in it is in use by "
                 f"another program):\n{st.dir}\n\nIt holds copies of analysis results; it is deleted the next "
                 "time EventHawk starts, or you can delete the folder yourself.")
+        # The tools are windows of their own: without this they stayed on
+        # screen, and the program with them, after EventHawk was closed.
+        for _x in getattr(self, "_tool_windows", []):
+            if _qt_alive(_x):
+                _x.close()
         event.accept()
 
     def _remove_pending_parquet_dirs(self) -> None:
