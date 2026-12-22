@@ -40,6 +40,7 @@ def _jm_load_question(tool: str, n: int) -> str:
 # Every CSV this window writes is formula-safe (see exporters.csv_cell).
 from evtx_tool.output.exporters import safe_csv_writer as _safe_csv_writer  # noqa: E402
 from evtx_tool.output.exporters import SafeDictWriter as _SafeDictWriter    # noqa: E402
+from evtx_tool.gui import tool_times                                        # noqa: E402
 from evtx_tool.output.exporters import event_data_text as _event_data_text  # noqa: E402
 from evtx_tool.output.exporters import export_open as _export_open          # noqa: E402
 
@@ -2686,7 +2687,7 @@ def _ts_disp(session: dict, which: str) -> str:
     second-truncated value, so a session dict built before those fields
     existed still renders.
     """
-    return _fmt_ts_precision(
+    return tool_times.fmt(
         session.get(f"{which}_ts_full") or session.get(f"{which}_ts") or "",
         get_ts_precision(),
     )
@@ -2893,7 +2894,7 @@ class _LogonSessionDialog(QDialog):
 
         # ── Table ─────────────────────────────────────────────────────────
         self._tbl = QTableWidget(0, len(self._HEADERS))
-        self._tbl.setHorizontalHeaderLabels(self._HEADERS)
+        self._tbl.setHorizontalHeaderLabels(tool_times.headers(self._HEADERS))
         self._tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -2910,6 +2911,7 @@ class _LogonSessionDialog(QDialog):
         # the Initiation text (what the logon type means) is the Logon Type cell's tooltip instead.
         for i, w in enumerate([150, 80, 150, 0, 90, 130, 130, 150, 46, 70, 96, 120]):
             self._tbl.setColumnWidth(i, w)
+        tool_times.set_headers(self._tbl, self._HEADERS)          # wide enough for the zone's name
         self._tbl.setColumnHidden(3, True)
         hdr.setStretchLastSection(True)
 
@@ -2950,6 +2952,7 @@ class _LogonSessionDialog(QDialog):
         btn_export.setToolTip("Export the sessions as shown (filters and sort order) to a CSV file")
         btn_export.clicked.connect(self._on_export_csv)
         btn_row.addWidget(btn_export)
+        btn_row.addWidget(tool_times.times_box(self))
 
         btn_row.addStretch()
 
@@ -2985,14 +2988,14 @@ class _LogonSessionDialog(QDialog):
             # branch (explicit logoff / inferred next-logon / last-seen) can show
             # real sub-second detail rather than fabricated zeros.
             _digits = get_ts_precision()
-            start_disp = _fmt_ts_precision(s["start_ts"], _digits) if s["start_ts"] else ""
+            start_disp = tool_times.fmt(s["start_ts"], _digits) if s["start_ts"] else ""
             # End is the logoff, and only the logoff.  The last event seen is
             # its own column: it shows activity, not that the session ended.
             end_disp   = (
-                _fmt_ts_precision(s["logoff_ts"], _digits) if s.get("logoff_ts") else "Not logged"
+                tool_times.fmt(s["logoff_ts"], _digits) if s.get("logoff_ts") else "Not logged"
             )
             last_disp  = (
-                _fmt_ts_precision(s["last_seen_ts_full"], _digits) if s.get("last_seen_ts_full") else ""
+                tool_times.fmt(s["last_seen_ts_full"], _digits) if s.get("last_seen_ts_full") else ""
             )
 
             cells = [
@@ -3018,6 +3021,9 @@ class _LogonSessionDialog(QDialog):
                         item.setToolTip(s["power_note"])          # L1-14
                 elif col in (8, 9):   # Procs, Priv Events — sort numerically
                     item = _IntItem(text)
+                elif col in (5, 6, 11):   # Start, End, Last Activity
+                    item = tool_times.TimeItem(s.get({5: "start_ts", 6: "logoff_ts"}.get(col, "last_seen_ts_full")),
+                                               _digits, text)
                 else:
                     item = QTableWidgetItem(text)
                 align = (
@@ -3064,7 +3070,7 @@ class _LogonSessionDialog(QDialog):
         try:
             with _export_open(path, newline="", encoding="utf-8-sig") as f:
                 writer = _safe_csv_writer(f)
-                writer.writerow(self._HEADERS)
+                writer.writerow(tool_times.headers(self._HEADERS))
                 for r in range(self._tbl.rowCount()):
                     if scope is not False and self._tbl.isRowHidden(r):
                         continue
@@ -3079,6 +3085,13 @@ class _LogonSessionDialog(QDialog):
         QMessageBox.information(self, "Export Complete", f"Saved {n} session(s) to:\n{path}")
 
     # ── Interaction ───────────────────────────────────────────────────────
+
+    def refresh_zone(self) -> None:
+        """The time zone of the tools' times changed (tool_times)."""
+        if getattr(self, "_badge_session", None) is not None:
+            self._show_badge()
+        tool_times.set_headers(self._tbl, self._HEADERS)
+        self._apply_display_filters()
 
     def refresh_precision(self, digits: int) -> None:
         """View > Timestamp Precision changed: re-draw the times (GEM5-21)."""
@@ -3103,7 +3116,7 @@ class _LogonSessionDialog(QDialog):
             _digits = get_ts_precision()
 
             def _times(s):
-                return " ".join(_fmt_ts_precision(s.get(k), _digits) for k in
+                return " ".join(tool_times.fmt(s.get(k), _digits) for k in
                                 ("start_ts", "logoff_ts", "last_seen_ts_full") if s.get(k)).lower()
             sessions = [
                 s for s in sessions
@@ -3180,14 +3193,20 @@ class _LogonSessionDialog(QDialog):
         # or no matching events).  None / True both mean "filter active".
         if _applied is False:
             return
+        self._badge_session = sess
+        self._show_badge()
+        self._filter_badge.setVisible(True)
+
+    def _show_badge(self) -> None:
+        """The session filtered to, its start as the table shows it."""
+        sess = self._badge_session
         self._filter_badge.setText(
             f"\U0001f510  Filtering:  {sess['user'] or '?'}  \u2022  "
             f"{sess['logon_type_label'] or '?'}  \u2022  "
             f"LogonId {sess['lid']}  \u2022  "
-            f"started {sess['start_ts'].replace('T',' ')[:19] if sess['start_ts'] else '?'}"
+            f"started {tool_times.fmt(sess['start_ts'], 0) + f' ({tool_times.label()})' if sess['start_ts'] else '?'}"
             + (f"  \u2022  duration {sess['duration']}" if sess["duration"] else "")
         )
-        self._filter_badge.setVisible(True)
 
     def _on_clear_filter(self) -> None:
         self._on_filter_fn(None, None)
@@ -4424,7 +4443,7 @@ class _WifiHistoryDialog(QDialog):
 
         # ── Table ─────────────────────────────────────────────────────────
         self._tbl = QTableWidget(0, len(self._HEADERS))
-        self._tbl.setHorizontalHeaderLabels(self._HEADERS)
+        self._tbl.setHorizontalHeaderLabels(tool_times.headers(self._HEADERS))
         self._tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -4446,6 +4465,7 @@ class _WifiHistoryDialog(QDialog):
         # "Unavailable (...)"): at 75 px it was cut off (L2-10).
         for i, w in enumerate([140, 145, 90, 160, 140, 140, 230, 75, 90, 90, 200, 120, 400]):
             self._tbl.setColumnWidth(i, w)
+        tool_times.set_headers(self._tbl, self._HEADERS)          # wide enough for the zone's name
 
         self._tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._tbl.customContextMenuRequested.connect(self._on_context_menu)
@@ -4460,6 +4480,7 @@ class _WifiHistoryDialog(QDialog):
         btn_export.setToolTip("Export currently-filtered sessions to a CSV file")
         btn_export.clicked.connect(self._on_export_csv)
         btn_row.addWidget(btn_export)
+        btn_row.addWidget(tool_times.times_box(self))
 
         btn_row.addStretch()
 
@@ -4521,7 +4542,11 @@ class _WifiHistoryDialog(QDialog):
             ]
 
             for col, text in enumerate(cells):
-                item = _DurationItem(text) if col == 6 else QTableWidgetItem(text)
+                if col in (4, 5):
+                    _k = "connect_ts" if col == 4 else "disconnect_ts"
+                    item = tool_times.TimeItem(s.get(_k + "_full") or s[_k], digits, text)
+                else:
+                    item = _DurationItem(text) if col == 6 else QTableWidgetItem(text)
                 if col == 6 and text:
                     item.setToolTip(text)                     # whole, wherever it is cut (L2-10)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -4539,9 +4564,9 @@ class _WifiHistoryDialog(QDialog):
         the CSV export writes too (Gemini audit 8-13).  Only a session still
         open reads "Active": a failed attempt or a session whose disconnect was
         not logged has no disconnect time either (8-08)."""
-        conn = _WifiHistoryDialog._fmt_disp_ts(s.get("connect_ts_full") or s["connect_ts"], digits)
+        conn = tool_times.fmt(s.get("connect_ts_full") or s["connect_ts"], digits)
         if s["disconnect_ts"]:
-            disc = _WifiHistoryDialog._fmt_disp_ts(s.get("disconnect_ts_full") or s["disconnect_ts"], digits)
+            disc = tool_times.fmt(s.get("disconnect_ts_full") or s["disconnect_ts"], digits)
         elif s["duration"] == "Active":
             disc = "Active"
         else:
@@ -4558,6 +4583,11 @@ class _WifiHistoryDialog(QDialog):
         return conn, disc, dur
 
     # ── Filtering / summary ───────────────────────────────────────────────
+
+    def refresh_zone(self) -> None:
+        """The time zone of the tools' times changed (tool_times)."""
+        tool_times.set_headers(self._tbl, self._HEADERS)
+        self._apply_display_filters()
 
     def refresh_precision(self, digits: int) -> None:
         """View > Timestamp Precision changed: re-draw the times (GEM5-21)."""
@@ -4675,7 +4705,7 @@ class _WifiHistoryDialog(QDialog):
         try:
             with _export_open(path, newline="", encoding="utf-8-sig") as f:
                 writer = _safe_csv_writer(f)
-                writer.writerow(self._HEADERS)
+                writer.writerow(tool_times.headers(self._HEADERS))
                 # Low fix: rebuild row order from the table's current visual state
                 # so an interactive column sort is reflected in the exported file.
                 ordered: list[dict] = []
@@ -6246,7 +6276,7 @@ class _RemoteAssistanceDialog(QDialog):
 
         # ── Table ──────────────────────────────────────────────────────────
         self._tbl = QTableWidget(0, len(self._HEADERS))
-        self._tbl.setHorizontalHeaderLabels(self._HEADERS)
+        self._tbl.setHorizontalHeaderLabels(tool_times.headers(self._HEADERS))
         self._tbl.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._tbl.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -6287,6 +6317,7 @@ class _RemoteAssistanceDialog(QDialog):
         btn_export = QPushButton("Export CSV…")
         btn_export.clicked.connect(self._on_export_csv)
         brow.addWidget(btn_export)
+        brow.addWidget(tool_times.times_box(self))
 
         brow.addStretch()
 
@@ -6299,6 +6330,11 @@ class _RemoteAssistanceDialog(QDialog):
         root.addLayout(brow)
 
     # ── Display logic ──────────────────────────────────────────────────────
+
+    def refresh_zone(self) -> None:
+        """The time zone of the tools' times changed (tool_times)."""
+        tool_times.set_headers(self._tbl, self._HEADERS)
+        self._apply_display_filters()
 
     def refresh_precision(self, digits: int) -> None:
         """View > Timestamp Precision changed: re-draw the times (GEM5-21)."""
@@ -6392,6 +6428,9 @@ class _RemoteAssistanceDialog(QDialog):
                     # Numeric sort: UserRole = integer event count
                     item = _NumericSortItem(text)
                     item.setData(Qt.ItemDataRole.UserRole, s["event_count"])
+                elif c in (2, 3):        # Start, End
+                    _k = "start_ts" if c == 2 else "end_ts"
+                    item = tool_times.TimeItem(s.get(_k + "_full") or s.get(_k), get_ts_precision(), text)
                 else:
                     item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
@@ -6590,7 +6629,7 @@ class _RemoteAssistanceDialog(QDialog):
                     f"CSV extractors ({len(_EXTRACTORS)}) out of sync with "
                     f"_HEADERS ({len(self._HEADERS)})"
                 )
-                writer.writerow(self._HEADERS)
+                writer.writerow(tool_times.headers(self._HEADERS))
                 for s in ordered:
                     writer.writerow([fn(s) for fn in _EXTRACTORS])
         except Exception as exc:
@@ -17300,7 +17339,7 @@ class MainWindow(QMainWindow):
         self._lbl_session_filter.setText(
             f"🔐 Remote access filter:  {typ}"
             + (f"  •  {session_info.get('computer')}" if session_info.get("computer") else "")
-            + (f"  •  started {ts}" if ts else "")
+            + (f"  •  started {ts} UTC" if ts else "")
             + f"  •  {n:,} event{'s' if n != 1 else ''}")
         self._session_filter_widget.setVisible(True)
         self._set_status(
@@ -18476,7 +18515,7 @@ class MainWindow(QMainWindow):
             dur_part   = f"  duration {duration}" if duration else ""
             self._lbl_session_filter.setText(
                 f"\U0001f510 Session filter:  {user}  \u2022  {type_label}"
-                f"  \u2022  LogonId {logon_id}  \u2022  started {start}{dur_part}"
+                f"  \u2022  LogonId {logon_id}  \u2022  started {start}{' UTC' if start else ''}{dur_part}"
             )
             self._session_filter_widget.setVisible(True)
         else:
@@ -22093,6 +22132,7 @@ class MainWindow(QMainWindow):
         self._set_status(f"Timezone: {_labels.get(self._tz_mode, self._tz_mode)}"
                          + (f" ({_tz_unavailable} not available)" if _tz_unavailable else ""))
         self._refresh_v2_times()
+        tool_times.refresh_windows()
         self._retime_views()
         # A date filter matches other rows in the new zone: the event count
         # and the filter cue kept the old zone's (Gemini audit 5, GEM5-25).

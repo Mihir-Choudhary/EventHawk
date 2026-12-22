@@ -61,7 +61,7 @@ py -3.12 evtx_tool.py parse .\logs --date-from 2026-05-10T09:00:00+05:30 --date-
 
 ## Tool windows and exports
 
-- Session and activity tools (Logon Sessions, RDP, Wi-Fi, System Activity) label their times **UTC**; System Activity uses the chosen precision. Do not assume every tool table follows the grid's zone: read its column header.
+- Session and activity tools (Logon Sessions, RDP, Wi-Fi, System Activity) show **UTC** until you choose the main window's zone in the **Times** box at the bottom of any of them. The choice covers all four and is remembered. Their headings, details and CSV exports use the zone shown and name it in the column header; System Activity's HTML report stays in UTC. Stored times and durations do not change.
 - The 2.0 views (Process Dossier, Network Provenance, Persistence) show times in the display zone. Network Provenance's exports give each time in UTC beside the shown zone and name the zone.
 - Event exports write the events' own timestamps (ISO 8601 UTC in HTML and XML in both modes), not the grid's formatted text.
 
