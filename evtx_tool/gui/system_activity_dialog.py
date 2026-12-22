@@ -1,8 +1,8 @@
 """System Activity tool: the dialog and its Juggernaut fetch worker.
 
 The periods and moments come from evtx_tool.analysis.system_activity.build();
-this module only shows them.  Times are UTC like the other session tools, at
-the analyst's chosen precision; durations are exact (host_power.fmt_secs).
+this module only shows them.  Times are UTC or, as in the other session tools,
+the main window's zone (tool_times), at the analyst's chosen precision; durations are exact (host_power.fmt_secs).
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QTableWidgetItem, QTabWidget, QVBoxLayout)
 
 from evtx_tool.analysis.host_power import fmt_secs
+from evtx_tool.gui import tool_times
 from evtx_tool.gui.theme import COLORS, rebuild_on_theme, tc
 from evtx_tool.analysis.system_activity import ACTIVITY_SQL
 from evtx_tool.core.heavyweight.sql_paths import sql_path_list as _sql_path_list  # Gemini 13-01
@@ -78,8 +79,7 @@ def fmt_duration(td, digits: int) -> str:
 def fmt_time(d, digits: int) -> str:
     if d is None:
         return "Unavailable"
-    s = d.strftime("%Y-%m-%d %H:%M:%S")
-    return s + (f".{d.microsecond:06d}"[:digits + 1] if digits else "")
+    return tool_times.fmt_dt(d, digits)
 
 
 class _SortItem(QTableWidgetItem):
@@ -212,6 +212,7 @@ class SystemActivityDialog(QDialog):
         b = QPushButton("Export Moments CSV")
         b.clicked.connect(lambda: self._export(timeline=False))
         btns.addWidget(b)
+        btns.addWidget(tool_times.times_box(self))
         btns.addStretch()
         b = QPushButton("Close")
         b.clicked.connect(self.close)
@@ -224,7 +225,7 @@ class SystemActivityDialog(QDialog):
 
     def _table(self, headers, widths):
         t = QTableWidget(0, len(headers))
-        t.setHorizontalHeaderLabels(headers)
+        t.setHorizontalHeaderLabels(tool_times.headers(headers))
         t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -234,6 +235,7 @@ class SystemActivityDialog(QDialog):
         t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         for i, w in enumerate(widths):
             t.setColumnWidth(i, w)
+        tool_times.set_headers(t, headers)
         t.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         t.customContextMenuRequested.connect(lambda pos, tt=t: self._menu(tt, pos))
         return t
@@ -258,6 +260,12 @@ class SystemActivityDialog(QDialog):
 
     def point_cells(self, p):
         return [p["host"], fmt_time(p["time"], self._digits), p["what"], p["details"], p["evidence"]]
+
+    def refresh_zone(self) -> None:
+        """The time zone of the tools' times changed (tool_times)."""
+        tool_times.set_headers(self._tbl, TIMELINE_HEADERS)
+        tool_times.set_headers(self._tbl_pts, MOMENT_HEADERS)
+        self._refresh()
 
     def refresh_precision(self, digits: int) -> None:
         """View > Timestamp Precision changed: the tables, filtering and
@@ -377,7 +385,7 @@ class SystemActivityDialog(QDialog):
         if tbl is self._tbl:
             dur = fmt_secs(it["duration"]) if it["duration"] is not None else "Unavailable"
             html = (f"<b>{e(it['state'])}</b> &nbsp;<span style='color:{dim}'>{e(it['layer'])} · {e(it['host'])}"
-                    f"</span><br>{e(fmt_time(it['start'], 6))} &nbsp;→&nbsp; {e(fmt_time(it['end'], 6))} UTC"
+                    f"</span><br>{e(fmt_time(it['start'], 6))} &nbsp;→&nbsp; {e(fmt_time(it['end'], 6))} {e(tool_times.label())}"
                     f" &nbsp;·&nbsp; <b>{e(dur)}</b><br>"
                     f"<span style='color:{dim}'>Started by</span> {e(it['started_by'])} &nbsp;·&nbsp; "
                     f"<span style='color:{dim}'>Ended by</span> {e(it['ended_by'])}")
@@ -385,7 +393,7 @@ class SystemActivityDialog(QDialog):
                 html += f"<br><span style='color:{dim}'>Notes</span> {e(it['notes'])}"
         else:
             html = (f"<b>{e(it['what'])}</b> &nbsp;<span style='color:{dim}'>{e(it['host'])}</span>"
-                    f"<br>{e(fmt_time(it['time'], 6))} UTC<br>{e(it['details'])}"
+                    f"<br>{e(fmt_time(it['time'], 6))} {e(tool_times.label())}<br>{e(it['details'])}"
                     f"<br><span style='color:{dim}'>Evidence</span> {e(it['evidence'])}")
         self._lbl_details.setText(html)
 
@@ -501,7 +509,7 @@ class SystemActivityDialog(QDialog):
         items = self.visible_order(tbl, only_shown)
         with export_open(path, newline="", encoding="utf-8-sig") as f:
             w = safe_csv_writer(f)
-            w.writerow(TIMELINE_HEADERS if timeline else MOMENT_HEADERS)
+            w.writerow(tool_times.headers(TIMELINE_HEADERS if timeline else MOMENT_HEADERS))
             for it in items:
                 w.writerow(self.row_cells(it) if timeline else self.point_cells(it))
         return len(items)
