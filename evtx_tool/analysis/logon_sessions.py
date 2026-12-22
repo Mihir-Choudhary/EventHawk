@@ -146,6 +146,7 @@ def build_sessions(events: list[dict]) -> list[dict]:
             "last_seen_ts":   "",
             "last_seen_ts_raw": "",   # full-precision raw of the last-seen event (display only)
             "related_keys":   set(),
+            "source_files":   set(),
             "linked_lid_raw": "",   # TargetLinkedLogonId from 4624, resolved later
             "linked_lid":     "",   # resolved sibling LogonId after post-pass
             "linked_session_key": None,  # exact sibling session identity
@@ -171,6 +172,8 @@ def build_sessions(events: list[dict]) -> list[dict]:
                 _raw = str(ev.get("timestamp", "") or "")
                 if _raw > sess["last_seen_ts_raw"]:
                     sess["last_seen_ts_raw"] = _raw
+        # The log of each event; a copy of it is not another log to look in.
+        sess["source_files"].add(str(ev.get("source_file") or ev.get("_source_file") or ""))
         for src in (ev, *_copies.get(id(ev), ())):
             rid = src.get("_record_id")
             if rid is not None:
@@ -521,6 +524,7 @@ def build_sessions(events: list[dict]) -> list[dict]:
                 # the file of its logon (or logoff): a blank Computer is keyed per file (GEM4-20)
                 "source_file":         str((logon_ev or logoff_ev or {}).get("source_file")
                                            or (logon_ev or logoff_ev or {}).get("_source_file") or ""),
+                "source_files":        sorted(f for f in sess["source_files"] if f),
                 "related_keys":        frozenset(sess["related_keys"]),
                 "linked_related_keys": frozenset(sess["related_keys"]),
                 "linked_lid":          sess.get("linked_lid", ""),
@@ -570,6 +574,8 @@ def build_sessions(events: list[dict]) -> list[dict]:
         _union_keys = frozenset(set(_sd["related_keys"]) | set(_sib["related_keys"]))
         _sd["linked_related_keys"] = _union_keys
         _sib["linked_related_keys"] = _union_keys
+        # The filter covers both, so their logs are both sessions' logs.
+        _sd["source_files"] = _sib["source_files"] = sorted({*_sd["source_files"], *_sib["source_files"]})
 
     result.sort(key=lambda s: (s["scope_start_ts"], s["computer"], s["lid"]))
     return result
