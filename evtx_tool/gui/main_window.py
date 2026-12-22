@@ -11448,11 +11448,10 @@ class MainWindow(QMainWindow):
 
         if _is_pivot_tab_key(filepath):
             # Remove the chain's entry from the file tree
-            root = self._file_tree.invisibleRootItem()
-            for i in range(root.childCount()):
-                _ti = root.child(i)
+            for i in range(self._file_tree.topLevelItemCount()):
+                _ti = self._file_tree.topLevelItem(i)
                 if _ti and _ti.data(0, Qt.ItemDataRole.UserRole) == filepath:
-                    root.removeChild(_ti)
+                    self._file_tree.takeTopLevelItem(i)
                     break
 
             # In merged mode: if no chain tabs remain, restore the collapsed state
@@ -11554,13 +11553,15 @@ class MainWindow(QMainWindow):
         while it.value():
             item = it.value()
             if item.data(0, Qt.ItemDataRole.UserRole) == filepath:
-                parent = item.parent() or self._file_tree.invisibleRootItem()
-                parent.removeChild(item)
-                if parent is not self._file_tree.invisibleRootItem():
-                    if parent.childCount():
-                        parent.setText(1, f"{parent.childCount():,}")
+                group = item.parent()
+                if group is None:
+                    self._file_tree.takeTopLevelItem(self._file_tree.indexOfTopLevelItem(item))
+                else:
+                    group.takeChild(group.indexOfChild(item))
+                    if group.childCount():
+                        group.setText(1, f"{group.childCount():,}")
                     else:
-                        self._file_tree.invisibleRootItem().removeChild(parent)
+                        self._file_tree.takeTopLevelItem(self._file_tree.indexOfTopLevelItem(group))
                 break
             it += 1
 
@@ -11579,9 +11580,11 @@ class MainWindow(QMainWindow):
 
     def _add_tree_entry(self, item) -> None:
         """Add a top-level entry (a pivot tab) above the Empty logs group."""
-        root = self._file_tree.invisibleRootItem()
-        for i in range(root.childCount()):
-            if root.child(i).data(0, Qt.ItemDataRole.UserRole) == self._EMPTY_GROUP_KEY:
+        # Not through invisibleRootItem(): PySide then ties the rows to that
+        # temporary object and frees them with it, while the list still has
+        # them (EventHawk crashed after an Around tab and Remove File).
+        for i in range(self._file_tree.topLevelItemCount()):
+            if self._file_tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) == self._EMPTY_GROUP_KEY:
                 self._file_tree.insertTopLevelItem(i, item)
                 return
         self._file_tree.addTopLevelItem(item)
@@ -22132,14 +22135,10 @@ class MainWindow(QMainWindow):
             idx = self._events_tab_widget.indexOf(st.table)
             if idx >= 0:
                 self._events_tab_widget.setTabText(idx, label)
-            stack = [self._file_tree.invisibleRootItem()]
-            while stack:
-                it = stack.pop()
-                for i in range(it.childCount()):
-                    c = it.child(i)
-                    if c.data(0, _Qt.ItemDataRole.UserRole) == key:
-                        c.setText(0, label)
-                    stack.append(c)
+            for i in range(self._file_tree.topLevelItemCount()):      # its row is a top-level one (_add_tree_entry)
+                c = self._file_tree.topLevelItem(i)
+                if c.data(0, _Qt.ItemDataRole.UserRole) == key:
+                    c.setText(0, label)
 
     def _refresh_detail_for_selection(self) -> None:
         """Re-render the Event Detail pane for the selected row after a
