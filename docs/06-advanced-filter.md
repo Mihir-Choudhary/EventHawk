@@ -89,6 +89,8 @@ Times are in the **display time zone** (see [time zones](06b-timezone.md)); Even
 | **Or the last** *N* days and hours | A moving window ending now: re-applying it later moves it. Use a range for a fixed case window. |
 | **Or one day** | One calendar day, 00:00:00 to 23:59:59 |
 
+The arrow of **From** and **To** opens a calendar with a 24-hour clock. Click the hour (1-12 on the outer ring, 13-00 on the inner one), then the minutes; click the hour or minutes above the dial to change either again, or type the time under the calendar for seconds. Picking a time ticks **Use times**.
+
 **Exclude** on a time row shows the events outside it. A From later than To is refused. On the day clocks go back, the repeated hour is included whole.
 
 The From and To pickers start at the loaded events' own first and last days, not today.
