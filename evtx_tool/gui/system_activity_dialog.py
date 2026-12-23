@@ -36,7 +36,9 @@ _COLOURS = {"On": "#e3f4e1", "Sleep": "#dde7f7", "Hibernate": "#e6dff5", "Sleep 
 
 COVERAGE = ("Screen on/off comes from Kernel-Power 566 (Windows 10 2004 and later, Windows 11); its session "
             "types (0 screen on, 1 screen off, 3 sleep) are inferred from the logs, not documented by Microsoft. "
-            "Lock and screen saver need the Security policy \"Audit Other Logon/Logoff Events\", off by default. "
+            "Security's lock and screen saver events need the policy \"Audit Other Logon/Logoff Events\", off by "
+            "default; without them locks come from Winlogon/Operational, and how it was unlocked (PIN, fingerprint, "
+            "face) from HelloForBusiness/Operational. "
             "A time the events do not prove reads Unavailable.")
 
 
@@ -48,7 +50,7 @@ SHORT_PERIOD_SECS = 1.0
 # Legend: (label, colour key in _COLOURS)
 _LEGEND = (("On", "On"), ("Sleep / hibernate", "Sleep"), ("Hibernate", "Hibernate"),
            ("Modern Standby", "Modern Standby"), ("Shut down / off", "Shut down"),
-           ("Unexpected shutdown", "Off (unexpected shutdown)"), ("Locked", "Locked"))
+           ("Unexpected shutdown", "Off (unexpected shutdown)"), ("Locked / screen saver", "Locked"))
 
 
 def fmt_total(td) -> str:
@@ -140,7 +142,9 @@ class SystemActivityDialog(QDialog):
         self._chk = {}
         for name, tip in (("Power", "On, sleep, hibernate, Modern Standby, shut down"),
                           ("Screen", "Screen on / off (Kernel-Power 566)"),
-                          ("Lock", "Locked / screen saver (Security 4800-4803)")):
+                          ("Lock", "Locked (Security 4800 / 4801, Winlogon 811)"),
+                          ("Screen saver", "Screen saver running (Security 4802 / 4803). Windows logs it only with the "
+                                           "audit policy \"Other Logon/Logoff Events\" on, which is off by default.")):
             c = QCheckBox(name)
             c.setChecked(True)
             c.setToolTip(tip)
@@ -174,7 +178,7 @@ class SystemActivityDialog(QDialog):
 
         self._tabs = QTabWidget()
         one_host = len(self._res.get("hosts", [])) <= 1
-        self._tbl = self._table(TIMELINE_HEADERS, [80 if one_host else 150, 60, 190, 150, 150, 100, 230, 230, 300])
+        self._tbl = self._table(TIMELINE_HEADERS, [80 if one_host else 150, 85, 190, 150, 150, 100, 230, 230, 300])
         self._tbl_pts = self._table(MOMENT_HEADERS, [80 if one_host else 150, 150, 230, 520, 200])
         # The last column (Notes / Evidence) takes the spare width, and the
         # selected row is shown in full below: long notes were cut off and
@@ -335,14 +339,23 @@ class SystemActivityDialog(QDialog):
         import html as _html
         who = _html.escape(host) if host is not None else f"{len(self._res.get('hosts', []))} computer(s)"
         lines, exact = [], []
-        for layer in ("Power", "Screen", "Lock"):
+        for layer in ("Power", "Screen", "Lock", "Screen saver"):
             items = sorted(((lbl, v) for (ly, lbl), v in tot.items() if ly == layer),
                            key=lambda kv: (rank.get(kv[0], 99), kv[0]))
             if not items:
                 continue
             lines.append(f"<b>{layer}</b>&nbsp; " + " &nbsp;·&nbsp; ".join(
-                f"{lbl} <b>{fmt_total(v)}</b>" for lbl, v in items))
+                f"{lbl if lbl != layer else ''} <b>{fmt_total(v)}</b>".lstrip() for lbl, v in items))
             exact += [f"{layer} / {lbl}: {fmt_secs(v)}" for lbl, v in items]
+        how: dict = {}                       # unlock method -> times
+        for h, c in (self._res.get("unlocks") or {}).items():
+            if host is None or h == host:
+                for m, n in c.items():
+                    how[m] = how.get(m, 0) + n
+        if how:
+            lines.append("<b>Unlocks</b>&nbsp; " + " &nbsp;·&nbsp; ".join(
+                f"{_html.escape(m if m != 'not recorded' else 'method not recorded')} <b>{n:,}</b>" for m, n in
+                sorted(how.items(), key=lambda kv: (kv[0] == "not recorded", -kv[1], kv[0]))))
         txt = f"<b>{who}</b>" + ("<br>" + "<br>".join(lines) if lines else "")
         if unknown:
             txt += (f"<br><span style='color:{tc('#8a4800')};'>{unknown} period(s) with an unknown start or "
