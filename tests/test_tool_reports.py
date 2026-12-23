@@ -101,6 +101,19 @@ def writer():
     check("JSON: notes, zone, tables with named values", j["notes"][1] == "Second" and j["time_zone"] == "UTC"
           and j["tables"][0]["rows"][0]["Name"] == "alice", list(j))
 
+    part = R.Report("Part", tables=[R.Table("DNS queries", ["A"], [["1"]], total=1204, note="First 1 of 1,204."),
+                                    R.Table("Files", ["A"], [], total=9, note="Could not be read: disk error."),
+                                    R.Table("Pipes", ["A"], [])])
+    for f in p:
+        R.write(part, p[f], f)
+    page, text = read(p["html"]), read(p["csv"], "utf-8-sig")
+    check("a heading counts every row there is, not only the rows listed", "DNS queries (1,204)" in page and "Files (9)" in page)
+    check("'None' is said only of a table with no rows at all, in every format",
+          all(s.count("None in the loaded logs.") == 1 for s in (page.split('id="data"')[0], text)) and "Pipes: None" in text
+          and sum("None in the loaded" in str(c.value) for r in load_workbook(p["xlsx"])["About"] for c in r) == 1)
+    check("JSON says how many there are", [t.get("total") for t in json.loads(read(p["json"]))["tables"]] == [1204, 9, None])
+    R.write(rep, p["json"], "json")
+
     log = os.path.join(TMP, "log.txt")
     with open(log, "wb") as fh:
         fh.write(b"ElfFile\x00rest")

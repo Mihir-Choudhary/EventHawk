@@ -9,7 +9,7 @@ from PySide6.QtGui import QDesktopServices, QTextDocumentFragment
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QProgressDialog, QPushButton
 
 logger = logging.getLogger(__name__)
-WAIT_ROWS = 5_000                      # Excel, the slowest, takes about a third of a second for these
+WAIT_ROWS = 5_000                      # Excel, the slowest, takes about a second for these
 
 FORMATS = (("html", "HTML report…", "One file for any web browser: search, sort, filter, print"),
            ("xlsx", "Excel…", "A workbook with a sheet per table"),

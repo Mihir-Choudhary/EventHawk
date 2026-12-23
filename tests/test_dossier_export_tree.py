@@ -47,6 +47,14 @@ def main() -> int:
     html = open(h, encoding="utf-8").read()
     check("HTML: parent chain and descendants sections", "Parent chain (2)" in html and "Descendants (2)" in html)
     check("HTML: 'Data coverage:' once", "Data coverage: Data coverage:" not in html)
+    real = idx.section_page
+    idx.section_page = lambda ref, s, *a: (_ for _ in ()).throw(OSError("disk")) if s == "dns" else real(ref, s, *a)
+    for f in ("html", "csv"):
+        body = open(export_dossier(me, idx, [FULL_LINE], os.path.join(tmp, "e." + f), f), encoding="utf-8-sig").read()
+        at = body[body.index("DNS queries"):][:500]
+        check(f"{f}: a section that could not be read says so, never 'None'", "Could not be read" in at and "Not read." in at
+              and "None in the loaded logs" not in at.split("Not read.")[0], at)
+    idx.section_page = real
     from evtx_tool.output import net_provenance_export as NX
     import test_net_provenance_gui as NG
     from evtx_tool.analysis import net_provenance as NP

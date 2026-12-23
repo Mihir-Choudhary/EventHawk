@@ -186,7 +186,9 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
         note = " ".join(x for x in (summaries.get(s, ""), f"Data coverage: {notes[s]}" if notes.get(s) else "",
                                     f"First {len(rows):,} of {n:,}, newest first." if n > len(rows) else "") if x)
         tables.append(Table(SECTION_TITLES.get(s, s), ["Time (UTC)", f"Time ({zone})", "Side", "Link", "What"], rows,
-                            note=note, filters=("Side",)))
+                            note=note, filters=("Side",), total=n,
+                            # A read failure is not an absence of events (Codex B-05).
+                            empty="Not read." if s in errors else "None in the loaded logs."))
     cov = [ln if str(ln).startswith("Data coverage:") else f"Data coverage: {ln}" for ln in lines]   # the prefix once (L3-09)
     write(Report(f"Process Dossier: {node.image or '?'}", "Review priorities, not proof.",
                  notes=cov or ["Data coverage: not worked out."], pairs=ident[1:], tables=tables, zone=zone), path, fmt)
