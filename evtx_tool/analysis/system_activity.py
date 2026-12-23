@@ -226,7 +226,7 @@ class _Host:
 def build(events, identity=None) -> dict:
     """{"hosts": [names], "rows": [...], "points": [...], "unlocks": {host: {method: count}}} - see module doc.
 
-    row:   host, layer (Power | Screen | Lock), state, start, end (naive UTC
+    row:   host, layer (Power | Screen | Lock | Screen saver), state, start, end (naive UTC
            datetimes or None), duration (timedelta or None), started_by,
            ended_by (evidence labels), start_ev, end_ev (event dicts for the
            Around pivot), notes
@@ -841,17 +841,18 @@ def _lock_rows(host, restarts=()):
 
     out = []
     for begin, finish, state in ((4800, 4801, "Locked"), (4802, 4803, "Screen saver")):
+        layer = "Lock" if begin == 4800 else "Screen saver"      # a box each in the window
         open_: dict = {}          # lid -> [start t, start ev, (t, ev) of an unlock logon]
 
         def _unended(pt, pe, why):
             u = _user(pe)
             r = _restart(pt, None)
-            out.append(_row(host, "Lock", state, pt, None, f"Security {begin}", "Unavailable", pe, None,
+            out.append(_row(host, layer, state, pt, None, f"Security {begin}", "Unavailable", pe, None,
                             [f"user {u}" if u else "", why, _rnote(r, finish) if r else ""]))
 
         def _end(pt, pe, t, e, ended_by, notes=()):
             u = _user(pe)
-            out.append(_row(host, "Lock", state, pt, t, f"Security {begin}", ended_by, pe, e,
+            out.append(_row(host, layer, state, pt, t, f"Security {begin}", ended_by, pe, e,
                             [f"user {u}" if u else "", *notes]))
 
         def _settle(pt, pe, cand, why):

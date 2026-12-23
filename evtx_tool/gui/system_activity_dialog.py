@@ -50,7 +50,7 @@ SHORT_PERIOD_SECS = 1.0
 # Legend: (label, colour key in _COLOURS)
 _LEGEND = (("On", "On"), ("Sleep / hibernate", "Sleep"), ("Hibernate", "Hibernate"),
            ("Modern Standby", "Modern Standby"), ("Shut down / off", "Shut down"),
-           ("Unexpected shutdown", "Off (unexpected shutdown)"), ("Locked", "Locked"))
+           ("Unexpected shutdown", "Off (unexpected shutdown)"), ("Locked / screen saver", "Locked"))
 
 
 def fmt_total(td) -> str:
@@ -142,7 +142,9 @@ class SystemActivityDialog(QDialog):
         self._chk = {}
         for name, tip in (("Power", "On, sleep, hibernate, Modern Standby, shut down"),
                           ("Screen", "Screen on / off (Kernel-Power 566)"),
-                          ("Lock", "Locked / screen saver (Security 4800-4803, Winlogon 811)")):
+                          ("Lock", "Locked (Security 4800 / 4801, Winlogon 811)"),
+                          ("Screen saver", "Screen saver running (Security 4802 / 4803). Windows logs it only with the "
+                                           "audit policy \"Other Logon/Logoff Events\" on, which is off by default.")):
             c = QCheckBox(name)
             c.setChecked(True)
             c.setToolTip(tip)
@@ -176,7 +178,7 @@ class SystemActivityDialog(QDialog):
 
         self._tabs = QTabWidget()
         one_host = len(self._res.get("hosts", [])) <= 1
-        self._tbl = self._table(TIMELINE_HEADERS, [80 if one_host else 150, 60, 190, 150, 150, 100, 230, 230, 300])
+        self._tbl = self._table(TIMELINE_HEADERS, [80 if one_host else 150, 85, 190, 150, 150, 100, 230, 230, 300])
         self._tbl_pts = self._table(MOMENT_HEADERS, [80 if one_host else 150, 150, 230, 520, 200])
         # The last column (Notes / Evidence) takes the spare width, and the
         # selected row is shown in full below: long notes were cut off and
@@ -337,13 +339,13 @@ class SystemActivityDialog(QDialog):
         import html as _html
         who = _html.escape(host) if host is not None else f"{len(self._res.get('hosts', []))} computer(s)"
         lines, exact = [], []
-        for layer in ("Power", "Screen", "Lock"):
+        for layer in ("Power", "Screen", "Lock", "Screen saver"):
             items = sorted(((lbl, v) for (ly, lbl), v in tot.items() if ly == layer),
                            key=lambda kv: (rank.get(kv[0], 99), kv[0]))
             if not items:
                 continue
             lines.append(f"<b>{layer}</b>&nbsp; " + " &nbsp;·&nbsp; ".join(
-                f"{lbl} <b>{fmt_total(v)}</b>" for lbl, v in items))
+                f"{lbl if lbl != layer else ''} <b>{fmt_total(v)}</b>".lstrip() for lbl, v in items))
             exact += [f"{layer} / {lbl}: {fmt_secs(v)}" for lbl, v in items]
         how: dict = {}                       # unlock method -> times
         for h, c in (self._res.get("unlocks") or {}).items():

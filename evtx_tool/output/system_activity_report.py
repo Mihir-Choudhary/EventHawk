@@ -243,7 +243,8 @@ def build_payload(result: dict, events=None, digits: int = 0, generated: datetim
     for r in result.get("rows", []):
         dur = _td_us(r.get("duration"))
         periods.append([
-            hi(r["host"]), r["layer"], r["state"], _us(r.get("start")), _us(r.get("end")), dur,
+            hi(r["host"]), "Lock" if r["layer"] == "Screen saver" else r["layer"],   # one lane in the report
+            r["state"], _us(r.get("start")), _us(r.get("end")), dur,
             fmt_time(r.get("start"), digits), fmt_time(r.get("end"), digits), fmt_duration(dur, digits),
             fmt_secs(r["duration"]) if r.get("duration") is not None else "Unavailable",
             r.get("started_by") or "", r.get("ended_by") or "", r.get("notes") or "",

@@ -18,7 +18,8 @@ Open **Tools > System Activity** after loading events. The tool builds a compute
 |---|---|
 | Power | Kernel-General startup/shutdown, supported shutdown/crash observations, Power-Troubleshooter sleep/wake, Kernel-Power sleep/hibernation and Modern Standby 506/507 |
 | Screen | Kernel-Power 566 session-type observations |
-| Lock | Security 4800/4801 lock/unlock and 4802/4803 screen-saver observations; where Security did not log a lock, Winlogon/Operational 811 (session notifications) |
+| Lock | Security 4800/4801 lock/unlock; where Security did not log a lock, Winlogon/Operational 811 (session notifications) |
+| Screen saver | Security 4802/4803, screen saver started/dismissed; only logged with *Audit Other Logon/Logoff Events* on. The HTML report shows it in its Lock lane |
 
 **Locks without auditing.** Windows writes 4800-4803 only when *Audit Other Logon/Logoff Events* is on, which it is not by default. `Microsoft-Windows-Winlogon%4Operational.evtx` records every lock and unlock without it: event 811 with code 4 (lock) or 5 (unlock). Microsoft does not document these codes. They are **inferred** from a laptop's logs, where they go only to the two services registered for lock events, alternate 173 of 173 times, and every unlock follows a Windows Hello sign-in and has a type 7 logon wherever the Security log still reaches. Each such period says so in its Notes. The event does not name the session: with Remote Desktop or fast user switching, one user's lock can be followed by another's unlock. Where an unlock too many shows that sessions overlap, the end is **Unavailable** rather than guessed.
 
