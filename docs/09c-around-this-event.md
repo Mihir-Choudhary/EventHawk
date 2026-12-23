@@ -82,7 +82,7 @@ Lists every machine in the loaded events, one row each:
 | **Forwarded?** | Whether some of its events come from a ForwardedEvents collector log |
 | **Evidence** | Why its names are linked, and open suggestions |
 
-Right-click a row to copy names, show the variant breakdown, **Filter Events to This Computer**, or **Confirm** / **Reject** a suggested link. A confirmation or rejection lasts for the session. Co-occurrence or nearness in time alone does not prove two names are one machine: confirm a suggestion only on evidence. **Export CSV…** writes the table.
+Right-click a row to copy names, show the variant breakdown, **Filter Events to This Computer**, or **Confirm** / **Reject** a suggested link. A confirmation or rejection lasts for the session. Co-occurrence or nearness in time alone does not prove two names are one machine: confirm a suggestion only on evidence. **Export…** writes the table.
 
 ---
 
