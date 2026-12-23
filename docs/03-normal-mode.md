@@ -47,7 +47,7 @@ The problem is in the log, not in EventHawk: everything intact in these logs was
 | Correlation Engine | off | [Analysis tabs](09-analysis-tabs.md) |
 | Hayabusa Rules | off | [Hayabusa](10-hayabusa.md) |
 
-**3. Click Parse.** The left panel shows progress and run statistics. For a large load the **Large Data Volume Detected** prompt appears first (see below).
+**3. Click Parse.** The left panel, the empty event grid and the status bar show progress. At the end the status bar says how it went: **✓ Loading finished** only when every log was read, otherwise **⚠ Loading finished, with problems**, **■ Loading stopped early** or **✕ Loading failed**. For a large load the **Large Data Volume Detected** prompt appears first (see below).
 
 **4. Browse.** Select a row for its [detail](05-event-detail-panel.md); narrow with the [Advanced Filter](06-advanced-filter.md), [quick filters](07-quick-filters.md), [column filters](08-column-filters.md) or [profiles](14-profiles.md); read the [analysis tabs](09-analysis-tabs.md).
 

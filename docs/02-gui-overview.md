@@ -19,6 +19,7 @@ py -3.12 evtx_tool.py gui
 | **Event grid** | **All Events**, a tab per file in the **Tab per file** view, and any Around and chain tabs |
 | **Detail panel** | The selected event ([detail panel](05-event-detail-panel.md)) |
 | **Analysis tabs** | ATT&CK, IOCs, Chains, Bookmarks ([analysis tabs](09-analysis-tabs.md)) |
+| **Status bar** | A progress bar while logs load, a tool opens or an export is written; then how it ended |
 
 The left panel queues files, selects profiles and analysis, and starts parsing. **Add files** and **Add folder** add inputs; **Parse** starts parsing (large loads offer a mode choice) and the square button beside it requests cancellation. Local file/folder drag and drop is also supported, and with the installer's Explorer option a right-click on an `.evtx` file or a folder offers **Open with EventHawk**: an empty window loads the files at once, a window holding other logs adds them to the list for the next **Parse**, and several files opened together go to one window ([installation](01-installation.md#open-with-eventhawk-windows-explorer)). Review messages about missing or unmatched inputs; logs that could not be read in full are listed in the **Damaged or Unreadable Logs** window at the end of a load ([Normal mode](03-normal-mode.md#damaged-or-unreadable-logs)). The Hayabusa path setting appears when **Hayabusa Rules** is ticked; progress and run statistics appear once a parse starts.
 

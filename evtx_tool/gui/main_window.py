@@ -11,6 +11,7 @@ Layout (3-panel + status bar):
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import sys
@@ -1689,13 +1690,16 @@ class _EventTableView(QTableView):
       the rows back;
     * nothing is loaded -- what to do next.  The window can supply that text
       through ``empty_hint`` (a callable returning ``(icon, title, body)`` or
-      None), so it can say "8 files queued" or "Parsing..." instead.
+      None), so it can say "8 files queued" or "Parsing..." instead;
+      ``empty_progress`` (a callable returning a percentage or None) adds a
+      progress bar under the title.
     """
 
     _OVERLAY_TEXT = "No events match the current filters"
     _OVERLAY_BODY = "Loosen a filter, or use Clear All Filters to see every event."
 
     empty_hint = None   # callable -> (icon_name, title, body) | None
+    empty_progress = None   # callable -> percent | None
     copy_handler = None  # callable: Ctrl+C copies the selected event
 
     def __init__(self, *a, **k):
@@ -1726,6 +1730,7 @@ class _EventTableView(QTableView):
         else:
             has_data = bool(getattr(mdl, "total_unfiltered_rows", 0))
 
+        pct = None
         if has_data:
             content = ("search-x", self._OVERLAY_TEXT, self._OVERLAY_BODY)
         else:
@@ -1733,13 +1738,15 @@ class _EventTableView(QTableView):
             if callable(self.empty_hint):
                 try:
                     content = self.empty_hint()
+                    if content and callable(self.empty_progress):
+                        pct = self.empty_progress()
                 except Exception:
                     content = None
             if not content:
                 return
-        self._paint_empty_state(*content)
+        self._paint_empty_state(*content, pct=pct)
 
-    def _paint_empty_state(self, icon_name: str, title: str, body: str) -> None:
+    def _paint_empty_state(self, icon_name: str, title: str, body: str, pct: "int | None" = None) -> None:
         from .icons import pixmap as _icon_pixmap
         vp = self.viewport()
         r = vp.rect()
@@ -1765,7 +1772,9 @@ class _EventTableView(QTableView):
         b_rect = QFontMetrics(body_font).boundingRect(QRect(0, 0, width, 1000), flags, body)
         icon_size = 40 if r.height() > 220 else 0
         gap = 12
-        total = (icon_size + gap if icon_size else 0) + t_rect.height() + 6 + b_rect.height()
+        bar_h = 0 if pct is None else 8
+        total = ((icon_size + gap if icon_size else 0) + t_rect.height() + 6 + b_rect.height()
+                 + (bar_h + 14 if bar_h else 0))
         y = r.top() + max(8, (r.height() - total) // 2 - 10)
 
         if icon_size:
@@ -1776,6 +1785,14 @@ class _EventTableView(QTableView):
         painter.setPen(QColor(COLORS["text"]))
         painter.drawText(QRect(left, y, width, t_rect.height()), flags, title)
         y += t_rect.height() + 6
+        if bar_h:
+            y += 4
+            bw = min(width, 320)
+            track = QRect(left + (width - bw) // 2, y, bw, bar_h)
+            painter.fillRect(track, QColor(COLORS["border"]))
+            track.setWidth(bw * max(0, min(100, pct)) // 100)
+            painter.fillRect(track, QColor(COLORS["accent"]))
+            y += bar_h + 10
         painter.setFont(body_font)
         painter.setPen(QColor(COLORS["text_dim"]))
         painter.drawText(QRect(left, y, width, b_rect.height()), flags, body)
@@ -9045,6 +9062,23 @@ def install_fit_windows_to_screen(app) -> None:
     app._eh_fit_filter = f
 
 
+def _says_opening(label: str, attr: str):
+    """A Tools menu slot: the status bar says "Opening <label>…" before the work
+    starts, and "<label> opened" once its window (*attr*) is up."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def slot(self):
+            seq = self._tool_seq[label] = self._tool_seq.get(label, 0) + 1     # asked for again: one speaks
+            self._activity.start(label, f"Opening {label}…")
+            self._activity.paint_now()
+            try:
+                fn(self)
+            finally:
+                self._tool_settle(label, attr, seq)
+        return slot
+    return deco
+
+
 class _OnEnabled(QObject):
     """Call *callback* whenever *widget* becomes enabled (and *on_disabled*,
     if given, whenever it becomes disabled)."""
@@ -10312,6 +10346,7 @@ class MainWindow(QMainWindow):
 
         self._table = self._create_configured_table(self._proxy_model)
         self._table.empty_hint = self._main_table_empty_hint
+        self._table.empty_progress = self._main_table_progress
         _fl_model = self._file_list.model()
         for _sig in (_fl_model.rowsInserted, _fl_model.rowsRemoved, _fl_model.modelReset):
             _sig.connect(self._refresh_empty_table_hint)
@@ -11010,11 +11045,61 @@ class MainWindow(QMainWindow):
         )
         self._lbl_analysis_progress.setVisible(False)
         self._component_pcts: dict[str, int] = {}
+        from .activity import ActivityBar
+        self._activity = ActivityBar()
+        self._tool_seq: dict[str, int] = {}
+        sb.addWidget(self._activity)
         sb.addWidget(self._lbl_status)
         sb.addPermanentWidget(self._lbl_analysis_progress)
         sb.addPermanentWidget(self._lbl_status_stats)
         sb.addPermanentWidget(self._lbl_status_files)
         self.setStatusBar(sb)
+
+    # ── Progress bar and "finished" line (gui/activity.py) ────────────────
+
+    _run_label = "Loading"
+    _run_problems = _run_stopped = False
+
+    def _run_begin(self, label: str) -> None:
+        """A load, or an analysis started on its own, begins."""
+        self._run_label = label
+        self._run_problems = self._run_stopped = False
+        self._activity.start("run")
+
+    def _run_end(self, outcome: str = "done", note: str = "") -> None:
+        """It ended.  The tick is only for a load that read everything: a stopped
+        or damaged one says so for as long as its results are on screen."""
+        word = {"done": "finished", "problems": "finished", "stopped": "stopped", "failed": "failed"}[outcome]
+        if outcome == "done" and self._run_stopped:
+            outcome, word, note = "stopped", "stopped early", ""
+        elif outcome in ("done", "problems") and self._run_problems:
+            outcome, note = "problems", note or "with problems"
+        self._activity.finish("run", f"{self._run_label} {word}" + (f", {note}" if note else ""), outcome)
+
+    def _tool_settle(self, label: str, attr: str, seq: int, idle: int = 0) -> None:
+        """Say the tool is open once its window is; Juggernaut and the 2.0 views
+        fetch and build in the background first, so look again until they end."""
+        if seq != self._tool_seq.get(label) or not self._activity.running(label):
+            return
+        # Background work still going, or its result still in the event queue
+        # (two quiet looks in a row).
+        busy = getattr(self, "_v2_busy_text", None) is not None or any(
+            self._thread_running(t) for name in self._TOOL_WORKERS for t in getattr(self, name, None) or ())
+        win = getattr(self, attr, None)
+        try:
+            up = win is not None and win.isVisible()
+        except RuntimeError:                         # closed meanwhile
+            up = False
+        if up and not busy:
+            self._activity.finish(label, f"{label} opened")
+        elif busy or idle < 2:
+            QTimer.singleShot(100, self, lambda: self._tool_settle(label, attr, seq, 0 if busy else idle + 1))
+        else:
+            self._activity.finish(label)             # no window: a message said why
+
+    #: the threads the Tools menu starts, by the lists that keep them
+    _TOOL_WORKERS = ("_jm_count_workers", "_wifi_jm_workers", "_ra_jm_workers", "_sysact_workers",
+                     "_computer_norm_jm_workers", "_v2_workers")
 
     def _set_status(self, text: str, files: str = "", stats: str = "") -> None:
         self._last_say = None
@@ -11046,6 +11131,13 @@ class MainWindow(QMainWindow):
             self._table.viewport().update()
         except (AttributeError, RuntimeError):   # not built yet / already torn down
             pass
+
+    def _main_table_progress(self) -> "int | None":
+        """The percentage of a running load, for the bar in the empty table."""
+        if not self._parse_busy():
+            return None
+        done, total = (getattr(self, "_parse_state", None) or (0, 0))[:2]
+        return int(done / total * 100) if total else 0
 
     def _main_table_empty_hint(self):
         """What the empty events table should say: (icon, title, body)."""
@@ -12339,7 +12431,11 @@ class MainWindow(QMainWindow):
     # (Juggernaut also queries the shards there).  Measured ~0.4 s per 122k
     # events, so a large Security log froze the window for tens of seconds
     # with nothing on screen to say it was working.
-    _LOGON_BUSY_MIN_ROWS = 100_000
+    _LOGON_BUSY_MIN_ROWS = _NORMAL_BUSY_MIN_ROWS
+
+    # A Normal-mode export of this many events runs on a thread behind the
+    # Please-Wait dialog; it froze the window with nothing on screen.
+    _EXPORT_BUSY_MIN_ROWS = 5_000
 
     class _BusyHandle:
         def __init__(self, owner: "MainWindow", shown: bool) -> None:
@@ -12709,6 +12805,7 @@ class MainWindow(QMainWindow):
         # _on_hw_finished (or _on_parse_error) calls _close_hw_loading_dialog().
         self._show_hw_loading_dialog()
 
+        self._run_begin("Loading")
         self._set_status("Parsing (Juggernaut Mode)...")
 
     @Slot(int, int, int, float)
@@ -12718,6 +12815,8 @@ class MainWindow(QMainWindow):
         if total_files > 0:
             pct = int(done_files / total_files * 100)
             self._progress_bar.setValue(pct)
+            # All files read: the indexes follow, for a time nobody knows.
+            self._activity.progress("run", pct if 0 < pct < 100 else None)
         _t0 = getattr(self, "_parse_start_ts", None)
         self._parse_state = (done_files, total_files, done_events, eps,
                              (time.monotonic() - _t0) if _t0 else 0)
@@ -12838,6 +12937,7 @@ class MainWindow(QMainWindow):
                                   _not_recovered(v), desc, k))
 
             if _problems:
+                self._run_problems = True
                 from evtx_tool.core.open_errors import explain_open_errors
                 _why = explain_open_errors(
                     str(v.get("open_error")) for v in _stats.values()
@@ -12876,6 +12976,7 @@ class MainWindow(QMainWindow):
             # warning being dropped: a clean-looking parse reads as "nothing
             # wrong" when in fact nothing was checked.
             logger.warning("Parse-integrity check failed", exc_info=True)
+            self._run_problems = True
             _post_warn(                                       # after the wait dialog (GEM4-95)
                 "Parse Integrity Check Failed",
                 "The parse-integrity check could not run, so this session is "
@@ -13099,6 +13200,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(
             f"EventHawk \u2014 \u26a1 Juggernaut Mode ({total:,} events)"
         )
+        self._run_end()
         self._update_count_label()
         self._btn_export.setEnabled(True)
         self._act_export.setEnabled(True)
@@ -14752,6 +14854,7 @@ class MainWindow(QMainWindow):
         self._btn_stop.setEnabled(True)
         self._btn_export.setEnabled(False)
         self._act_export.setEnabled(False)
+        self._run_begin("Loading")
         self._set_status(f"Parsing {len(files)} file(s)...")
         logger.info("Parse started: %d file(s), Normal mode", len(files))
 
@@ -14786,6 +14889,7 @@ class MainWindow(QMainWindow):
     def _on_stop_clicked(self) -> None:
         if self._worker and self._worker.isRunning():
             self._worker.request_stop()
+            self._run_stopped = True         # files are left unread
         if self._hw_worker is not None and self._hw_worker.isRunning():  # Bug 2 fix
             self._hw_worker.request_stop()
         if self._analysis_runner is not None and self._analysis_runner.is_running():
@@ -14806,6 +14910,7 @@ class MainWindow(QMainWindow):
 
         pct = int(done / total * 100)
         self._progress_bar.setValue(pct)
+        self._activity.progress("run", pct if 0 < pct < 100 else None)
         self._parse_state = (done, total, matched, rps, elapsed)
         self._table.viewport().update()          # the empty table shows this progress
         self._lbl_matched.setText(f"{matched:,} events")
@@ -14849,6 +14954,7 @@ class MainWindow(QMainWindow):
             # no-events case is already routed to the error dialog by ParseWorker.
             _pe = list(getattr(self._worker, "parse_errors", []))
             if _pw or _pe:
+                self._run_problems = True
                 _lines = _pe + _pw
                 from evtx_tool.core.open_errors import explain_open_errors, engine_error_text
                 _why = explain_open_errors(engine_error_text(x) for x in _pe)
@@ -14883,6 +14989,7 @@ class MainWindow(QMainWindow):
             # warning being dropped: a clean-looking parse reads as "nothing
             # wrong" when in fact nothing was checked.
             logger.warning("Parse-integrity check failed", exc_info=True)
+            self._run_problems = True
             self._warn_blocking(
                 "Parse Integrity Check Failed",
                 "The parse-integrity check could not run, so this session is "
@@ -15086,6 +15193,7 @@ class MainWindow(QMainWindow):
             self._btn_stop.setEnabled(False)
             self._set_status("Parsed — no events found in these files",
                              stats="  |  ".join(parts))
+            self._run_end()
 
     # ── Analysis phase callbacks ─────────────────────────────────────────
 
@@ -15205,6 +15313,7 @@ class MainWindow(QMainWindow):
         if _an_errs:
             parts.append("⚠ " + ", ".join(f"{k} failed" for k in _an_errs))
             self._set_status("Done (partial analysis)", stats="  |  ".join(parts))
+            self._run_end("problems", "part of the analysis failed")
             self._warn_blocking(
                 "Analysis Partially Failed",
                 "Some analysis components did not complete. Results from the "
@@ -15214,6 +15323,7 @@ class MainWindow(QMainWindow):
             )
             return
         self._set_status(f"Loaded {n_events:,} events" + self._files_read_text(), stats="  |  ".join(parts))
+        self._run_end()
 
     def _files_read_text(self) -> str:
         """ " from N files", or " from R of N files (incomplete)" when not every
@@ -15254,6 +15364,10 @@ class MainWindow(QMainWindow):
         self._analysis_runner = None
         self._btn_stop.setEnabled(False)
         self._set_status("Analysis stopped: the analysis tabs show no result from this run")
+        if self._run_label == "Analysis":
+            self._run_end("stopped")
+        else:                                # the load itself had ended
+            self._run_end("done" if self._run_stopped else "problems", "the analysis was stopped")
 
     def _on_analysis_error(self, msg: str) -> None:
         if self._stale_analysis():
@@ -15261,6 +15375,7 @@ class MainWindow(QMainWindow):
         self._btn_stop.setEnabled(False)
         self._analysis_runner = None
         self._set_status("Done (analysis failed)")
+        self._run_end("problems", "the analysis failed")
         logger.error("Analysis worker failed:\n%s", msg)
         self._warn_blocking(
             "Analysis Failed",
@@ -15282,12 +15397,14 @@ class MainWindow(QMainWindow):
         self._btn_stop.setEnabled(False)
         self._cleanup_juggernaut()
         self._set_status("Parse stopped — nothing was loaded")
+        self._run_end("stopped")
 
     @Slot(str)
     def _on_parse_error(self, msg: str) -> None:
         self._btn_parse.setEnabled(True)
         self._btn_stop.setEnabled(False)
         self._set_status("Error")
+        self._run_end("failed")
         # Clean up FIRST, then tell the user.  The dialog runs a nested event
         # loop and does not return until dismissed, so anything after it waits
         # on the user -- and if the dialog is never dismissed it never runs:
@@ -16233,6 +16350,7 @@ class MainWindow(QMainWindow):
         if clear_filter:
             self._clear_ra_filter_if_active()
 
+    @_says_opening("Logon Sessions", "_logon_sessions_dlg")
     def _on_show_logon_sessions(self) -> None:
         """Open the Logon Session Browser dialog (non-modal)."""
         if self._hw_model is not None:
@@ -16335,6 +16453,7 @@ class MainWindow(QMainWindow):
         cw.start()
         return False
 
+    @_says_opening("WiFi History", "_wifi_history_dlg")
     def _on_show_wifi_history(self) -> None:
         """Open the WiFi History Browser dialog (non-modal).
 
@@ -16437,6 +16556,7 @@ class MainWindow(QMainWindow):
 
     # ── System Activity ───────────────────────────────────────────────────────
 
+    @_says_opening("System Activity", "_system_activity_dlg")
     def _on_show_system_activity(self) -> None:
         """Open the System Activity tool (a fresh dialog every time, like WiFi History)."""
         from evtx_tool.gui.system_activity_dialog import SystemActivityJMFetchWorker
@@ -16657,6 +16777,7 @@ class MainWindow(QMainWindow):
                     pass
         tool = getattr(self, "_v2_tool", "") or "The view"
         self._v2_busy_done()
+        self._activity.finish(tool, f"{tool} cancelled", "stopped")
         self._set_status(f"{tool}: cancelled.")
 
     def _v2_fetch(self, worker_cls, tool: str, reopen, ready) -> None:
@@ -16902,12 +17023,14 @@ class MainWindow(QMainWindow):
             self._with_process_index(_with_idx, reopen)
         self.current_coverage(_with_cov, busy=True)
 
+    @_says_opening("Process Dossier", "_dossier_win")
     def _on_show_process_dossier(self) -> None:
         if not self._events and self._hw_model is None:
             QMessageBox.information(self, "Process Dossier", "No events loaded.")
             return
         self._open_process_dossier_for()
 
+    @_says_opening("Network Provenance", "_net_win")
     def _on_show_net_provenance(self) -> None:
         from evtx_tool.gui.jm_event_fetch import NetProvenanceJMFetchWorker
         from evtx_tool.analysis.net_provenance import relevant
@@ -17027,6 +17150,7 @@ class MainWindow(QMainWindow):
             logger.exception("Failed to open Threat Intel")
             QMessageBox.critical(self, "Threat Intel Error", str(exc))
 
+    @_says_opening("Persistence", "_persistence_win")
     def _on_show_persistence(self) -> None:
         from evtx_tool.gui.jm_event_fetch import PersistenceJMFetchWorker
         from evtx_tool.analysis.persistence import relevant
@@ -17127,6 +17251,7 @@ class MainWindow(QMainWindow):
 
     # ── Remote Assistance session browser ─────────────────────────────────────
 
+    @_says_opening("Remote Assistance", "_ra_dlg")
     def _on_show_remote_assist(self) -> None:
         """Open the Remote Assistance Session Browser dialog (non-modal).
 
@@ -17738,6 +17863,7 @@ class MainWindow(QMainWindow):
             getattr(self, "_computer_norm_jm_req_id", 0) + 1
         )
 
+    @_says_opening("Computer Normalisation", "_computer_norm_dlg")
     def _on_show_computer_norm(self) -> None:
         """Open the Computer Normalisation dialog (non-modal).
 
@@ -17933,6 +18059,7 @@ class MainWindow(QMainWindow):
         if not self._jm_ram_gate(n_events):
             return
 
+        self._run_begin("Analysis")
         self._set_status("Analysing…", stats="Preparing events…")
         self._btn_stop.setEnabled(True)
         self._show_hw_loading_dialog(
@@ -17952,6 +18079,7 @@ class MainWindow(QMainWindow):
             self._close_hw_loading_dialog()
             if not events:
                 self._set_status("Ready", stats="Analysis: no events")
+                self._run_end()
                 self._btn_stop.setEnabled(False)
                 return
             self._ioc_pivot_map = {}
@@ -17972,10 +18100,12 @@ class MainWindow(QMainWindow):
             self._btn_stop.setEnabled(False)
             if msg == "__cancelled__":
                 self._set_status("Ready", stats="Analysis cancelled")
+                self._run_end("stopped")
                 return
             # Loud, not silent: the tabs would otherwise just stay empty, which
             # is exactly the confusion this feature exists to remove.
             self._set_status("Ready", stats="Analysis failed")
+            self._run_end("failed")
             QMessageBox.critical(
                 self, "Analysis Failed",
                 f"Could not rebuild events for analysis:\n{msg}")
@@ -18012,6 +18142,7 @@ class MainWindow(QMainWindow):
         evtx_files = getattr(self, "_last_parsed_files", []) or []
 
         if do_hayabusa and evtx_files:
+            self._run_begin("Analysis")
             self._set_status("Analysing…", stats="Hayabusa: queued")
             self._btn_stop.setEnabled(True)
             self._ioc_pivot_map = {}
@@ -20888,12 +21019,13 @@ class MainWindow(QMainWindow):
 
         try:
             from evtx_tool.output.exporters import export
-            count = export(
-                export_events, path, None,
+            rows = list(export_events)
+            count = self._export_waiting(len(rows), lambda: export(
+                rows, path, None,
                 attack_summary=export_attack,
                 iocs=export_iocs,
                 chains=export_chains,
-            )
+            ))
             QMessageBox.information(
                 self, "Exported",
                 f"Exported {count:,} events to:\n{path}"
@@ -20901,6 +21033,21 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             logger.exception("Event export failed: %s", path)
             QMessageBox.critical(self, "Export Failed", str(exc))
+
+    def _export_waiting(self, n: int, write):
+        """*write()* a Normal-mode export of *n* events and return its result.
+        A large one runs on a thread behind the Please-Wait dialog."""
+        self._activity.start("export", "Exporting…")
+        self._activity.paint_now()
+        try:
+            with self._busy_wait("Please Wait — Exporting", "Writing the file…", rows=n,
+                                 min_rows=self._EXPORT_BUSY_MIN_ROWS) as busy:
+                out = _CallWorker.run_waiting(write, parent=self) if busy.shown else write()
+        except Exception:
+            self._activity.finish("export", "Export failed", "failed")
+            raise
+        self._activity.finish("export", "Export finished")
+        return out
 
     def _export_source_groups(self) -> dict:
         """{source file: {"events": [...]}} for the export scopes, in any view.
@@ -20947,22 +21094,22 @@ class MainWindow(QMainWindow):
 
         try:
             from evtx_tool.output.exporters import export
-            exported_files = 0
-            total_events = 0
             sources = [fp for fp in file_paths
                        if (groups.get(fp) or {}).get("events")]
             out_paths = _separate_export_paths(sources, out_dir, ext)
             _cc = self._export_custom_columns()
             from evtx_tool.core.custom_columns import with_custom_columns
             written: list = []
-            for fp in sources:
-                out_path = out_paths[fp]
-                _evs = groups[fp]["events"]
-                count = export(with_custom_columns(_evs, _cc) if _cc else _evs, out_path, None)
-                total_events += count
-                exported_files += 1
-                written.append((fp, count))
-                logger.info("Separate export: %d event(s) from %s -> %s", count, fp, out_path)
+
+            def _write_all():
+                for fp in sources:
+                    _evs = groups[fp]["events"]
+                    n_out = export(with_custom_columns(_evs, _cc) if _cc else _evs, out_paths[fp], None)
+                    written.append((fp, n_out))
+                    logger.info("Separate export: %d event(s) from %s -> %s", n_out, fp, out_paths[fp])
+            self._export_waiting(sum(len(groups[fp]["events"]) for fp in sources), _write_all)
+            total_events = sum(c for _fp, c in written)
+            exported_files = len(written)
 
             renamed = [os.path.basename(p) for fp, p in out_paths.items()
                        if os.path.splitext(os.path.basename(p))[0]
@@ -21176,12 +21323,19 @@ class MainWindow(QMainWindow):
             dlg.setValue(min(n, dlg.maximum()))
             dlg.setLabelText(f"Exporting… {n:,} of {total:,} events")
 
+        self._activity.start("export", "Exporting…")
+
         def _on_ok(count: int, out_path: str) -> None:
             dlg.close()
+            self._activity.finish("export", "Export finished")
             on_done(("ok", count, out_path))
 
         def _on_failed(msg: str) -> None:
             dlg.close()
+            if msg == "__cancelled__":
+                self._activity.finish("export", "Export cancelled", "stopped")
+            else:
+                self._activity.finish("export", "Export failed", "failed")
             if msg == "__cancelled__" and getattr(self, "_export_closing", False):
                 # Cancelled because the window is closing: no "Export
                 # Cancelled" box over the closing window (Gemini audit 5,
@@ -21728,6 +21882,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_lbl_inputs_stale", None) is not None:
             self._lbl_inputs_stale.setVisible(False)    # the results it spoke of are gone
         self._dataset_gen = getattr(self, "_dataset_gen", 0) + 1
+        self._activity.clear()               # "Loading finished" spoke of the old results
         self._v2_new_job()                   # whatever a 2.0 view was working out is for the old dataset
         self._v2_busy_done()
         # 2.0 views built on the old dataset say so instead of passing as current.
