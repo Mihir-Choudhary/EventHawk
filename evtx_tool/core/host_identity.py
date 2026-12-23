@@ -29,6 +29,7 @@ from __future__ import annotations
 import ipaddress
 import os
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import combinations
 
 UNKNOWN = "(unknown)"
@@ -50,8 +51,16 @@ def name_key(raw: str) -> tuple[str, str]:
 
     Strip whitespace and one trailing dot, casefold.  Blank is ``(unknown)``.
     An IP literal is kept whole (``10.0.0.5`` is never ``10``).
+
+    Remembered per name: Logon Sessions asks four times per event, and 87,483
+    events of one computer spent most of 3.2 s testing that name for an IP.
     """
-    s = str(raw or "").strip()
+    return _name_key(str(raw or ""))
+
+
+@lru_cache(maxsize=4096)
+def _name_key(s: str) -> tuple[str, str]:
+    s = s.strip()
     if s.endswith("."):
         s = s[:-1]
     s = s.casefold()

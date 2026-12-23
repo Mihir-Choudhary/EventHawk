@@ -429,7 +429,12 @@ def launch(initial_paths: list[str] | None = None) -> None:
     from .text_size import install_at_start
     install_at_start(app)              # View > Text Size, remembered between runs
 
+    # Something on screen while the program loads (the import below is most of it).
+    from .splash import StartupSplash
+    splash = StartupSplash(_eh_version, _logo)
+    splash.step("Loading the program…", 15)
     from .main_window import MainWindow
+    splash.step("Building the window…", 75)
     window = MainWindow(initial_paths=[] if open_mode else (initial_paths or []))
     if _listener is not None:
         window.start_open_receiver(_listener)
@@ -438,5 +443,6 @@ def launch(initial_paths: list[str] | None = None) -> None:
     # Open maximized (expanded) so the multi-pane DFIR layout is usable on first
     # launch; the 1420x860 resize() in MainWindow becomes the un-maximized size.
     window.showMaximized()
+    splash.finish(window)
 
     sys.exit(app.exec())
