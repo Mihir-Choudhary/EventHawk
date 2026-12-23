@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QTableWidgetItem, QTabWidget, QVBoxLayout)
 
 from evtx_tool.analysis.host_power import fmt_secs
-from evtx_tool.gui import tool_times
+from evtx_tool.gui import tool_export, tool_times
 from evtx_tool.gui.theme import COLORS, rebuild_on_theme, tc
 from evtx_tool.analysis.system_activity import ACTIVITY_SQL
 from evtx_tool.core.heavyweight.sql_paths import sql_path_list as _sql_path_list  # Gemini 13-01
@@ -200,18 +200,13 @@ class SystemActivityDialog(QDialog):
         root.addWidget(self._lbl_details)
 
         btns = QHBoxLayout()
-        b = QPushButton("Export HTML Report…")
-        b.setToolTip("One self-contained file: overview, calendar, day-by-day timeline, every period, "
-                     "moment and raw event with all fields, searchable. Opens offline in any browser.")
-        b.clicked.connect(self._export_html)
-        btns.addWidget(b)
-        self._btn_html = b
-        b = QPushButton("Export Timeline CSV")
-        b.clicked.connect(lambda: self._export(timeline=True))
-        btns.addWidget(b)
-        b = QPushButton("Export Moments CSV")
-        b.clicked.connect(lambda: self._export(timeline=False))
-        btns.addWidget(b)
+        btns.addWidget(tool_export.export_button(self, self.export_as, (
+            ("html", "HTML report…", "One self-contained file: overview, calendar, day-by-day timeline, every period, "
+                                     "moment and raw event with all fields, searchable. Opens offline in any browser."),
+            ("xlsx", "Excel…", "A workbook with the timeline and the moments shown, a sheet each"),
+            ("csv:timeline", "Timeline CSV…", "The timeline rows shown"),
+            ("csv:moments", "Moments CSV…", "The moments shown"),
+            ("json", "JSON…", "The timeline and the moments shown"))))
         btns.addWidget(tool_times.times_box(self))
         btns.addStretch()
         b = QPushButton("Close")
@@ -452,6 +447,32 @@ class SystemActivityDialog(QDialog):
                 out.append(src[i])
         return out
 
+    def report(self):
+        """The timeline and the moments as shown, for tool_report (the HTML report is system_activity_report's)."""
+        from evtx_tool.output.system_activity_report import COVERAGE
+        from evtx_tool.output.tool_report import Report, Table
+        rows = [self.row_cells(r) for r in self.visible_order(self._tbl, True)]
+        points = [self.point_cells(p) for p in self.visible_order(self._tbl_pts, True)]
+        return Report("System Activity", zone=tool_times.label(), notes=[
+            COVERAGE, *tool_export.shown_note(len(rows), len(self._res.get("rows", [])), "periods"),
+            *tool_export.shown_note(len(points), len(self._res.get("points", [])), "moments")],
+            tables=[Table("Timeline", tool_times.headers(TIMELINE_HEADERS), rows),
+                    Table("Moments", tool_times.headers(MOMENT_HEADERS), points)])
+
+    def export_as(self, fmt: str) -> None:
+        if fmt == "html":
+            self._export_html()
+        elif fmt.startswith("csv"):
+            self._export(timeline=fmt.endswith("timeline"))
+        else:
+            from evtx_tool.output.tool_report import write
+
+            def prepare(f):
+                rep = self.report()
+                return sum(len(t.rows) for t in rep.tables), lambda path: write(rep, path, f)
+            tool_export.save(self, "Export System Activity", "system_activity", fmt, prepare, allowed=("xlsx", "json"),
+                             rows=self._tbl.rowCount() + self._tbl_pts.rowCount())
+
     def _export(self, timeline: bool):
         from evtx_tool.output.exporters import safe_csv_writer
         name = "system_activity_timeline.csv" if timeline else "system_activity_moments.csv"
@@ -482,18 +503,8 @@ class SystemActivityDialog(QDialog):
             logger.exception("System Activity HTML report failed")
             QMessageBox.critical(self, "Export Failed", f"Could not write the report:\n{exc}")
             return
-        box = QMessageBox(self)
-        box.setWindowTitle("Report Saved")
-        box.setIcon(QMessageBox.Icon.Information)
-        box.setText(f"Saved the System Activity report ({info['periods']:,} periods, {info['moments']:,} moments, "
-                    f"{info['bytes'] / 1_000_000:.1f} MB) to:\n{path}")
-        open_btn = box.addButton("Open", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() is open_btn:
-            from PySide6.QtCore import QUrl
-            from PySide6.QtGui import QDesktopServices
-            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        tool_export.saved_box(self, path, f"Saved the System Activity report ({info['periods']:,} periods, "
+                                          f"{info['moments']:,} moments, {info['bytes'] / 1_000_000:.1f} MB) to:")
 
     def write_html(self, path) -> dict:
         """The whole analysis (every computer, period, moment and raw event),

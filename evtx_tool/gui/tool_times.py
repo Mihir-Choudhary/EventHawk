@@ -4,7 +4,7 @@ Logon Sessions, WiFi History, Remote Assistance and System Activity show UTC;
 the event grid shows the zone of View > Time Zone.  Each of the four has a
 "Times:" box to show the main window's zone instead (user 2026-12-23).  One
 choice for all four, remembered, so two of them never disagree; UTC stays the
-default.  Headings, cells and CSV exports follow it, and headings name it.
+default.  Headings, cells and exports follow it, and headings name it.
 The stored times stay UTC: only fmt() / fmt_dt() convert, for display.
 """
 from __future__ import annotations
@@ -114,7 +114,7 @@ class TimesBox(QComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAccessibleName("Time zone of the times shown")
-        self.setToolTip("The time zone of this tool's times, here and in the CSV export.\n"
+        self.setToolTip("The time zone of this tool's times, here and in its exports.\n"
                         "The main window's zone is chosen in View > Time Zone.")
         # The theme's chevron: Logon Sessions' and WiFi History's own stylesheet
         # draws a drop-down arrow from borders, which shows as a small bar.

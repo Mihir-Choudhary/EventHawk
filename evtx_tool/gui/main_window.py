@@ -40,7 +40,7 @@ def _jm_load_question(tool: str, n: int) -> str:
 # Every CSV this window writes is formula-safe (see exporters.csv_cell).
 from evtx_tool.output.exporters import safe_csv_writer as _safe_csv_writer  # noqa: E402
 from evtx_tool.output.exporters import SafeDictWriter as _SafeDictWriter    # noqa: E402
-from evtx_tool.gui import tool_times                                        # noqa: E402
+from evtx_tool.gui import tool_export, tool_times                           # noqa: E402
 from evtx_tool.output.exporters import event_data_text as _event_data_text  # noqa: E402
 from evtx_tool.output.exporters import export_open as _export_open          # noqa: E402
 
@@ -2612,6 +2612,34 @@ class EventTimeZoneDialog(QDialog):
 
 # ── Custom QTableWidgetItem subclasses for correct column sorting ─────────────
 
+def _table_order(tbl, items: list, scope) -> list:
+    """The entries of *items* in the table's order; *scope* True: without the rows the column filters hide."""
+    out = []
+    for r in range(tbl.rowCount()):
+        cell = tbl.item(r, 0)
+        if cell is None or (scope is True and tbl.isRowHidden(r)):
+            continue
+        i = cell.data(Qt.ItemDataRole.UserRole)
+        if i is not None and 0 <= i < len(items):
+            out.append(items[i])
+    return out if out or scope is True else list(items)          # filtered to nothing: write nothing
+
+
+def _export_tool(win, title: str, name: str, fmt: str, noun: str) -> None:
+    """Save a session tool's report() in *fmt*, asking first which rows when column filters hide some."""
+    from evtx_tool.output.tool_report import write
+    scope = win._tbl._col_filters.export_scope(win)
+    if scope == "cancel":
+        return
+
+    def prepare(f):
+        rep = win.report(scope)
+        if f == "csv":
+            rep.notes = []                           # a typed .csv name gives the CSV entry's file: rows only
+        return sum(len(t.rows) for t in rep.tables), lambda path: write(rep, path, f)
+    tool_export.save(win, title, name, fmt, prepare, noun, rows=win._tbl.rowCount())
+
+
 class _DurationItem(QTableWidgetItem):
     """Sort by total seconds so '2h 05m 30s' > '5m 10s' > '30s' > 'Active' > '?'."""
 
@@ -2946,12 +2974,7 @@ class _LogonSessionDialog(QDialog):
         self._btn_clear.clicked.connect(self._on_clear_filter)
         btn_row.addWidget(self._btn_clear)
 
-        # The other forensic dialogs export CSV; this one had no export at all
-        # (Gemini audit 14-03).
-        btn_export = QPushButton("Export CSV…")
-        btn_export.setToolTip("Export the sessions as shown (filters and sort order) to a CSV file")
-        btn_export.clicked.connect(self._on_export_csv)
-        btn_row.addWidget(btn_export)
+        btn_row.addWidget(tool_export.export_button(self, self.export_as))
         btn_row.addWidget(tool_times.times_box(self))
 
         btn_row.addStretch()
@@ -3054,9 +3077,34 @@ class _LogonSessionDialog(QDialog):
         self._tbl.setSortingEnabled(True)
         self._shown_sessions = sessions
 
+    def _export_rows(self, scope) -> list:
+        """The table exactly as shown: its columns and text, the order the
+        analyst sorted it in, only the rows the display filters leave."""
+        t = self._tbl
+        return [[(t.item(r, c).text() if t.item(r, c) else "") for c in range(t.columnCount())]
+                for r in range(t.rowCount()) if scope is False or not t.isRowHidden(r)]
+
+    def report(self, scope=None):
+        """The sessions shown, for tool_report."""
+        from evtx_tool.output.tool_report import Report, Table
+        rows = self._export_rows(scope)
+        return Report(
+            "Logon Sessions", "Every logon session rebuilt from the loaded events, one row each.",
+            notes=[*tool_export.label_lines(self._lbl_summary),
+                   *tool_export.shown_note(len(rows), len(self._all_sessions), "sessions"),
+                   "End is the recorded logoff. “Not logged” means no logoff event was found, not that the session "
+                   "is still open. Last Activity is the last event seen in the session."],
+            facts=[("Sessions", f"{len(rows):,}")], zone=tool_times.label(),
+            tables=[Table("Sessions", tool_times.headers(self._HEADERS), rows, flag="Dangerous privs",
+                          filters=("User", "Computer", "Logon Type"))])
+
+    def export_as(self, fmt: str) -> None:
+        if fmt == "csv":
+            self._on_export_csv()
+            return
+        _export_tool(self, "Export Logon Sessions", "logon_sessions", fmt, "session(s)")
+
     def _on_export_csv(self) -> None:
-        """Write the table exactly as shown: its columns and text, the order
-        the analyst sorted it in, only the rows the display filters leave."""
         scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
         if scope == "cancel":
             return
@@ -3071,14 +3119,9 @@ class _LogonSessionDialog(QDialog):
             with _export_open(path, newline="", encoding="utf-8-sig") as f:
                 writer = _safe_csv_writer(f)
                 writer.writerow(tool_times.headers(self._HEADERS))
-                for r in range(self._tbl.rowCount()):
-                    if scope is not False and self._tbl.isRowHidden(r):
-                        continue
-                    writer.writerow([
-                        (self._tbl.item(r, c).text() if self._tbl.item(r, c) else "")
-                        for c in range(self._tbl.columnCount())
-                    ])
-                    n += 1
+                rows = self._export_rows(scope)
+                writer.writerows(rows)
+                n = len(rows)
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", f"Could not write CSV:\n{exc}")
             return
@@ -4476,10 +4519,7 @@ class _WifiHistoryDialog(QDialog):
         # ── Buttons ───────────────────────────────────────────────────────
         btn_row = QHBoxLayout()
 
-        btn_export = QPushButton("Export CSV")
-        btn_export.setToolTip("Export currently-filtered sessions to a CSV file")
-        btn_export.clicked.connect(self._on_export_csv)
-        btn_row.addWidget(btn_export)
+        btn_row.addWidget(tool_export.export_button(self, self.export_as))
         btn_row.addWidget(tool_times.times_box(self))
 
         btn_row.addStretch()
@@ -4691,8 +4731,44 @@ class _WifiHistoryDialog(QDialog):
 
     # ── Export ────────────────────────────────────────────────────────────
 
+    def _export_rows(self, scope) -> list:
+        """The sessions shown, in the table's order."""
+        digits = get_ts_precision()
+        rows = []
+        for s in _table_order(self._tbl, self._shown_sessions, scope):
+            band_ch = (
+                f"{s['frequency_band']} / Ch.{s['channel']}"
+                if s["channel"] else s["frequency_band"]
+            )
+            rows.append([
+                s["ssid"], s["bssid"], s["oui_vendor"], s["adapter"],
+                *self._disp_times(s, digits),
+                s["security_grade"], band_ch, s["phy_label"],
+                s["disconnect_reason"], ", ".join(s["anomaly_flags"]),
+                s.get("notes", ""),
+            ])
+        return rows
+
+    def report(self, scope=None):
+        """The sessions shown, for tool_report."""
+        from evtx_tool.output.tool_report import Report, Table
+        rows = self._export_rows(scope)
+        return Report(
+            "WiFi History", "Every Wi-Fi connection in the loaded events, one row each.",
+            notes=[*tool_export.label_lines(self._lbl_summary),
+                   *tool_export.shown_note(len(rows), len(self._all_sessions), "sessions")],
+            facts=[("Sessions", f"{len(rows):,}"), ("Networks", f"{len({r[0] for r in rows}):,}")],
+            zone=tool_times.label(),
+            tables=[Table("Connections", tool_times.headers(self._HEADERS), rows, flag="Flags",
+                          filters=("SSID", "Adapter", "Security"))])
+
+    def export_as(self, fmt: str) -> None:
+        if fmt == "csv":
+            self._on_export_csv()
+            return
+        _export_tool(self, "Export WiFi History", "wifi_history", fmt, "session(s)")
+
     def _on_export_csv(self) -> None:
-        import csv
         scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
         if scope == "cancel":
             return
@@ -4706,37 +4782,14 @@ class _WifiHistoryDialog(QDialog):
             with _export_open(path, newline="", encoding="utf-8-sig") as f:
                 writer = _safe_csv_writer(f)
                 writer.writerow(tool_times.headers(self._HEADERS))
-                # Low fix: rebuild row order from the table's current visual state
-                # so an interactive column sort is reflected in the exported file.
-                ordered: list[dict] = []
-                for vis_row in range(self._tbl.rowCount()):
-                    cell = self._tbl.item(vis_row, 0)
-                    if cell is None or (scope is True and self._tbl.isRowHidden(vis_row)):
-                        continue
-                    orig = cell.data(Qt.ItemDataRole.UserRole)
-                    if orig is not None and 0 <= orig < len(self._shown_sessions):
-                        ordered.append(self._shown_sessions[orig])
-                if not ordered and scope is not True:      # filtered to nothing: write nothing
-                    ordered = self._shown_sessions
-                digits = get_ts_precision()
-                for s in ordered:
-                    band_ch = (
-                        f"{s['frequency_band']} / Ch.{s['channel']}"
-                        if s["channel"] else s["frequency_band"]
-                    )
-                    writer.writerow([
-                        s["ssid"], s["bssid"], s["oui_vendor"], s["adapter"],
-                        *self._disp_times(s, digits),
-                        s["security_grade"], band_ch, s["phy_label"],
-                        s["disconnect_reason"], ", ".join(s["anomaly_flags"]),
-                        s.get("notes", ""),
-                    ])
+                rows = self._export_rows(scope)
+                writer.writerows(rows)
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", f"Could not write CSV:\n{exc}")
             return
         QMessageBox.information(
             self, "Export Complete",
-            f"Saved {len(ordered)} session(s) to:\n{path}"
+            f"Saved {len(rows)} session(s) to:\n{path}"
         )
 
 
@@ -6314,9 +6367,7 @@ class _RemoteAssistanceDialog(QDialog):
         brow = QHBoxLayout()
         brow.setSpacing(8)
 
-        btn_export = QPushButton("Export CSV…")
-        btn_export.clicked.connect(self._on_export_csv)
-        brow.addWidget(btn_export)
+        brow.addWidget(tool_export.export_button(self, self.export_as))
         brow.addWidget(tool_times.times_box(self))
 
         brow.addStretch()
@@ -6574,8 +6625,58 @@ class _RemoteAssistanceDialog(QDialog):
 
     # ── Export ─────────────────────────────────────────────────────────────
 
+    def _export_rows(self, scope) -> list:
+        """The sessions shown, in the table's order."""
+        # L2 fix: extractors are ordered to match _HEADERS exactly.
+        # Adding a new column to _HEADERS must be accompanied by a
+        # corresponding entry here; the assertion below catches the mismatch
+        # at runtime so a future maintainer cannot silently break the export.
+        _EXTRACTORS = [
+            lambda s: s["type"],
+            lambda s: s["computer"],
+            # Same precision the analyst is looking at on screen, so an
+            # exported file cannot disagree with the table it came from.
+            lambda s: _ts_disp(s, "start"),
+            lambda s: _ts_disp(s, "end"),
+            lambda s: s["duration"],
+            lambda s: s["user"],
+            lambda s: s["remote_host"],
+            lambda s: s.get("remote_ip", ""),
+            lambda s: s["control"],
+            lambda s: s["status"],
+            lambda s: s["event_count"],
+            lambda s: ", ".join(s["flags"]),
+            lambda s: s.get("evidence", ""),
+            lambda s: s.get("source_log", ""),
+            lambda s: s.get("row_ref", ""),
+            lambda s: s.get("continuity", ""),
+            lambda s: s.get("notes", ""),
+        ]
+        assert len(_EXTRACTORS) == len(self._HEADERS), (
+            f"CSV extractors ({len(_EXTRACTORS)}) out of sync with "
+            f"_HEADERS ({len(self._HEADERS)})"
+        )
+        return [[fn(s) for fn in _EXTRACTORS] for s in _table_order(self._tbl, self._shown_sessions, scope)]
+
+    def report(self, scope=None):
+        """The sessions shown, for tool_report."""
+        from evtx_tool.output.tool_report import Report, Table
+        rows = self._export_rows(scope)
+        return Report(
+            "Remote Assistance Sessions", "Remote access rebuilt from the loaded events, one row per session record.",
+            notes=[*tool_export.label_lines(self._lbl_summary),
+                   *tool_export.shown_note(len(rows), len(self._all_sessions), "sessions")],
+            facts=[("Sessions", f"{len(rows):,}")], zone=tool_times.label(),
+            tables=[Table("Sessions", tool_times.headers(self._HEADERS), rows, flag="Flags",
+                          filters=("Type", "Computer", "User", "Status"))])
+
+    def export_as(self, fmt: str) -> None:
+        if fmt == "csv":
+            self._on_export_csv()
+            return
+        _export_tool(self, "Export Remote Assistance Sessions", "ra_sessions", fmt, "session(s)")
+
     def _on_export_csv(self) -> None:
-        import csv
         scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
         if scope == "cancel":
             return
@@ -6586,58 +6687,17 @@ class _RemoteAssistanceDialog(QDialog):
         if not path:
             return
         try:
-            # Respect the user's current column-sort order when exporting.
-            ordered: list[dict] = []
-            for vis_row in range(self._tbl.rowCount()):
-                cell = self._tbl.item(vis_row, 0)
-                if cell is None or (scope is True and self._tbl.isRowHidden(vis_row)):
-                    continue
-                orig = cell.data(Qt.ItemDataRole.UserRole)
-                if orig is not None and 0 <= orig < len(self._shown_sessions):
-                    ordered.append(self._shown_sessions[orig])
-            if not ordered and scope is not True:          # filtered to nothing: write nothing
-                ordered = list(self._shown_sessions)
-
+            rows = self._export_rows(scope)
             with _export_open(path, newline="", encoding="utf-8-sig") as f:
                 writer = _safe_csv_writer(f)
-                # L2 fix: extractors are ordered to match _HEADERS exactly.
-                # Adding a new column to _HEADERS must be accompanied by a
-                # corresponding entry here; the assertion below catches the mismatch
-                # at runtime so a future maintainer cannot silently break the export.
-                _EXTRACTORS = [
-                    lambda s: s["type"],
-                    lambda s: s["computer"],
-                    # Same precision the analyst is looking at on screen, so an
-                    # exported CSV cannot disagree with the table it came from.
-                    lambda s: _ts_disp(s, "start"),
-                    lambda s: _ts_disp(s, "end"),
-                    lambda s: s["duration"],
-                    lambda s: s["user"],
-                    lambda s: s["remote_host"],
-                    lambda s: s.get("remote_ip", ""),
-                    lambda s: s["control"],
-                    lambda s: s["status"],
-                    lambda s: s["event_count"],
-                    lambda s: ", ".join(s["flags"]),
-                    lambda s: s.get("evidence", ""),
-                    lambda s: s.get("source_log", ""),
-                    lambda s: s.get("row_ref", ""),
-                    lambda s: s.get("continuity", ""),
-                    lambda s: s.get("notes", ""),
-                ]
-                assert len(_EXTRACTORS) == len(self._HEADERS), (
-                    f"CSV extractors ({len(_EXTRACTORS)}) out of sync with "
-                    f"_HEADERS ({len(self._HEADERS)})"
-                )
                 writer.writerow(tool_times.headers(self._HEADERS))
-                for s in ordered:
-                    writer.writerow([fn(s) for fn in _EXTRACTORS])
+                writer.writerows(rows)
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", f"Could not write CSV:\n{exc}")
             return
         QMessageBox.information(
             self, "Export Complete",
-            f"Saved {len(ordered)} session(s) to:\n{path}"
+            f"Saved {len(rows)} session(s) to:\n{path}"
         )
 
 
@@ -7685,9 +7745,7 @@ class _ComputerNormalisationDialog(QDialog):
         brow = QHBoxLayout()
         brow.setSpacing(8)
 
-        btn_export = QPushButton("Export CSV…")
-        btn_export.clicked.connect(self._on_export_csv)
-        brow.addWidget(btn_export)
+        brow.addWidget(tool_export.export_button(self, self.export_as))
 
         brow.addStretch()
 
@@ -7927,8 +7985,33 @@ class _ComputerNormalisationDialog(QDialog):
 
     # ── Export ─────────────────────────────────────────────────────────────
 
+    _EXPORT_HEADERS = ["Normalised Name", "Variants", "Events", "Source Files", "Forwarded?", "Variant Details",
+                       "Source File Details", "Evidence"]
+
+    def _export_rows(self, scope) -> list:
+        """The hosts shown, in the table's order."""
+        return [[r["norm_name"], r["variant_count"], r["event_count"], r["source_file_count"],
+                 "Yes" if r["forwarded"] else "No", " | ".join(r["variants"]), " | ".join(r["source_files"]),
+                 r["evidence"]] for r in _table_order(self._tbl, self._shown_rows, scope)]
+
+    def report(self, scope=None):
+        """The hosts shown, for tool_report."""
+        from evtx_tool.output.tool_report import Report, Table
+        rows = self._export_rows(scope)
+        return Report(
+            "Computer Normalisation", "The computer names in the loaded events, grouped by the computer they belong to.",
+            notes=[*tool_export.label_lines(self._lbl_summary),
+                   *tool_export.shown_note(len(rows), len(self._all_rows), "computers")],
+            facts=[("Computers", f"{len(rows):,}")], zone="no times in this report",
+            tables=[Table("Computers", self._EXPORT_HEADERS, rows, filters=("Forwarded?",))])
+
+    def export_as(self, fmt: str) -> None:
+        if fmt == "csv":
+            self._on_export_csv()
+            return
+        _export_tool(self, "Export Computer Normalisation", "computer_normalisation", fmt, "row(s)")
+
     def _on_export_csv(self) -> None:
-        import csv
         scope = self._tbl._col_filters.export_scope(self)    # column filters: rows shown or all
         if scope == "cancel":
             return
@@ -7939,42 +8022,17 @@ class _ComputerNormalisationDialog(QDialog):
         if not path:
             return
         try:
-            # Respect current sort order
-            ordered: list[dict] = []
-            for vis in range(self._tbl.rowCount()):
-                cell = self._tbl.item(vis, 0)
-                if cell is None or (scope is True and self._tbl.isRowHidden(vis)):
-                    continue
-                orig = cell.data(Qt.ItemDataRole.UserRole)
-                if orig is not None and 0 <= orig < len(self._shown_rows):
-                    ordered.append(self._shown_rows[orig])
-            if not ordered and scope is not True:          # filtered to nothing: write nothing
-                ordered = list(self._shown_rows)
-
+            rows = self._export_rows(scope)
             with _export_open(path, newline="", encoding="utf-8-sig") as f:
                 writer = _safe_csv_writer(f)
-                writer.writerow([
-                    "Normalised Name", "Variants", "Events",
-                    "Source Files", "Forwarded?", "Variant Details",
-                    "Source File Details", "Evidence",
-                ])
-                for r in ordered:
-                    writer.writerow([
-                        r["norm_name"],
-                        r["variant_count"],
-                        r["event_count"],
-                        r["source_file_count"],
-                        "Yes" if r["forwarded"] else "No",
-                        " | ".join(r["variants"]),
-                        " | ".join(r["source_files"]),
-                        r["evidence"],
-                    ])
+                writer.writerow(self._EXPORT_HEADERS)
+                writer.writerows(rows)
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed",
                                  f"Could not write CSV:\n{exc}")
             return
         QMessageBox.information(self, "Export Complete",
-                                f"Saved {len(ordered)} row(s) to:\n{path}")
+                                f"Saved {len(rows)} row(s) to:\n{path}")
 
 
 # ── Add / Remove Columns dialog ───────────────────────────────────────────────
@@ -11003,7 +11061,7 @@ class MainWindow(QMainWindow):
         self._txt_chain_filter.setClearButtonEnabled(True)
         self._txt_chain_filter.textChanged.connect(lambda *_: self._apply_chain_filter())
         self._btn_chain_export = QPushButton("Export…")
-        self._btn_chain_export.setToolTip("Export the chains shown (after the filter) as CSV or JSON")
+        self._btn_chain_export.setToolTip("Export the chains shown (after the filter) as CSV, JSON, an HTML report or Excel")
         self._btn_chain_export.clicked.connect(self._on_export_chains)
         frow.addWidget(self._cmb_chain_sev)
         frow.addWidget(self._txt_chain_filter, 1)
@@ -19710,6 +19768,17 @@ class MainWindow(QMainWindow):
 
     # ── Export all IOCs to CSV / TXT ──────────────────────────────────────────
 
+    _IOC_LABELS = [
+        ("IPv4", "ipv4"), ("IPv6", "ipv6"), ("Domains", "domains"),
+        ("URLs", "urls"), ("SHA-256", "sha256"), ("SHA-1", "sha1"),
+        ("MD5", "md5"), ("Processes", "processes"),
+        ("CmdLines", "commandlines"), ("Registry", "registry"),
+        ("Paths", "filepaths"), ("Services", "services"),
+        ("Tasks", "tasks"), ("Named Pipes", "named_pipes"),
+        ("Shares", "shares"), ("DLLs", "dlls"),
+        ("Users", "users"), ("Computers", "computers"),
+    ]
+
     def _on_export_iocs_clicked(self) -> None:
         _iocs = self._scoped_iocs()    # what the IOC tab shows (Gemini 6-06)
         if not _iocs:
@@ -19722,7 +19791,9 @@ class MainWindow(QMainWindow):
             "STIX 2.1 Bundle (*.json);;"
             "MISP Event JSON (*.json);;"
             "YARA Rule (*.yar);;"
-            "Bulk Clipboard — type:value (*.txt)",
+            "Bulk Clipboard — type:value (*.txt);;"
+            "HTML report (*.html);;"
+            "Excel (*.xlsx)",
         )
         if not path:
             return
@@ -19733,7 +19804,8 @@ class MainWindow(QMainWindow):
             # question about replacing a file is asked here.
             sf = selected_filter or ""
             ext = (".csv" if sf.startswith("CSV") else ".json" if ("STIX" in sf or "MISP" in sf)
-                   else ".yar" if "YARA" in sf else ".txt")
+                   else ".yar" if "YARA" in sf else ".html" if sf.startswith("HTML")
+                   else ".xlsx" if sf.startswith("Excel") else ".txt")
             path += ext
             if os.path.exists(path):
                 reply = QMessageBox.question(
@@ -19799,22 +19871,12 @@ class MainWindow(QMainWindow):
 
             elif is_csv:
                 import csv as _csv
-                _ioc_keys = [
-                    ("IPv4", "ipv4"), ("IPv6", "ipv6"), ("Domains", "domains"),
-                    ("URLs", "urls"), ("SHA-256", "sha256"), ("SHA-1", "sha1"),
-                    ("MD5", "md5"), ("Processes", "processes"),
-                    ("CmdLines", "commandlines"), ("Registry", "registry"),
-                    ("Paths", "filepaths"), ("Services", "services"),
-                    ("Tasks", "tasks"), ("Named Pipes", "named_pipes"),
-                    ("Shares", "shares"), ("DLLs", "dlls"),
-                    ("Users", "users"), ("Computers", "computers"),
-                ]
                 count = 0
                 with _export_open(path, encoding="utf-8-sig", newline="") as fh:
                     writer = _safe_csv_writer(fh)
                     writer.writerow(["type", "value", "count", "first_seen",
                                      "last_seen", "score"])
-                    for label, key in _ioc_keys:
+                    for label, key in self._IOC_LABELS:
                         for entry in (_iocs.get(key) or []):
                             if isinstance(entry, dict):
                                 writer.writerow([
@@ -19833,21 +19895,25 @@ class MainWindow(QMainWindow):
                             count += 1
                 msg = f"Exported {count:,} IOC values to:\n{path}"
 
+            elif pl.endswith((".html", ".xlsx")):
+                from evtx_tool.output.tool_report import Report, Table, write
+                rows = [[label, e.get("value", ""), str(e.get("count", 1)), e.get("first_seen") or "",
+                         e.get("last_seen") or "", str(e.get("score", 0))] if isinstance(e, dict)
+                        else [label, str(e), "1", "", "", "0"]
+                        for label, key in self._IOC_LABELS for e in (_iocs.get(key) or [])]
+                count = len(rows)
+                write(Report("Indicators", "Values taken from the events, to check: not a list of bad things.",
+                             facts=[("Values", f"{count:,}")],
+                             tables=[Table("Indicators", ["Type", "Value", "Count", "First seen (UTC)", "Last seen (UTC)",
+                                                          "Score"], rows, filters=("Type",))]),
+                      path, os.path.splitext(pl)[1][1:])
+                msg = f"Exported {count:,} IOC values to:\n{path}"
+
             else:
                 # Plain TXT
-                _ioc_keys = [
-                    ("IPv4", "ipv4"), ("IPv6", "ipv6"), ("Domains", "domains"),
-                    ("URLs", "urls"), ("SHA-256", "sha256"), ("SHA-1", "sha1"),
-                    ("MD5", "md5"), ("Processes", "processes"),
-                    ("CmdLines", "commandlines"), ("Registry", "registry"),
-                    ("Paths", "filepaths"), ("Services", "services"),
-                    ("Tasks", "tasks"), ("Named Pipes", "named_pipes"),
-                    ("Shares", "shares"), ("DLLs", "dlls"),
-                    ("Users", "users"), ("Computers", "computers"),
-                ]
                 count = 0
                 with _export_open(path, encoding="utf-8", newline="") as fh:
-                    for label, key in _ioc_keys:
+                    for label, key in self._IOC_LABELS:
                         items = _iocs.get(key) or []
                         if items:
                             fh.write(f"# {label}\n")
@@ -20072,9 +20138,18 @@ class MainWindow(QMainWindow):
         }
 
     def write_chains(self, path: str, chains: list) -> int:
-        """Write *chains* to *path* (.csv or .json by extension); return the count."""
+        """Write *chains* to *path* (.csv, .json, .html or .xlsx by extension); return the count."""
         import json as _json
         rows = [self._chain_record(c) for c in chains]
+        ext = os.path.splitext(path)[1].lower()
+        if ext in (".html", ".xlsx"):
+            from evtx_tool.output.tool_report import Report, Table, write
+            heads = ["Severity", "Rule", "Tactic", "Computers", "Users", "Events", "First seen (UTC)", "Last seen (UTC)",
+                     "Description", "Evidence"]
+            write(Report("Attack Chains", "Rule matches to review, not verdicts.", facts=[("Chains", f"{len(rows):,}")],
+                         tables=[Table("Chains", heads, [list(r.values()) for r in rows],
+                                       filters=("Severity", "Tactic", "Computers"))]), path, ext[1:])
+            return len(rows)
         if path.lower().endswith(".json"):
             with _export_open(path, encoding="utf-8") as fh:
                 _json.dump(rows, fh, indent=2, ensure_ascii=False, default=str)
@@ -20090,12 +20165,13 @@ class MainWindow(QMainWindow):
         if not chains:
             self._set_status("No chains to export")
             return
-        path, flt = QFileDialog.getSaveFileName(self, "Export Chains", "chains", "CSV (*.csv);;JSON (*.json)")
+        path, flt = QFileDialog.getSaveFileName(self, "Export Chains", "chains",
+                                                "CSV (*.csv);;JSON (*.json);;HTML report (*.html);;Excel (*.xlsx)")
         if not path:
             return
         ext = os.path.splitext(path)[1].lower()
-        if ext not in (".csv", ".json"):
-            path += ".json" if str(flt or "").upper().startswith("JSON") else ".csv"
+        if ext not in (".csv", ".json", ".html", ".xlsx"):
+            path += {"JSON": ".json", "HTML": ".html", "EXCE": ".xlsx"}.get(str(flt or "").upper()[:4], ".csv")
         try:
             n = self.write_chains(path, chains)
         except OSError as exc:
@@ -22941,7 +23017,7 @@ class MainWindow(QMainWindow):
 
         self._btn_export_bookmarks = QPushButton("Export")
         _set_icon(self._btn_export_bookmarks, "download")
-        self._btn_export_bookmarks.setToolTip("Export bookmarks to CSV or JSON")
+        self._btn_export_bookmarks.setToolTip("Export bookmarks to CSV, JSON, an HTML report or Excel")
         self._btn_export_bookmarks.setEnabled(False)
         self._btn_export_bookmarks.clicked.connect(self._export_bookmarks)
 
@@ -23232,7 +23308,7 @@ class MainWindow(QMainWindow):
         self._set_status(f"Showing {n} bookmarked event{'s' if n != 1 else ''}")
 
     def _export_bookmarks(self) -> None:
-        """Export the bookmark list to CSV or JSON chosen by the user."""
+        """Export the bookmark list to CSV, JSON, an HTML report or Excel."""
         import csv
         import json as _json
         if not self._bookmarks:
@@ -23241,7 +23317,7 @@ class MainWindow(QMainWindow):
             self,
             "Export Bookmarks",
             "bookmarks",
-            "CSV (*.csv);;JSON (*.json)",
+            "CSV (*.csv);;JSON (*.json);;HTML report (*.html);;Excel (*.xlsx)",
         )
         if not path:
             return
@@ -23250,8 +23326,8 @@ class MainWindow(QMainWindow):
             # "bookmarks" with CSV chosen was written as JSON, and a dot in a
             # folder name was read as the extension (Gemini audit 4, GEM4-117).
             ext = os.path.splitext(path)[1].lstrip(".").lower()
-            if ext not in ("csv", "json"):
-                ext = "csv" if str(_flt or "").upper().startswith("CSV") else "json"
+            if ext not in ("csv", "json", "html", "xlsx"):
+                ext = {"CSV ": "csv", "HTML": "html", "EXCE": "xlsx"}.get(str(_flt or "").upper()[:4], "json")
                 path = f"{path}.{ext}"
             # The analyst's note and tags, Event Viewer's record ID and the
             # time in the display zone (named) were not exported; "record_id"
@@ -23277,7 +23353,15 @@ class MainWindow(QMainWindow):
                 r["note"] = (n.text if n is not None else "") or ""
                 r["tags"] = ", ".join(t for t in (n.tags if n is not None else []) if t != "bookmark")
                 rows.append(r)
-            if ext == "csv":
+            if ext in ("html", "xlsx"):
+                from evtx_tool.output.tool_report import Report, Table, write
+                heads = ["Record number", "Event Record ID", "Event ID", "Time (UTC)", f"Time ({tool_times.main_zone_label()})",
+                         "Computer", "Source file", "Note", "Tags"]
+                write(Report("Bookmarks", "The events marked for review, with the analyst's notes.",
+                             facts=[("Bookmarks", f"{len(rows):,}")], zone=tool_times.main_zone_label(),
+                             tables=[Table("Bookmarks", heads, [[r.get(k, "") for k in fields] for r in rows],
+                                           filters=("Event ID", "Computer"))]), path, ext)
+            elif ext == "csv":
                 with _export_open(path, newline="", encoding="utf-8-sig") as fh:   # BOM: Excel reads it as UTF-8 (Gemini 6-10)
                     writer = _SafeDictWriter(fh, fieldnames=fields, extrasaction="ignore")
                     writer.writeheader()

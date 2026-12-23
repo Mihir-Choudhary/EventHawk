@@ -133,7 +133,9 @@ def main() -> int:
     app = QApplication.instance() or QApplication([])
     from evtx_tool.gui.system_activity_dialog import SystemActivityDialog
     dlg = SystemActivityDialog(res, digits=0, events=events)
-    check("the window has an Export HTML Report button", dlg._btn_html.text().startswith("Export HTML Report"))
+    from PySide6.QtWidgets import QPushButton
+    acts = [a.text() for b in dlg.findChildren(QPushButton) if b.menu() for a in b.menu().actions()]
+    check("the window's Export button offers the HTML report", any(t.startswith("HTML report") for t in acts), str(acts))
     out = os.path.join(tempfile.gettempdir(), f"sa_report_{os.getpid()}.html")
     info = dlg.write_html(out)
     with open(out, encoding="utf-8") as fh:

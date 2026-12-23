@@ -26,7 +26,7 @@ Columns: time, host, process, user, domain, status, **resolved to** (what the lo
 
 Also: failed lookups (`QueryStatus` not 0), the first lookup of each domain per host, another process's lookup, inbound, process not identified (rows whose lookup or connection names no process found in the loaded logs). The two "no observed" filters read **Unavailable** for a row outside the time both Sysmon 3 and 22 were observed on its host; that time is shown above the table per host. Activity outside it is not visible.
 
-The selected row opens its [Process Dossier](10g-process-dossier.md), an Around tab, Threat Intel with its domain or address, or **Add to Case**. **Export CSV / JSON / HTML** writes the shown rows with the window and the coverage; CSV is [formula-safe](11-exporting.md) and the HTML opens offline.
+The selected row opens its [Process Dossier](10g-process-dossier.md), an Around tab, Threat Intel with its domain or address, or **Add to Case**. **Export…** (HTML report, Excel, CSV, JSON) writes the shown rows with the window and the coverage; CSV is [formula-safe](11-exporting.md) and the HTML opens offline.
 
 ## Without Sysmon
 

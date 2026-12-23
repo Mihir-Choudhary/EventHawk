@@ -321,7 +321,8 @@ footer{color:var(--text-3);font-size:12px;border-top:1px solid var(--line);paddi
 }
 """
 
-_BODY = r"""
+# The icons and the table are shared with evtx_tool.output.tool_report_template.
+ICONS = r"""
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
@@ -337,7 +338,9 @@ _BODY = r"""
  <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M22 3H2l8 9.5V19l4 2v-8.5z"/></symbol>
 </svg>
-<a class="skip" href="#overview">Skip to the report</a>
+"""
+
+_BODY = r"""<a class="skip" href="#overview">Skip to the report</a>
 <header class="bar">
  <div class="wrap">
   <div class="brand"><img src="__LOGO__" alt="" width="33" height="26">EventHawk</div>
@@ -1091,7 +1094,9 @@ function markTl(key){
   });
 })();
 
-// ── virtual table ────────────────────────────────────────────────
+"""
+
+TABLE_JS = r"""// ── virtual table ────────────────────────────────────────────────
 const RH = 34, HEAD = 38;
 class VTable {
   constructor(o){
@@ -1189,7 +1194,9 @@ function hl(v, ts){
 }
 const debounce = (fn, ms) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
 const hayOf = (arr, build) => { let cache = null; return i => { if (!cache){ cache = new Array(arr.length); for (let k = 0; k < arr.length; k++) cache[k] = build(arr[k]).toLowerCase(); } return cache[i]; }; };
-const recOf = i => i >= 0 ? E[i][6] : "";
+"""
+
+_JS_2 = r"""const recOf = i => i >= 0 ? E[i][6] : "";
 const withRec = (label, i) => i >= 0 && E[i][6] !== "" ? `${label} #${E[i][6]}` : label;
 const pHay = hayOf(P, p => [hostName(p[0]), p[1], p[2], p[6], p[7], p[8], p[9], p[10], p[11], p[12], "#" + recOf(p[13]), "#" + recOf(p[14])].join("\u0001"));
 const mHay = hayOf(M, m => [hostName(m[0]), m[2], m[3], m[4], m[5], "#" + recOf(m[6])].join("\u0001"));
@@ -1451,6 +1458,6 @@ TEMPLATE = (
     ":root{" + _LIGHT + "}\n"
     ":root[data-theme=dark]{" + _DARK + "}\n"
     "@media (prefers-color-scheme:dark){:root:not([data-theme=light]){" + _DARK + "}}\n"
-    + _CSS + "</style>\n</head>\n<body>" + _BODY
-    + "<script type=\"application/json\" id=\"data\">__DATA__</script>\n<script>" + _JS + "</script>\n</body>\n</html>\n"
+    + _CSS + "</style>\n</head>\n<body>" + ICONS + _BODY
+    + "<script type=\"application/json\" id=\"data\">__DATA__</script>\n<script>" + _JS + TABLE_JS + _JS_2 + "</script>\n</body>\n</html>\n"
 )

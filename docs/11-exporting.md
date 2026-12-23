@@ -48,13 +48,26 @@ HTML includes its report data for local viewing. Large scopes can make large fil
 
 PDF includes summaries/analysis and an event-table preview limited to **500 events**. The cover's **Total Events** is the number supplied to the exporter, not a separate full-collection count. **Chains Found** is 0 when correlation ran with no chains, and **n/a** when it was not run for that export scope. **IOCs Found** counts list entries across supplied categories; it is n/a when extraction was not supplied. Current-view/selected-file exports do not reuse full-collection IOC/chain totals. Missing IOC/correlation analysis is not evidence of no IOCs/chains. PDF is not a case-note or annotation system.
 
+## Tool windows
+
+Every tool window has one **Export…** button with the same formats: Logon Sessions, WiFi History, Remote Assistance, System Activity, Process Dossier, Network Provenance, Persistence and Computer Normalisation. Each file holds the rows the window shows, in its order, and says when filters hide others.
+
+| Format | What you get |
+|---|---|
+| HTML report | One offline page: search, sort, drop-down filters, click a row to read it in full, light and dark theme. **Print** gives every row and can save a PDF. It makes no network requests. |
+| Excel | A workbook: an *About* sheet with the notes, then one sheet per table. Text is stored as text, never as a formula. A sheet holds 1,048,575 rows (more is refused, use CSV) and a cell 32,767 characters (longer text is cut and says so). |
+| CSV | Plain rows, [formula-safe](#formula-safe-spreadsheets). |
+| JSON | The same rows with their column names, and the notes. |
+
+System Activity's HTML report is its own, with a timeline and calendar ([System Activity](10f-system-activity.md)); its CSV comes in two files, Timeline and Moments. From 5,000 rows on, a Please Wait box shows while the file is written.
+
 ## Chains
 
-The Chains tab's **Export…** writes the chains it shows (after its severity and text filters) as CSV or JSON: severity, rule, tactic, computers, users, event count, first and last time (UTC), description, and the evidence of each event (file, Record Number, Event Record ID). See [Analysis Tabs](09-analysis-tabs.md#chains).
+The Chains tab's **Export…** writes the chains it shows (after its severity and text filters) as CSV, JSON, an HTML report or Excel: severity, rule, tactic, computers, users, event count, first and last time (UTC), description, and the evidence of each event (file, Record Number, Event Record ID). See [Analysis Tabs](09-analysis-tabs.md#chains).
 
 ## 2.0 views and the case pack
 
-[Process Dossier](10g-process-dossier.md) (HTML, JSON), [Network Provenance](10h-network-provenance.md) and [Persistence](10i-persistence.md) (CSV, JSON, HTML) export what they show together with their data-coverage lines, so a shared copy says what it could not see; Network Provenance also states its time window. The [case pack](10j-case-dossier.md) is the HTML report and the PDF with the case's notes, timeline, notes by kind and limits, plus a JSON copy of the case. CSV is formula-safe; HTML opens offline and escapes every value; no export overwrites an EVTX.
+[Process Dossier](10g-process-dossier.md), [Network Provenance](10h-network-provenance.md) and [Persistence](10i-persistence.md) export what they show together with their data-coverage lines, so a shared copy says what it could not see; Network Provenance also states its time window. The [case pack](10j-case-dossier.md) is the HTML report and the PDF with the case's notes, timeline, notes by kind and limits, plus a JSON copy of the case. CSV is formula-safe; HTML opens offline and escapes every value; no export overwrites an EVTX.
 
 ## IOC exports
 
@@ -63,6 +76,7 @@ Use **Export IOCs** after extraction. These export extracted categories, not all
 | Format | Behavior and limits |
 |---|---|
 | CSV / bulk text | Type/value information for review or downstream preparation |
+| HTML report / Excel | The same values with count, first and last seen and score, as the tool windows' reports |
 | STIX JSON | Bundle of indicators with patterns and millisecond UTC creation times; supports addresses, domains, URLs, hashes, users, filepaths, registry, commandlines, processes and DLLs. Computers, named pipes, services, tasks and shares are unrepresented; the GUI reports omissions and points to CSV/bulk text. |
 | MISP JSON | Event/attribute structure using the exporter's category/type map and epoch-second attribute timestamps. Computers and DLLs have no mapping in this path. |
 | YARA | Rule skeleton using hashes and selected domains, URLs, commands and processes; not an exhaustive IOC export. |

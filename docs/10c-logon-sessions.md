@@ -101,7 +101,7 @@ A logon ID is only unique until Windows restarts, and a later session can reuse 
 
 ## Export
 
-**Export CSV…** writes the table as shown: the same columns and text, plus an **Initiation** column the table keeps hidden, in your sort order and only the rows the search and hide options leave. Cells are formula-safe (see [Exporting](11-exporting.md)).
+**Export…** writes the table as shown, as an HTML report, Excel, CSV or JSON: the same columns and text, plus an **Initiation** column the table keeps hidden, in your sort order and only the rows the search and hide options leave. Cells are formula-safe (see [Exporting](11-exporting.md)).
 
 ---
 

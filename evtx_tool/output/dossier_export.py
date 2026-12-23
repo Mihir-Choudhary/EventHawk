@@ -115,7 +115,7 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
     are exported, so a shared dossier says what it holds and what it could not
     see (FH-16)."""
     from evtx_tool.analysis.process_index import SECTIONS
-    from evtx_tool.output.exporters import _esc, _refuse_evtx_destination
+    from evtx_tool.output.exporters import _refuse_evtx_destination
     _refuse_evtx_destination(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     ident = identity_pairs(node, index, fmt_ts)
@@ -177,37 +177,17 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
                                     for s, n, rows in secs}},
                       fh, ensure_ascii=False, indent=1)
         return path
-    out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>EventHawk — Process Dossier</title>"
-           "<style>body{font-family:Segoe UI,Arial,sans-serif;background:#fff;color:#1e1a14;margin:16px}"
-           "table{border-collapse:collapse}td,th{border:1px solid #c4bba8;padding:3px 6px;font-size:12px;"
-           "vertical-align:top}th{background:#ede8df;text-align:left}</style></head><body>",
-           f"<h1>Process Dossier: {_esc(node.image or '?')}</h1>", "<p><em>Review priorities, not proof.</em></p>"]
-    out += [f"<p>{_esc(ln if str(ln).startswith('Data coverage:') else 'Data coverage: ' + str(ln))}</p>"
-            for ln in lines] or ["<p>Data coverage: not worked out.</p>"]          # the prefix once (L3-09)
-    out.append("<table>" + "".join(f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in ident) + "</table>")
-    _pcols = ["time (UTC)", "time", "image", "pid", "host", "command line"]
-
-    def _ptable(rows):
-        return ("<table><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in _pcols) + "</tr>" + "".join(
-            "<tr>" + "".join(f"<td>{_esc(r[c])}</td>" for c in _pcols) + "</tr>" for r in rows) + "</table>")
-    out.append(f"<h2>Parent chain ({len(chain):,})</h2>")
-    out.append(_ptable(chain) if chain else "<p>No parent in the loaded logs.</p>")
-    out.append(f"<h2>Descendants ({len(desc):,}{'+' if desc_more else ''})</h2>")
-    if desc_more:
-        out.append(f"<p>The first {len(desc):,}; more exist.</p>")
-    out.append(_ptable(desc) if desc else "<p>No child process in the loaded logs.</p>")
+    from evtx_tool.output.tool_report import Report, Table, write
+    pcols = ["Time (UTC)", f"Time ({zone})", "Image", "PID", "Host", "Command line"]
+    tables = [Table("Parent chain", pcols, [list(r.values()) for r in chain], empty="No parent in the loaded logs."),
+              Table("Descendants", pcols, [list(r.values()) for r in desc], empty="No child process in the loaded logs.",
+                    note=f"The first {len(desc):,}; more exist." if desc_more else "")]
     for s, n, rows in secs:
-        out.append(f"<h2>{_esc(SECTION_TITLES.get(s, s))} ({n:,})</h2>")
-        if summaries.get(s):
-            out.append(f"<p>{_esc(summaries[s])}</p>")
-        if notes.get(s):
-            out.append(f"<p>Data coverage: {_esc(notes[s])}</p>")
-        if rows:
-            more = f"<p>First {len(rows):,} of {n:,}, newest first.</p>" if n > len(rows) else ""
-            out.append(more + f"<table><tr><th>Time (UTC)</th><th>Time ({_esc(zone)})</th><th>Side</th>"
-                       "<th>Link</th><th>What</th></tr>" + "".join(
-                "<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>" for r in rows) + "</table>")
-    out.append("</body></html>")
-    with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
-        fh.write("\n".join(out))
+        note = " ".join(x for x in (summaries.get(s, ""), f"Data coverage: {notes[s]}" if notes.get(s) else "",
+                                    f"First {len(rows):,} of {n:,}, newest first." if n > len(rows) else "") if x)
+        tables.append(Table(SECTION_TITLES.get(s, s), ["Time (UTC)", f"Time ({zone})", "Side", "Link", "What"], rows,
+                            note=note, filters=("Side",)))
+    cov = [ln if str(ln).startswith("Data coverage:") else f"Data coverage: {ln}" for ln in lines]   # the prefix once (L3-09)
+    write(Report(f"Process Dossier: {node.image or '?'}", "Review priorities, not proof.",
+                 notes=cov or ["Data coverage: not worked out."], pairs=ident[1:], tables=tables, zone=zone), path, fmt)
     return path

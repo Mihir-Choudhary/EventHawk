@@ -118,7 +118,7 @@ The coverage banner says what is missing. With Security 4688 only, the tree and 
 
 ## Export
 
-**Export HTML…** and **Export JSON…** write the process on screen with its coverage line. The HTML opens offline and escapes every value. The buttons act only on a process that is on screen.
+**Export…** writes the process on screen with its coverage line, as an HTML report, Excel, CSV or JSON. The HTML opens offline and escapes every value. The button acts only on a process that is on screen.
 
 After a new parse the window says its data is out of date: reopen it for the current data.
 

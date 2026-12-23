@@ -33,4 +33,4 @@ Type, name, what runs, the account, first created, last changed, deleted, host, 
 
 Hints, each with its reason: what runs sits in a user-writable folder (Users, AppData, Temp, ProgramData, Public); it uses a script host or a system binary often misused (rundll32, regsvr32, mshta, wscript, cscript, certutil, bitsadmin); `cmd /c`; PowerShell with an encoded command (decoded); created in a network or remote-interactive logon session; a service type that is missing or not recognised (listed as a service, it may be a driver). The details of a service or driver show its type as logged.
 
-**Export CSV / JSON / HTML** writes the shown list with the coverage lines and the period statement; CSV is [formula-safe](11-exporting.md) and the HTML opens offline.
+**Export…** (HTML report, Excel, CSV, JSON) writes the shown list with the coverage lines and the period statement; CSV is [formula-safe](11-exporting.md) and the HTML opens offline.

@@ -93,4 +93,4 @@ merged into one assumed session.
 
 ## Loading and exports
 
-In Juggernaut mode, relevant events are counted before loading. Above 200,000 rows the GUI asks before loading them into memory; it does not truncate the result there. Choosing No leaves the browser unloaded. Review the count and memory estimate before continuing. The browser exports shown rows to formula-safe CSV. See [exporting](11-exporting.md).
+In Juggernaut mode, relevant events are counted before loading. Above 200,000 rows the GUI asks before loading them into memory; it does not truncate the result there. Choosing No leaves the browser unloaded. Review the count and memory estimate before continuing. **Export…** writes the shown rows as an HTML report, Excel, formula-safe CSV or JSON. See [exporting](11-exporting.md).
