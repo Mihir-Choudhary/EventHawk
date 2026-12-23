@@ -134,6 +134,9 @@ def main() -> int:
     from evtx_tool.gui.system_activity_dialog import SystemActivityDialog
     dlg = SystemActivityDialog(res, digits=0, events=events)
     from PySide6.QtWidgets import QPushButton
+    from evtx_tool.output.system_activity_template import TEMPLATE
+    check("printing uses the light colours, also from the dark theme",
+          re.search(r"@media print\s*\{\s*:root,:root\[data-theme=dark\][^{]*\{[^}]*--text:#1e1a14", TEMPLATE))
     acts = [a.text() for b in dlg.findChildren(QPushButton) if b.menu() for a in b.menu().actions()]
     check("the window's Export button offers the HTML report", any(t.startswith("HTML report") for t in acts), str(acts))
     out = os.path.join(tempfile.gettempdir(), f"sa_report_{os.getpid()}.html")

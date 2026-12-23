@@ -68,6 +68,8 @@ def writer():
     check("a value cannot fill a placeholder", t["rows"][4][0] == "__DATA__ __TITLE__")
     check("a control character is visible", t["rows"][3][0].startswith("nul\\x00"), t["rows"][3][0])
     check("the page makes no requests", "default-src 'none'" in page and not re.search(r'(src|href)="https?:', page))
+    check("printing uses the light colours, also from the dark theme",
+          re.search(r"@media print\s*\{\s*:root,:root\[data-theme=dark\][^{]*\{[^}]*--text:#1e1a14", page))
     check("headings and notes are in the page itself, not only drawn by its script",
           "Nothing" in page.split('id="data"')[0] and "No child process." in page.split('id="data"')[0]
           and "First note" in page.split('id="data"')[0])

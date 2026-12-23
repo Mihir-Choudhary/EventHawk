@@ -312,7 +312,7 @@ footer{color:var(--text-3);font-size:12px;border-top:1px solid var(--line);paddi
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{
-  :root{--bg:#fff;--surface:#fff;color-scheme:light}
+  __PRINT__
   .bar,#insp,#tip,.ctrl,.acts,.toast,.noprint,.more{display:none!important}
   .vt{max-height:none!important;height:auto!important;overflow:visible!important}
   .vt .tr{position:static!important;transform:none!important;break-inside:avoid}
@@ -320,6 +320,8 @@ footer{color:var(--text-3);font-size:12px;border-top:1px solid var(--line);paddi
   .day{content-visibility:visible;break-inside:avoid}
 }
 """
+# Paper is white: a page switched to the dark theme printed pale text, unreadable without its background.
+_CSS = _CSS.replace("__PRINT__", ":root,:root[data-theme=dark],:root:not([data-theme=light]){" + _LIGHT + "--bg:#fff;--surface:#fff}")
 
 # The icons and the table are shared with evtx_tool.output.tool_report_template.
 ICONS = r"""
