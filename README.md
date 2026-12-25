@@ -148,7 +148,7 @@ Never write an export over your evidence — EventHawk refuses to overwrite an e
 | **Case Dossier** | Notes and bookmarks saved with the case; one case pack (HTML, PDF, JSON) with the notes, timeline, coverage and limits. |
 | **PowerShell History** | Sessions, commands and script blocks rebuilt, `-EncodedCommand` decoded, five output files. |
 | **Sentinel** | Baseline anomaly scoring of process creation into four tiers (T1 normal → T4 critical), Sigma tags. |
-| **Export everywhere** | Events: CSV, JSON, XML, HTML, PDF. IOCs: STIX 2.1, MISP, YARA, CSV, text. Every view: CSV / JSON / HTML with its coverage lines. |
+| **Export everywhere** | Events: CSV, JSON, XML, HTML, PDF. IOCs: STIX 2.1, MISP, YARA, CSV, text, HTML, Excel. Every tool window: HTML report, Excel, CSV and JSON with its coverage lines. |
 | **CLI + TUI** | `parse`, `diff`, `profiles`, `benchmark`, `interactive`, `gui`; a live terminal dashboard while parsing. |
 
 ---

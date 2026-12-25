@@ -10,7 +10,7 @@ JSON / HTML exports.  All text is plain; times follow the display time zone.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from evtx_tool.analysis.coverage import State
@@ -173,11 +173,8 @@ class NetProvenanceWindow(QWidget):
             b.clicked.connect(slot)
             brow.addWidget(b)
         brow.addStretch()
-        for fmt in ("csv", "json", "html"):
-            b = QPushButton(f"Export {fmt.upper()}…", self)
-            b.setAccessibleName(f"Export as {fmt.upper()}")
-            b.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
-            brow.addWidget(b)
+        from evtx_tool.gui.tool_export import export_button
+        brow.addWidget(export_button(self, self._on_export))
         lay.addLayout(brow)
         self.set_result(result)
         self.ready = True
@@ -383,20 +380,20 @@ class NetProvenanceWindow(QWidget):
         return [r for r in self._rows if id(r) in ids]
 
     def export(self, path: str, fmt: str, only_shown: bool = False) -> str:
+        return self._export_job(fmt, only_shown)[1](path)
+
+    def _export_job(self, fmt: str, only_shown: bool) -> tuple:
+        """(number of rows, job(path)): the window is read here, the job only writes."""
         from evtx_tool.output.net_provenance_export import export
-        from evtx_tool.gui.models import display_zone_label
-        return export(self.result, self.coverage_lines(), path, fmt, self.fmt_ts,
-                      rows=self.shown_rows() if only_shown else self._rows, zone=display_zone_label())
+        from evtx_tool.gui.tool_times import main_zone_label      # a shared file must name the zone, not say "local"
+        result, lines, zone = self.result, self.coverage_lines(), main_zone_label()
+        rows = self.shown_rows() if only_shown else self._rows
+        return len(rows), lambda path: export(result, lines, path, fmt, self.fmt_ts, rows=rows, zone=zone)
 
     def _on_export(self, fmt) -> None:
         scope = self._tree._col_filters.export_scope(self)
         if scope == "cancel":
             return
-        p, _ = QFileDialog.getSaveFileName(self, "Export network provenance", f"network-provenance.{fmt}",
-                                           f"{fmt.upper()} (*.{fmt})")
-        if p:
-            try:
-                self.export(p, fmt, only_shown=scope is True)
-            except Exception as exc:                               # noqa: BLE001
-                from PySide6.QtWidgets import QMessageBox
-                QMessageBox.warning(self, "Network Provenance", f"The export failed: {exc}")
+        from evtx_tool.gui.tool_export import save
+        save(self, "Export Network Provenance", "network-provenance", fmt,
+             lambda f: self._export_job(f, scope is True), rows=len(self._rows))

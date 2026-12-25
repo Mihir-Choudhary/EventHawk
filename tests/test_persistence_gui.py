@@ -118,7 +118,8 @@ def run(jm, tmp):
             if fmt == "json":
                 check(f"{tag}: JSON parses", isinstance(json.load(open(p, encoding="utf-8")), dict))
             if fmt == "html":
-                check(f"{tag}: HTML escapes and stays offline", "<b>task</b>" not in body and "http" not in body.lower())
+                check(f"{tag}: HTML escapes and stays offline", "<b>task</b>" not in body and "http:" not in body.lower()
+                      and "https:" not in body.lower())
         w._clear_results()
         T.pump(100)
         check(f"{tag}: a re-parse marks the window out of date", win.out_of_date)

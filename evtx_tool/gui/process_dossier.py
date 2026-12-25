@@ -949,12 +949,9 @@ class ProcessDossierWindow(QWidget):
         b.clicked.connect(lambda: self.open_search(self._q.text()))
         srow.addWidget(self._q, 1)
         srow.addWidget(b)
-        for fmt in ("html", "json"):
-            e = QPushButton(f"Export {fmt.upper()}…", self)
-            self._export_btns = getattr(self, "_export_btns", []) + [e]
-            e.setAccessibleName(f"Export this dossier as {fmt.upper()}")
-            e.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
-            srow.addWidget(e)
+        from evtx_tool.gui.tool_export import export_button
+        self._export_btns = [export_button(self, self._on_export)]
+        srow.addWidget(self._export_btns[0])
         lay.addLayout(srow)
         self._btn_show_prog = QPushButton("Programs", self)
         self._btn_show_sum = QPushButton("Summary", self)
@@ -1507,18 +1504,13 @@ class ProcessDossierWindow(QWidget):
         t = self.current()
         if t is None:
             raise ValueError("no process is open")
-        from evtx_tool.gui.models import display_zone_label
+        from evtx_tool.gui.tool_times import main_zone_label      # a shared file must name the zone, not say "local"
         return export_dossier(t.node, self.index, self.coverage_lines(), path, fmt, self.fmt_ts,
                               extra=t.extra_sections(), section_notes=t.section_notes(),
-                              zone=display_zone_label(), page_error=t.page_errors())
+                              zone=main_zone_label(), page_error=t.page_errors())
 
     def _on_export(self, fmt) -> None:
-        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from evtx_tool.gui.tool_export import save
         if self.current() is None or self._pending_program is not None:
             return                                  # the process is not on screen: nothing to export (G-4)
-        p, _ = QFileDialog.getSaveFileName(self, "Export dossier", f"process-dossier.{fmt}", f"{fmt.upper()} (*.{fmt})")
-        if p:
-            try:
-                self.export_current(p, fmt)
-            except Exception as exc:                               # noqa: BLE001
-                QMessageBox.warning(self, "Process Dossier", f"The export failed: {exc}")
+        save(self, "Export Process Dossier", "process-dossier", fmt, lambda f: (None, lambda p: self.export_current(p, f)))

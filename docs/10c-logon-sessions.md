@@ -41,15 +41,15 @@ Only events from the Security log's own provider count: another application that
 | **Computer** | The computer that recorded the logon |
 | **Logon Type** | Number and name; hover it for what that type means and how such a logon starts |
 | **Session ID** | The logon ID (LUID) Windows gave the session; hover it for a linked session (see below) |
-| **Start (UTC)** | The 4624 time, in UTC |
-| **End (UTC)** | The logoff (4634 / 4647) time in UTC, or **Not logged** |
+| **Start (UTC)** | The 4624 time |
+| **End (UTC)** | The logoff (4634 / 4647) time, or **Not logged** |
 | **Duration** | From logon to logoff, only when the log holds **both**; otherwise **Unavailable (no logoff in log)** or **Unavailable (no logon in log)** |
 | **Procs** | Processes started in the session (4688) |
 | **Priv Events** | Special-privilege assignments (4672) |
 | **Dangerous privs** | **Yes** when a 4672 granted SeTcb, SeDebug, SeImpersonate, SeAssignPrimaryToken, SeLoadDriver, SeRestore or SeTakeOwnership |
-| **Last Activity (UTC)** | The time of the session's last event, in UTC |
+| **Last Activity (UTC)** | The time of the session's last event |
 
-Times are in UTC, not the display zone the grid uses; the column titles say so. Every column sorts; durations and counts sort as numbers. **Pale red** rows hold dangerous privileges; **pale yellow** rows have no logoff recorded (a legend in the window says so).
+Times are in UTC until you choose the main window's zone in the **Times** box ([time zones](06b-timezone.md)); the column titles name the zone. Every column sorts; durations and counts sort as numbers. **Pale red** rows hold dangerous privileges; **pale yellow** rows have no logoff recorded (a legend in the window says so).
 
 ### Logon types
 
@@ -101,7 +101,7 @@ A logon ID is only unique until Windows restarts, and a later session can reuse 
 
 ## Export
 
-**Export CSV…** writes the table as shown: the same columns and text, plus an **Initiation** column the table keeps hidden, in your sort order and only the rows the search and hide options leave. Cells are formula-safe (see [Exporting](11-exporting.md)).
+**Export…** writes the table as shown, as an HTML report, Excel, CSV or JSON: the same columns and text, plus an **Initiation** column the table keeps hidden, in your sort order and only the rows the search and hide options leave. Cells are formula-safe (see [Exporting](11-exporting.md)).
 
 ---
 

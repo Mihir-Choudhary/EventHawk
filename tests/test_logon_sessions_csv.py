@@ -42,7 +42,8 @@ def main() -> int:
            ev(200, 4624, 4, {"TargetLogonId": "0xc1", "LogonType": "10", "TargetUserName": "carol"})]
     d = _LogonSessionDialog(events=evs, on_filter_fn=lambda *a: None)
     btns = [b.text() for b in d.findChildren(QPushButton)]
-    check("an Export CSV button exists", any("Export CSV" in t for t in btns), str(btns))
+    acts = [a.text() for b in d.findChildren(QPushButton) if b.menu() and b.text().startswith("Export") for a in b.menu().actions()]
+    check("the Export button offers CSV", any("CSV" in t for t in acts), f"{btns} {acts}")
     if not hasattr(d, "_on_export_csv"):
         check("export runs", False, "no _on_export_csv")
     else:

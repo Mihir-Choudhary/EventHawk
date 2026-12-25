@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, QSize, QTimer, Qt
 from PySide6.QtGui import QTextOption
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QHBoxLayout, QHeaderView,
                                QLabel, QLayout, QLineEdit, QPlainTextEdit, QPushButton, QSizePolicy, QSplitter, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -178,11 +178,8 @@ class PersistenceWindow(QWidget):
         self._hints_only.toggled.connect(self._fill_items)
         frow.addWidget(self._search, 1)
         frow.addWidget(self._hints_only)
-        for fmt in ("csv", "json", "html"):
-            b = QPushButton(f"Export {fmt.upper()}…", self)
-            b.setAccessibleName(f"Export as {fmt.upper()}")
-            b.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
-            frow.addWidget(b)
+        from evtx_tool.gui.tool_export import export_button
+        frow.addWidget(export_button(self, self._on_export))
         lower_l.addLayout(frow)
 
         # ── items | details + evidence ───────────────────────────────────
@@ -580,12 +577,16 @@ class PersistenceWindow(QWidget):
                                       "status": it.status, "host": it.host})
 
     def export(self, path: str, fmt: str, only_shown: bool = False) -> str:
+        return self._export_job(fmt, only_shown)[1](path)
+
+    def _export_job(self, fmt: str, only_shown: bool) -> tuple:
+        """(number of rows, job(path)): the window is read here, the job only writes."""
         from evtx_tool.output.persistence_export import export
         lines = [f"{LABELS[m]}: {d['note']}" for m, d in self.coverage_rows().items()]
         lines += [x for x in (self.coverage_lines or []) if x.startswith("Inputs: ")]   # lost inputs (FH-06)
         if self.unread_note():
             lines.append("Not read: " + self.unread_note())                          # L4-03
-        from evtx_tool.gui.models import display_zone_label
+        from evtx_tool.gui.tool_times import main_zone_label      # a shared file must name the zone, not say "local"
         q = self._search.text().strip()
         cf = self._items._col_filters
         items = list(self._visible())
@@ -596,18 +597,13 @@ class PersistenceWindow(QWidget):
         filters = ", ".join(x for x in (f"type {LABELS[self._mech_key]}" if self._mech_key else "",
                                         f"search '{q}'" if q else "",
                                         "with hints only" if self._hints_only.isChecked() else "", col) if x)
-        return export(self.result, lines, path, fmt, self.fmt_ts, zone=display_zone_label(),
-                      items=items, filters=filters)
+        result, zone = self.result, main_zone_label()
+        return len(items), lambda path: export(result, lines, path, fmt, self.fmt_ts, zone=zone, items=items, filters=filters)
 
     def _on_export(self, fmt) -> None:
         scope = self._items._col_filters.export_scope(self)
         if scope == "cancel":
             return
-        p, _ = QFileDialog.getSaveFileName(self, "Export persistence", f"persistence.{fmt}",
-                                           f"{fmt.upper()} (*.{fmt})")
-        if p:
-            try:
-                self.export(p, fmt, only_shown=scope is True)
-            except Exception as exc:                               # noqa: BLE001
-                from PySide6.QtWidgets import QMessageBox
-                QMessageBox.warning(self, "Persistence", f"The export failed: {exc}")
+        from evtx_tool.gui.tool_export import save
+        save(self, "Export Persistence", "persistence", fmt,
+             lambda f: self._export_job(f, scope is True), rows=len(self.result.items))

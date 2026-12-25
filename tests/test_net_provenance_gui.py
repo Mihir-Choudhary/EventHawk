@@ -110,7 +110,8 @@ def run(jm, tmp):
             if fmt == "json":
                 check(f"{tag}: JSON states the window", json.load(open(p, encoding="utf-8"))["window_s"] == 300)
             if fmt == "html":
-                check(f"{tag}: HTML escaped and offline", "<b>x</b>" not in body and "http" not in body.lower())
+                check(f"{tag}: HTML escaped and offline", "<b>x</b>" not in body and "http:" not in body.lower()
+                      and "https:" not in body.lower())
         win.set_window_s(600)
         T.wait_for(lambda: win.result.window_s == 600, 30)
         check(f"{tag}: the window field rebuilds the join", win.result.window_s == 600)

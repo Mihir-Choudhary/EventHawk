@@ -1,4 +1,4 @@
-"""Network Provenance exports: CSV (formula-safe), JSON and an offline HTML page.
+"""Network Provenance exports: CSV (formula-safe), JSON, Excel and an HTML report (tool_report).
 
 Each export states the time window used for the join and the coverage lines,
 and says that a link is a time association, not proof.
@@ -49,7 +49,7 @@ def row_values(r, fmt_ts=lambda t: t or "") -> list:
 
 def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or "", rows=None,
            zone: str = "UTC") -> str:
-    from evtx_tool.output.exporters import _esc, _refuse_evtx_destination, csv_cell
+    from evtx_tool.output.exporters import _refuse_evtx_destination, csv_cell
     _refuse_evtx_destination(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     rows = result.rows if rows is None else rows
@@ -75,18 +75,11 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
         with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             json.dump({"coverage": head, "window_s": result.window_s, "time_zone": zone, "columns": COLUMNS,
                        "rows": [dict(zip(COLUMNS, v)) for v in vals]}, fh, ensure_ascii=False, indent=1)
-    elif fmt == "html":
-        out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>EventHawk — Network Provenance"
-               "</title><style>body{font-family:Segoe UI,Arial,sans-serif;background:#fff;color:#1e1a14;margin:16px}"
-               "table{border-collapse:collapse;width:100%}td,th{border:1px solid #c4bba8;padding:3px 5px;"
-               "font-size:12px;vertical-align:top}th{background:#ede8df}</style></head><body>",
-               "<h1>Network Provenance</h1><p><em>Leads, not proof.</em></p>"]
-        out += [f"<p>{_esc(ln)}</p>" for ln in head]
-        out.append("<table><thead><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in COLUMNS) + "</tr></thead><tbody>")
-        out += ["<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in v) + "</tr>" for v in vals]
-        out.append("</tbody></table></body></html>")
-        with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
-            fh.write("\n".join(out))
+    elif fmt in ("html", "xlsx"):
+        from evtx_tool.output.tool_report import Report, Table, write
+        write(Report("Network Provenance", "Leads, not proof.", notes=head, facts=[("Rows", f"{len(vals):,}")], zone=zone,
+                     tables=[Table("Lookups and connections", COLUMNS, vals, flag="Reasons",
+                                   filters=("Host", "User", "Match"))]), path, fmt)
     else:
         raise ValueError(f"unknown export format {fmt!r}")
     return path
