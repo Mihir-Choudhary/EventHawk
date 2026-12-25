@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Iterable
 
 from evtx_tool.core._json_compat import fast_dumps
+from evtx_tool.output.system_activity_template import _DARK, _LIGHT
 
 logger = logging.getLogger(__name__)
 
@@ -661,135 +662,153 @@ def _wasm_init_block(wasm_b64: str, glue_js: str) -> str:
     )
 
 
-_HTML_STYLE = """
-<style>
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: 'Segoe UI', Arial, sans-serif; background: #0d1117; color: #c9d1d9; padding: 20px; }
-h1 { color: #4fc3f7; border-bottom: 2px solid #4fc3f7; padding-bottom: 10px; margin-bottom: 16px; font-size: 1.6em; }
-h2 { color: #4fc3f7; font-size: 1.1em; margin: 18px 0 8px 0; }
-h3 { color: #90a4ae; font-size: 0.95em; margin: 12px 0 6px 0; }
-.meta { color: #8b949e; font-size: 0.85em; margin-bottom: 18px; }
-.section { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+# The colours of the System Activity report, so every HTML export looks the same.
+_HTML_STYLE = "<style>\n:root{" + _LIGHT + "}\n:root[data-theme=dark]{" + _DARK + "}\n" \
+    "@media (prefers-color-scheme:dark){:root:not([data-theme=light]){" + _DARK + "}}\n" + """* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, Arial, sans-serif; background: var(--bg); color: var(--text); padding: 20px; }
+h1 { color: var(--text); padding-bottom: 6px; margin-bottom: 4px; font-size: 1.75em; letter-spacing: -.02em; display: flex; align-items: center; gap: 12px; }
+h1 img { height: 30px; width: auto; }
+#ehTheme { margin-left: auto; font: 13px 'Segoe UI', Arial, sans-serif; letter-spacing: 0; padding: 6px 12px; border: 1px solid var(--line-input); border-radius: 8px; background: var(--surface); color: var(--text); cursor: pointer; }
+#ehTheme:hover { background: var(--hover); }
+h2 { color: var(--text); font-size: 1.1em; margin: 18px 0 8px 0; }
+h3 { color: var(--text-2); font-size: 0.95em; margin: 12px 0 6px 0; }
+.meta { color: var(--text-2); font-size: 0.85em; margin-bottom: 18px; }
+.section { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 20px; }
 
 /* Stat cards */
 .stats { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 0; }
-.stat-card { background: #0d1117; border: 1px solid #4fc3f7; border-radius: 8px; padding: 12px 18px; min-width: 130px; }
-.stat-card .num { font-size: 1.8em; font-weight: bold; color: #4fc3f7; }
-.stat-card .label { color: #8b949e; font-size: 0.8em; margin-top: 2px; }
+.stat-card { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 18px; min-width: 130px; }
+.stat-card .num { font-size: 1.6em; font-weight: 650; color: var(--text); }
+.stat-card .label { color: var(--text-2); font-size: 0.8em; margin-top: 2px; }
 
 /* Tabs */
 .tab-bar { display: flex; gap: 4px; margin-bottom: 14px; flex-wrap: wrap; }
-.tab-btn { padding: 5px 14px; border: 1px solid #30363d; border-radius: 4px 4px 0 0;
-           background: #0d1117; color: #8b949e; cursor: pointer; font-size: 0.85em;
+.tab-btn { padding: 5px 14px; border: 1px solid var(--line-2); border-radius: 4px 4px 0 0;
+           background: var(--bg); color: var(--text-2); cursor: pointer; font-size: 0.85em;
            border-bottom: none; }
-.tab-btn.active { background: #161b22; color: #4fc3f7; border-color: #4fc3f7; }
+.tab-btn.active { background: var(--surface); color: var(--accent); border-color: var(--accent); }
 .tab-content { display: none; }
 .tab-content.active { display: block; }
 
 /* ATT&CK heatmap */
 .attack-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .attack-cell { padding: 6px 10px; border-radius: 4px; font-size: 0.78em; color: white; font-weight: bold; cursor: default; }
-.attack-tactic { background: #21262d; border: 1px solid #30363d; padding: 8px 12px; border-radius: 6px; min-width: 180px; flex: 1; }
-.attack-tactic h4 { font-size: 0.8em; color: #8b949e; margin-bottom: 6px; }
+.attack-tactic { background: var(--surface-2); border: 1px solid var(--line-2); padding: 8px 12px; border-radius: 6px; min-width: 180px; flex: 1; }
+.attack-tactic h4 { font-size: 0.8em; color: var(--text-2); margin-bottom: 6px; }
 .technique-tag { display: inline-block; margin: 2px; padding: 2px 7px; border-radius: 3px; font-size: 0.75em; font-weight: bold; color: white; }
 
 /* IOC */
 .ioc-grid { display: flex; flex-wrap: wrap; gap: 16px; }
 .ioc-col { flex: 1; min-width: 200px; }
-.ioc-col h4 { font-size: 0.82em; color: #8b949e; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em; }
-.ioc-item { background: #0d1117; border: 1px solid #21262d; border-radius: 3px;
+.ioc-col h4 { font-size: 0.82em; color: var(--text-2); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em; }
+.ioc-item { background: var(--bg); border: 1px solid var(--surface-2); border-radius: 3px;
             padding: 2px 8px; margin-bottom: 3px; font-family: monospace;
-            font-size: 0.8em; color: #79c0ff; word-break: break-all; }
+            font-size: 0.8em; color: var(--accent); word-break: break-all; }
 
 /* Chains */
-.chain { border-left: 4px solid #4fc3f7; background: #161b22; border-radius: 4px; padding: 10px 14px; margin-bottom: 10px; }
+.chain { border-left: 4px solid var(--accent); background: var(--surface); border-radius: 4px; padding: 10px 14px; margin-bottom: 10px; }
 .chain.sev-critical { border-color: #c0392b; } .chain.sev-high { border-color: #e67e22; }
 .chain.sev-medium   { border-color: #f39c12; } .chain.sev-low  { border-color: #2980b9; }
-.chain-title { font-weight: bold; color: #e6edf3; font-size: 0.92em; }
-.chain-meta  { font-size: 0.78em; color: #8b949e; margin: 3px 0; }
-.chain-desc  { font-size: 0.83em; color: #c9d1d9; margin-top: 4px; }
+.chain-title { font-weight: bold; color: var(--text); font-size: 0.92em; }
+.chain-meta  { font-size: 0.78em; color: var(--text-2); margin: 3px 0; }
+.chain-desc  { font-size: 0.83em; color: var(--text); margin-top: 4px; }
 .sev-badge   { display: inline-block; padding: 1px 8px; border-radius: 3px; font-size: 0.75em; font-weight: bold; color: white; margin-left: 8px; }
 .sev-badge.critical { background: #c0392b; } .sev-badge.high   { background: #e67e22; }
 .sev-badge.medium   { background: #f39c12; color: #111; } .sev-badge.low { background: #2980b9; }
 
 /* Search bar */
-.search-bar { width: 100%; padding: 8px 12px; background: #161b22; border: 1px solid #4fc3f7;
-              color: #c9d1d9; border-radius: 4px; margin-bottom: 6px; font-size: 0.9em; }
-.search-hint { font-size: 0.75em; color: #586069; margin-bottom: 10px; line-height: 1.5; }
-.search-hint code { background: #21262d; padding: 1px 5px; border-radius: 3px; color: #79c0ff; font-family: monospace; }
+.search-bar { width: 100%; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line-input);
+              color: var(--text); border-radius: 9px; margin-bottom: 6px; font-size: 0.9em; }
+.search-hint { font-size: 0.75em; color: var(--text-3); margin-bottom: 10px; line-height: 1.5; }
+.search-hint code { background: var(--surface-2); padding: 1px 5px; border-radius: 3px; color: var(--accent); font-family: monospace; }
 
 /* Event table */
 table { width: 100%; border-collapse: collapse; font-size: 0.83em; }
-th { background: #21262d; color: #4fc3f7; padding: 8px 7px; text-align: left;
+th { background: var(--surface-2); color: var(--text-2); padding: 8px 7px; text-align: left;
      position: sticky; top: 0; z-index: 2; white-space: nowrap; cursor: pointer; user-select: none; }
-th:hover { background: #2a313a; }
-th.no-sort { cursor: default; } th.no-sort:hover { background: #21262d; }
-th .sort-arrow { font-size: 0.72em; margin-left: 3px; color: #586069; }
-th .sort-arrow.active { color: #4fc3f7; }
-td { padding: 5px 7px; border-bottom: 1px solid #21262d; }
-tr.event-row:hover { background: #1c2128; }
-tr.suspicious { background: #1c1208; } tr.suspicious:hover { background: #261a0a; }
+th:hover { background: var(--hover); }
+th.no-sort { cursor: default; } th.no-sort:hover { background: var(--surface-2); }
+th .sort-arrow { font-size: 0.72em; margin-left: 3px; color: var(--text-3); }
+th .sort-arrow.active { color: var(--accent); }
+td { padding: 5px 7px; border-bottom: 1px solid var(--surface-2); }
+tr.event-row:hover { background: var(--hover); }
+tr.suspicious { background: color-mix(in srgb,var(--warn) 9%,transparent); } tr.suspicious:hover { background: color-mix(in srgb,var(--warn) 16%,transparent); }
 .badge { display: inline-block; padding: 1px 7px; border-radius: 3px; font-size: 0.78em; font-weight: bold; }
 .badge-critical { background: #b71c1c; color: white; } .badge-error    { background: #c62828; color: white; }
-.badge-warning  { background: #bf360c; color: white; } .badge-info     { background: #1565c0; color: white; }
-.badge-verbose  { background: #37474f; color: #b0bec5; } .badge-logalways { background: #455a64; color: white; }
-.event-id { font-family: monospace; font-weight: bold; color: #79c0ff; }
-.ts { color: #8b949e; font-family: monospace; font-size: 0.82em; white-space: nowrap; }
+.badge-warning  { background: #bf360c; color: white; } .badge-info     { background: var(--surface-3); color: var(--text-2); }
+.badge-verbose  { background: var(--surface-2); color: var(--text-3); } .badge-logalways { background: #455a64; color: white; }
+.event-id { font-family: monospace; font-weight: bold; color: var(--accent); }
+.ts { color: var(--text-2); font-family: monospace; font-size: 0.82em; white-space: nowrap; }
 
 /* Detail / expand rows — increased font sizes */
-.detail-row td { background: #0d1117; white-space: pre-wrap; font-family: 'Consolas', 'Courier New', monospace;
-                 font-size: 1em; color: #c9d1d9; padding: 10px 16px; line-height: 1.35; }
+.detail-row td { background: var(--bg); white-space: pre-wrap; font-family: 'Consolas', 'Courier New', monospace;
+                 font-size: 1em; color: var(--text); padding: 10px 16px; line-height: 1.35; }
 .detail-row .detail-section { margin-bottom: 8px; }
-.detail-row .detail-section-title { color: #4fc3f7; font-weight: bold; font-size: 0.92em;
-                                    margin-bottom: 4px; border-bottom: 1px solid #21262d; padding-bottom: 3px; }
-.detail-row .detail-key { color: #8cf; font-weight: bold; display: inline-block; min-width: 180px; }
-.detail-row .detail-val { color: #e6edf3; font-size: 1em; }
+.detail-row .detail-section-title { color: var(--accent); font-weight: bold; font-size: 0.92em;
+                                    margin-bottom: 4px; border-bottom: 1px solid var(--surface-2); padding-bottom: 3px; }
+.detail-row .detail-key { color: var(--text-2); font-weight: bold; display: inline-block; min-width: 180px; }
+.detail-row .detail-val { color: var(--text); font-size: 1em; }
 
 /* Description box in detail rows */
-.desc-box { background: #141e2e; border-left: 3px solid #4fc3f7; border-radius: 0 4px 4px 0;
+.desc-box { background: var(--accent-soft); border-left: 3px solid var(--accent); border-radius: 0 4px 4px 0;
             padding: 10px 16px; margin-bottom: 14px; font-size: 1.05em;
-            font-family: 'Segoe UI', Arial, sans-serif; color: #dae8f5;
+            font-family: 'Segoe UI', Arial, sans-serif; color: var(--text);
             line-height: 1.75; white-space: normal; }
-.desc-box-title { font-size: 0.82em; color: #4fc3f7; font-weight: bold;
+.desc-box-title { font-size: 0.82em; color: var(--accent); font-weight: bold;
                   letter-spacing: 0.04em; margin-bottom: 5px; font-family: 'Segoe UI', Arial, sans-serif; }
 
-.expand-btn { cursor: pointer; color: #4fc3f7; border: none; background: none; font-size: 0.9em; padding: 0 4px; }
+.expand-btn { cursor: pointer; color: var(--accent); border: none; background: none; font-size: 0.9em; padding: 0 4px; }
 .atk-badge { display: inline-block; margin: 1px; padding: 1px 6px; border-radius: 3px;
              font-size: 0.7em; font-weight: bold; color: white; cursor: default; opacity: 0.9; }
-.case-note { background: #161b22; border-left: 3px solid #4fc3f7; padding: 6px 10px; margin-bottom: 6px; font-size: 0.85em; }
+.case-note { background: var(--surface); border-left: 3px solid var(--accent); padding: 6px 10px; margin-bottom: 6px; font-size: 0.85em; }
 .bm-tag { display: inline-block; padding: 1px 8px; border-radius: 3px; font-size: 0.78em; font-weight: bold; margin-right: 6px; }
 .bm-tag.confirmed  { background: #27ae60; color: white; } .bm-tag.suspicious { background: #e67e22; color: white; }
 .bm-tag.benign     { background: #2980b9; color: white; } .bm-tag.follow-up  { background: #8e44ad; color: white; }
 
 /* Search counter + WASM badge */
-.search-counter { font-size: 0.82em; color: #8b949e; margin-left: 10px; vertical-align: middle; }
-.wasm-badge { display: none; background: #1abc9c; color: #0d1117; font-size: 0.72em;
+.search-counter { font-size: 0.82em; color: var(--text-2); margin-left: 10px; vertical-align: middle; }
+.wasm-badge { display: none; background: #1abc9c; color: var(--bg); font-size: 0.72em;
               font-weight: bold; padding: 1px 7px; border-radius: 3px;
               vertical-align: middle; margin-left: 8px; letter-spacing: 0.03em; }
 
 /* Filter toolbar */
 .filter-toolbar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; align-items: center; }
-.filter-toolbar label { color: #8b949e; font-size: 0.8em; white-space: nowrap; }
-.col-filter-select { background: #161b22; color: #c9d1d9; border: 1px solid #30363d;
+.filter-toolbar label { color: var(--text-2); font-size: 0.8em; white-space: nowrap; }
+.col-filter-select { background: var(--surface); color: var(--text); border: 1px solid var(--line-2);
                      border-radius: 4px; padding: 4px 8px; font-size: 0.82em; min-width: 100px;
                      max-width: 320px; }
-.col-filter-select:focus { border-color: #4fc3f7; outline: none; }
-.filter-toggle { padding: 4px 12px; border: 1px solid #30363d; border-radius: 4px;
-                 background: #0d1117; color: #8b949e; cursor: pointer; font-size: 0.8em;
+.col-filter-select:focus { border-color: var(--accent); outline: none; }
+.filter-toggle { padding: 4px 12px; border: 1px solid var(--line-2); border-radius: 4px;
+                 background: var(--bg); color: var(--text-2); cursor: pointer; font-size: 0.8em;
                  transition: border-color 0.15s, color 0.15s, background 0.15s; white-space: nowrap; }
-.filter-toggle:hover { border-color: #4fc3f7; color: #c9d1d9; }
-.filter-toggle.on-susp { background: #3a1a00; border-color: #e67e22; color: #e67e22; }
-.filter-toggle.on-atk  { background: #142714; border-color: #27ae60; color: #27ae60; }
-.filter-toggle.on-ps   { background: #2a0a0a; border-color: #ff6b6b; color: #ff6b6b; }
-.filter-reset { padding: 4px 12px; border: 1px solid #586069; border-radius: 4px;
-                background: transparent; color: #586069; cursor: pointer; font-size: 0.8em; }
+.filter-toggle:hover { border-color: var(--accent); color: var(--text); }
+.filter-toggle.on-susp { background: color-mix(in srgb,var(--warn) 16%,transparent); border-color: var(--warn); color: var(--warn); }
+.filter-toggle.on-atk  { background: color-mix(in srgb,var(--st-on) 18%,transparent); border-color: var(--st-on); color: var(--text); }
+.filter-toggle.on-ps   { background: color-mix(in srgb,var(--st-crash) 16%,transparent); border-color: var(--st-crash); color: var(--text); }
+.filter-reset { padding: 4px 12px; border: 1px solid var(--text-3); border-radius: 4px;
+                background: transparent; color: var(--text-3); cursor: pointer; font-size: 0.8em; }
 .filter-reset:hover { border-color: #c0392b; color: #c0392b; }
-.time-input { background: #161b22; color: #c9d1d9; border: 1px solid #30363d;
-              border-radius: 4px; padding: 3px 8px; font-size: 0.8em; color-scheme: dark; }
-.time-input:focus { border-color: #4fc3f7; outline: none; }
-.active-filter-badge { background: #4fc3f7; color: #0d1117; font-size: 0.72em;
+.time-input { background: var(--surface); color: var(--text); border: 1px solid var(--line-2);
+              border-radius: 4px; padding: 3px 8px; font-size: 0.8em; }
+.time-input:focus { border-color: var(--accent); outline: none; }
+.active-filter-badge { background: var(--accent); color: var(--bg); font-size: 0.72em;
                        font-weight: bold; padding: 2px 9px; border-radius: 10px; margin-left: 4px; }
+*:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media print { :root,:root[data-theme=dark],:root:not([data-theme=light]){""" + _LIGHT + """--bg:#fff;--surface:#fff} #ehTheme, .filter-toolbar, .search-bar, .search-hint, .expand-btn { display: none; } }
 </style>
+"""
+
+# The theme button; the choice is shared with the other reports, where the browser allows storage.
+_THEME_SCRIPT = """<script>
+(function(){ var r = document.documentElement, k = 'eh-theme', t = null;
+  try { t = localStorage.getItem(k); } catch (e) {}
+  if (t === 'dark' || t === 'light') r.setAttribute('data-theme', t);
+  window.ehTheme = function(){
+    var c = r.getAttribute('data-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    c = c === 'dark' ? 'light' : 'dark'; r.setAttribute('data-theme', c);
+    try { localStorage.setItem(k, c); } catch (e) {} };
+})();
+</script>
 """
 
 _HTML_SCRIPT = r"""
@@ -876,7 +895,7 @@ function _detailRow(idx) {
   section('\u2139\ufe0f Event Properties', core);
   if (d[2]) section('\uD83D\uDCCB Event Data', d[2].map(function(kv){ return [_s(kv[0]), _s(kv[1])]; }));
   if (_s(d[3])) {
-    var a = E('div'); a.style.marginTop = '6px'; a.style.color = '#7ecba1';
+    var a = E('div'); a.style.marginTop = '6px'; a.style.color = 'var(--st-on)';
     a.appendChild(E('b', null, 'ATT&CK:')); a.appendChild(T(' ' + _s(d[3])));
     td.appendChild(a);
   }
@@ -1275,9 +1294,11 @@ def export_html(
         f.write("<!DOCTYPE html><html lang='en'><head>")
         f.write("<meta charset='utf-8'>")
         f.write("<meta name='viewport' content='width=device-width,initial-scale=1'>")
+        from evtx_tool.output.system_activity_report import _logo_data_uri      # it imports this module
         title_str = "EventHawk — Case Pack" if case is not None else "EventHawk — Report"
         f.write(f"<title>{_esc(title_str)}</title>")
         f.write(_HTML_STYLE)
+        f.write(_THEME_SCRIPT)
         # The functions go in <head>: written last, they did not exist until a
         # big report had fully loaded, so ▶ and every filter did nothing for
         # the first 45 s of a 41,648-event report.
@@ -1285,7 +1306,8 @@ def export_html(
         f.write("</head><body>\n")
 
         # ── Header ────────────────────────────────────────────────────────
-        f.write(f"<h1>&#128269; {_esc(title_str)}</h1>\n")
+        f.write(f"<h1><img src='{_logo_data_uri()}' alt=''>{_esc(title_str)}"
+                "<button type='button' id='ehTheme' onclick='ehTheme()'>Light / dark</button></h1>\n")
         generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         f.write(f"<div class='meta'>Generated: {generated} | "
                 f"Total Events: {len(events):,}</div>\n")
@@ -1330,7 +1352,7 @@ def export_html(
                 color = TACTIC_COLORS.get(tactic, "#555")
                 f.write(f"<div class='attack-tactic'>\n")
                 f.write(f"<h4 style='color:{color}'>{_esc(tactic)} "
-                        f"<span style='color:#4fc3f7'>({cnt:,})</span></h4>\n")
+                        f"<span style='color:var(--accent)'>({cnt:,})</span></h4>\n")
                 # List techniques under this tactic
                 # Every technique seen under this tactic, with its events
                 # under it (it listed a technique under its first tactic
@@ -1360,7 +1382,7 @@ def export_html(
             crit = sum(1 for c in chains if c["severity"] == "critical")
             high = sum(1 for c in chains if c["severity"] == "high")
             f.write(f"<h2>&#128683; Attack Chain Correlation "
-                    f"<span style='color:#8b949e;font-size:0.85em;font-weight:normal'>"
+                    f"<span style='color:var(--text-2);font-size:0.85em;font-weight:normal'>"
                     f"({len(chains)} detected — {crit} critical, {high} high)</span></h2>\n")
             for chain in chains:       # every chain (it showed 50)
                 # Escaped: a custom / Hayabusa rule or a damaged timestamp can
@@ -1385,7 +1407,7 @@ def export_html(
         if iocs and ioc_count:
             f.write("<div class='section' id='ioc-section'>\n")
             f.write(f"<h2>&#127756; IOC Summary "
-                    f"<span style='color:#8b949e;font-size:0.85em;font-weight:normal'>"
+                    f"<span style='color:var(--text-2);font-size:0.85em;font-weight:normal'>"
                     f"({ioc_count} total indicators)</span></h2>\n")
 
             # Tab bar for all IOC types (new model: list[IOCEntry])
@@ -1428,8 +1450,8 @@ def export_html(
                     # Column header for context-rich entries
                     f.write(
                         "<div style='display:grid;grid-template-columns:1fr 60px 150px 150px 55px;"
-                        "gap:4px;padding:4px 6px;color:#8b949e;font-size:0.78em;"
-                        "border-bottom:1px solid #30363d;margin-bottom:4px'>"
+                        "gap:4px;padding:4px 6px;color:var(--text-2);font-size:0.78em;"
+                        "border-bottom:1px solid var(--line-2);margin-bottom:4px'>"
                         "<span>Value</span><span style='text-align:center'>Count</span>"
                         "<span>First Seen (UTC)</span><span>Last Seen (UTC)</span>"
                         "<span style='text-align:center'>Score</span></div>\n"
@@ -1450,11 +1472,11 @@ def export_html(
 
                         # Score color
                         if score >= 61:
-                            sc = "#e74c3c"
+                            sc = "var(--st-crash)"
                         elif score >= 31:
-                            sc = "#e67e22"
+                            sc = "var(--warn)"
                         else:
-                            sc = "#3fb950"
+                            sc = "var(--st-on)"
 
                         # Threat intel badge
                         ti_badge = ""
@@ -1462,13 +1484,13 @@ def export_html(
                             verdict = ti.get("verdict", "")
                             link    = ti.get("permalink", "")
                             if verdict in ("malicious", "suspicious"):
-                                ti_color = "#e74c3c"
+                                ti_color = "var(--st-crash)"
                                 ti_label = f"⚠ {verdict}"
                             elif verdict == "clean":
-                                ti_color = "#3fb950"
+                                ti_color = "var(--st-on)"
                                 ti_label = "✓ clean"
                             else:
-                                ti_color = "#8b949e"
+                                ti_color = "var(--text-2)"
                                 ti_label = verdict or "?"
                             # The verdict and link come from an outside service:
                             # escape the text, and link only http(s) (Gemini 6-05).
@@ -1485,9 +1507,9 @@ def export_html(
                             f"grid-template-columns:1fr 60px 150px 150px 55px;gap:4px'>"
                             f"<span style='overflow:hidden;text-overflow:ellipsis;white-space:nowrap' "
                             f"title='{_esc(val[:500])}'>{_esc(val[:120])}{ti_badge}</span>"
-                            f"<span style='text-align:center;color:#8b949e'>{cnt}</span>"
-                            f"<span style='color:#8b949e;font-size:0.82em'>{_esc(first)}</span>"
-                            f"<span style='color:#8b949e;font-size:0.82em'>{_esc(last)}</span>"
+                            f"<span style='text-align:center;color:var(--text-2)'>{cnt}</span>"
+                            f"<span style='color:var(--text-2);font-size:0.82em'>{_esc(first)}</span>"
+                            f"<span style='color:var(--text-2);font-size:0.82em'>{_esc(last)}</span>"
                             f"<span style='text-align:center;color:{sc};font-weight:bold'>"
                             f"{score}</span>"
                             f"</div>\n"
@@ -1569,7 +1591,7 @@ def export_html(
         _cc_titles = list((events[0].get("custom_columns") or {}) if events else ())
         f.write(f"<script>window._DCOLS={9 + len(_cc_titles)};window._ATKCOL={7 + len(_cc_titles)};"
                 f"window._CORE={_safe_dumps(list(_DETAIL_CORE_LABELS))};</script>\n")
-        f.write("<div id='ehLoading' style='background:#3a2a00;border:1px solid #e6a700;color:#ffd666;"
+        f.write("<div id='ehLoading' style='background:var(--accent-soft);border:1px solid var(--warn);color:var(--text);"
                 "padding:6px 10px;border-radius:4px;margin:6px 0;font-size:0.85em'>"
                 f"Loading {len(events):,} events&hellip; &#9654; already works on the rows shown; "
                 "filters and search cover every event once loading finishes.</div>\n")
@@ -1666,13 +1688,13 @@ def export_html(
                 f" data-has-ps='{'1' if _is_ps_analysed(ev) else '0'}'"
                 f" onclick='toggleDetail({i})'>\n"
             )
-            f.write(f"  <td style='color:#484f58;font-size:0.8em'>{i+1}</td>\n")
+            f.write(f"  <td style='color:var(--text-3);font-size:0.8em'>{i+1}</td>\n")
             f.write(f"  <td class='ts'>{_esc(ts)}</td>\n")
             f.write(f"  <td class='event-id'>{_esc(eid)}</td>\n")
             f.write(f"  <td><span class='badge {badge_cls}'>{_esc(lvl_name)}</span></td>\n")
-            f.write(f"  <td style='color:#8b949e;font-size:0.8em'>{_esc((ev.get('channel','') or '')[:25])}</td>\n")
+            f.write(f"  <td style='color:var(--text-2);font-size:0.8em'>{_esc((ev.get('channel','') or '')[:25])}</td>\n")
             f.write(f"  <td style='font-size:0.82em'>{_esc((ev.get('computer','') or '')[:20])}</td>\n")
-            f.write(f"  <td style='color:#8b949e;font-size:0.78em'>"
+            f.write(f"  <td style='color:var(--text-2);font-size:0.78em'>"
                     f"{_esc(os.path.basename(ev.get('source_file','') or '')[:22])}</td>\n")
             _cc = ev.get("custom_columns") or {}
             for _t in _cc_titles:
