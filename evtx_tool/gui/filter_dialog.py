@@ -22,7 +22,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-from PySide6.QtCore import Qt, QDateTime, QDate, QTime
+from PySide6.QtCore import QEvent, Qt, QDateTime, QDate, QTime, Signal
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox,
@@ -41,7 +41,8 @@ from .theme import COLORS
 
 class _TimeAwareCalendar(QCalendarWidget):
     """
-    QCalendarWidget that appends a QTimeEdit row at the bottom of the popup.
+    QCalendarWidget with a QTimeEdit row at the bottom of the popup and a
+    clock face (clock_face.ClockFace) on its right.
 
     Used by _DateTimePickerEdit so the user can set both date AND time from
     a single popup instead of having to click inside the text field segments.
@@ -104,8 +105,15 @@ class _TimeAwareCalendar(QCalendarWidget):
         if main_layout is not None:
             main_layout.addWidget(time_container)
 
+        # The clock, right of the calendar: in the space the layout's right
+        # margin keeps free (the calendar's own layout is a single column).
+        from evtx_tool.gui.clock_face import ClockFace
+        self._clock = ClockFace(self)
+        if main_layout is not None:
+            main_layout.setContentsMargins(0, 0, self._clock.sizeHint().width(), 0)
+
         # Minimum width: enough for 7 full weekday-column headers without "…"
-        self.setMinimumWidth(280)
+        self.setMinimumWidth(280 + self._clock.sizeHint().width())
 
     def sizeHint(self):
         """Include the injected time row height in the reported size hint.
@@ -117,12 +125,23 @@ class _TimeAwareCalendar(QCalendarWidget):
         """
         from PySide6.QtCore import QSize
         base = super().sizeHint()
-        return QSize(max(base.width(), 280), base.height() + self._TIME_ROW_H)
+        return self._with_clock(QSize(base.width(), base.height() + self._TIME_ROW_H))
 
     def minimumSizeHint(self):
         from PySide6.QtCore import QSize
         base = super().minimumSizeHint()
-        return QSize(max(base.width(), 280), base.height() + self._TIME_ROW_H)
+        return self._with_clock(QSize(base.width(), base.height() + self._TIME_ROW_H))
+
+    def _with_clock(self, s):
+        """Qt's size *s* (its width includes the layout's margin) with room for the clock."""
+        from PySide6.QtCore import QSize
+        c = self._clock.sizeHint()
+        return QSize(max(s.width(), 280 + c.width()), max(s.height(), c.height()))
+
+    def resizeEvent(self, ev) -> None:
+        super().resizeEvent(ev)
+        w = self._clock.sizeHint().width()
+        self._clock.setGeometry(self.width() - w, 0, w, self.height())
 
     # ── Public helpers ────────────────────────────────────────────────────
 
@@ -134,9 +153,27 @@ class _TimeAwareCalendar(QCalendarWidget):
         self._time_edit.blockSignals(True)
         self._time_edit.setTime(t)
         self._time_edit.blockSignals(False)
+        self._clock.set_time(t)
+
+    def clock(self):
+        return self._clock
 
     def time_edit(self) -> QTimeEdit:
         return self._time_edit
+
+
+def _roomy(hint, edit, widest: str):
+    """*hint* with room for the whole text: Qt's leaves 3 px, and Windows
+    display scaling draws the text up to 5 % wider ("00:00:0(" at 125 %)."""
+    hint.setWidth(hint.width() + max(12, edit.fontMetrics().horizontalAdvance(widest) // 8))
+    return hint
+
+
+class _DayEdit(QDateEdit):
+    def sizeHint(self):
+        return _roomy(super().sizeHint(), self, "2026-08-28")
+
+    minimumSizeHint = sizeHint
 
 
 class _DateTimePickerEdit(QDateTimeEdit):
@@ -145,10 +182,13 @@ class _DateTimePickerEdit(QDateTimeEdit):
 
     Behaviour:
     - Opening the popup syncs the embedded time widget to the current value.
-    - Changing the time widget immediately updates the QDateTimeEdit (date kept).
+    - Changing the time widget or the clock immediately updates the QDateTimeEdit
+      (date kept); all three show the same time.
     - Clicking a date in the calendar updates only the date (time preserved).
     - Double-clicking a date (or pressing Enter) confirms and closes the popup.
     """
+
+    time_picked = Signal()          # a time was chosen in the popup (clock or typed)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -161,6 +201,27 @@ class _DateTimePickerEdit(QDateTimeEdit):
         self.setCalendarWidget(self._cal)
         # Live-update the datetime when the embedded time widget changes
         self._cal.time_edit().timeChanged.connect(self._on_cal_time_changed)
+        self._cal.time_edit().timeChanged.connect(self._cal.clock().set_time)
+        self._cal.clock().picked.connect(self._on_clock_picked)
+        self.dateTimeChanged.connect(lambda dt: self._cal.set_time(dt.time()))
+        self._cal.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        # Qt opens the popup itself, not through showPopup(): it always opened
+        # on 00:00:00.  Each opening shows the field's time and asks the hour.
+        if obj is self._cal and ev.type() == QEvent.Type.Show:
+            self._cal.set_time(self.time())
+            self._cal.clock().set_mode("hour")
+        return super().eventFilter(obj, ev)
+
+    def sizeHint(self):
+        return _roomy(super().sizeHint(), self, "2026-08-28 00:00:00")
+
+    minimumSizeHint = sizeHint
+
+    def _on_clock_picked(self, t: QTime) -> None:
+        self._cal.time_edit().setTime(t)          # its timeChanged updates the field
+        self.time_picked.emit()
 
     def showPopup(self) -> None:
         # Sync embedded time widget to the current datetime before the popup appears
@@ -184,6 +245,7 @@ class _DateTimePickerEdit(QDateTimeEdit):
         self.blockSignals(True)
         self.setDateTime(QDateTime(self.date(), t))
         self.blockSignals(False)
+        self.time_picked.emit()
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -486,6 +548,10 @@ class FilterDialog(QDialog):
         tsec.addLayout(dt_row)
 
         # Enable/disable date pickers
+        # A time picked in the popup is meant to count: it was ignored until
+        # "Use times" was ticked too.
+        for _dt in (self._dt_from, self._dt_to):
+            _dt.time_picked.connect(lambda d=_dt: self._on_time_picked(d))
         self._chk_date_enable.toggled.connect(self._toggle_date)
         self._chk_time_enable.toggled.connect(self._toggle_date)
 
@@ -518,7 +584,7 @@ class FilterDialog(QDialog):
             "Filter events for a single calendar day (00:00:00 – 23:59:59)"
         )
         specific_day_row.addWidget(self._chk_specific_day)
-        self._de_specific_day = QDateEdit()
+        self._de_specific_day = _DayEdit()
         self._de_specific_day.setCalendarPopup(True)
         self._de_specific_day.setDate(QDate.currentDate())
         self._de_specific_day.setDisplayFormat("yyyy-MM-dd")
@@ -748,6 +814,15 @@ class FilterDialog(QDialog):
     # =====================================================================
     # ACTIONS
     # =====================================================================
+
+    def _on_time_picked(self, field) -> None:
+        if self._chk_time_enable.isChecked():
+            return
+        # With dates alone To is a whole day, shown as 00:00:00: read as a
+        # time, that would leave out the last day.
+        if field is not self._dt_to and self._dt_to.time() == QTime(0, 0, 0):
+            self._dt_to.setTime(QTime(23, 59, 59))
+        self._chk_time_enable.setChecked(True)
 
     def _toggle_date(self) -> None:
         # Specific day takes priority — leave pickers disabled while it is active.
