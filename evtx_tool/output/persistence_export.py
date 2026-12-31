@@ -1,4 +1,4 @@
-"""Persistence view exports: CSV (formula-safe), JSON and an offline HTML page.
+"""Persistence view exports: CSV (formula-safe), JSON, Excel and an HTML report (tool_report).
 
 Every export states the coverage lines and that the logs show changes only
 inside the period they cover, so a shared copy says what it could not see.
@@ -40,7 +40,7 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
            items=None, filters: str = "") -> str:
     """*items*: the items the view shows (its filters); all items when None."""
     from evtx_tool.analysis.coverage_text import ALWAYS_PERSISTENCE
-    from evtx_tool.output.exporters import _refuse_evtx_destination, csv_cell, _esc
+    from evtx_tool.output.exporters import _refuse_evtx_destination, csv_cell
     _refuse_evtx_destination(path)
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     lines = list(coverage_lines or []) + [ALWAYS_PERSISTENCE]
@@ -64,18 +64,11 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
         with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             json.dump({"coverage": lines, "columns": COLUMNS, "items": [dict(zip(COLUMNS, r)) for r in rows]},
                       fh, ensure_ascii=False, indent=1)
-    elif fmt == "html":
-        out = ["<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>EventHawk — Persistence</title>"
-               "<style>body{font-family:Segoe UI,Arial,sans-serif;background:#fff;color:#1e1a14;margin:16px}"
-               "table{border-collapse:collapse;width:100%}td,th{border:1px solid #c4bba8;padding:4px;"
-               "vertical-align:top;font-size:12px}th{background:#ede8df}p.cov{margin:2px 0}</style></head><body>",
-               "<h1>Persistence</h1><p><em>Review priorities, not verdicts.</em></p>"]
-        out += [f"<p class='cov'>{_esc(ln)}</p>" for ln in lines]
-        out.append("<table><thead><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in COLUMNS) + "</tr></thead><tbody>")
-        out += ["<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>" for r in rows]
-        out.append("</tbody></table></body></html>")
-        with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
-            fh.write("\n".join(out))
+    elif fmt in ("html", "xlsx"):
+        from evtx_tool.output.tool_report import Report, Table, write
+        write(Report("Persistence", "Review priorities, not verdicts.", notes=lines, facts=[("Items", f"{len(rows):,}")],
+                     zone=zone, tables=[Table("Items", COLUMNS, rows, flag="Hints",
+                                              filters=("Type", "Account", "Host", "Status"))]), path, fmt)
     else:
         raise ValueError(f"unknown export format {fmt!r}")
     return path

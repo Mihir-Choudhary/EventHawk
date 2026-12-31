@@ -52,7 +52,7 @@ Each category has its own table: **Value**, **Count** (counted once per event), 
 - **Score** is a heuristic review priority (rare values, suspicious paths and domains, encoded commands score higher). Domain controllers and DNS servers produce frequent, legitimate values.
 - **Co-occurrence**: IOCs that appear **in the same event** are linked; EventHawk never invents a user × host grid.
 - **Threat intel**: lookups against offline feeds or VirusTotal are a separate action you start; VirusTotal needs your own API key, and the result says how many it checked.
-- **Export IOCs**: CSV, JSON, bulk text, STIX 2.1, MISP and YARA, each with its limits ([exporting](11-exporting.md)).
+- **Export IOCs**: CSV, bulk text, STIX 2.1, MISP, YARA, an HTML report and Excel, each with its limits ([exporting](11-exporting.md)).
 
 An empty category can mean the logs lack those fields or the analysis did not run for that scope; it does not prove the artefact never existed.
 
@@ -90,7 +90,7 @@ The tab lists **Severity**, **Rule**, **Computers**, **Events** and **First Seen
 |---|---|
 | Show one severity | The severity box above the list (All severities, Critical, High, Medium, Low) |
 | Find chains | The filter box: rule, computer, user, tactic or description text |
-| Export the chains shown | **Export…**: CSV or JSON of the chains the filters leave (the button says "Export N of M…" when filtered), with severity, rule, tactic, computers, users, event count, first and last time (UTC), description and the evidence (file, Record Number and Event Record ID of each event) |
+| Export the chains shown | **Export…**: CSV, JSON, an HTML report or Excel of the chains the filters leave (the button says "Export N of M…" when filtered), with severity, rule, tactic, computers, users, event count, first and last time (UTC), description and the evidence (file, Record Number and Event Record ID of each event) |
 | See a chain's events | Expand it |
 | Open a chain's events in a tab | **Double-click** the chain, or right-click > View Chain Events in New Tab |
 | Go to one event in the grid | **Double-click** the event row of an expanded chain: All Events comes to the front with that event selected; the status line says so if a filter hides it |
