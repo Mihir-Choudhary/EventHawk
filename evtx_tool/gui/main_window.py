@@ -7662,6 +7662,10 @@ class _ComputerNormalisationDialog(QDialog):
 
     # ── Display logic ──────────────────────────────────────────────────────
 
+    def _filter_events(self, r: dict) -> None:
+        """Filter the main window to a machine's events; it needs their logs to show one that has any."""
+        self._on_filter_fn(list(r["variants"]), r["source_files_full"])
+
     def _apply_display_filters(self) -> None:
         mode   = self._cmb_show.currentText() if hasattr(self, "_cmb_show") else "All hosts"
         needle = (self._txt_search.text().strip().lower()
@@ -7836,7 +7840,7 @@ class _ComputerNormalisationDialog(QDialog):
                 f"\U0001f50d  Filter Events to This Computer  "
                 f"({r['variant_count']} variant{'s' if r['variant_count'] != 1 else ''})"
             )
-            act_f.triggered.connect(lambda: self._on_filter_fn(_vars))
+            act_f.triggered.connect(lambda: self._filter_events(r))
 
         if r["suggestions"]:
             menu.addSeparator()
@@ -11424,12 +11428,41 @@ class MainWindow(QMainWindow):
         if getattr(self, "_applied_profiles", None) or self._adv_cfg_for_new_tab():   # Gemini 3-11
             proxy.set_advanced_filter(self._build_filter_config(base=self._adv_cfg_for_new_tab()))
 
+        # And the session filter in force: it showed every event under the
+        # filter's badge (a Juggernaut tab is filtered, _open_jm_file_tab).
+        self._inherit_session_filter(proxy)
+
         # Bold the tree item
         self._update_tree_item_style(filepath, is_open=True)
 
         # Switch to the new tab
         self._events_tab_widget.setCurrentIndex(tab_idx)
         return state
+
+    def _inherit_session_filter(self, proxy) -> None:
+        """Normal mode: put the logon- or remote-session filter in force on a new tab."""
+        if getattr(self, "_ra_filter_active", False):
+            proxy.set_bookmark_filter(self._proxy_model._bookmark_key_filter)
+        if self._proxy_model.has_session_filter():
+            lid            = self._proxy_model.get_session_filter()
+            computer       = self._proxy_model.get_session_filter_computer()
+            scope_start_ts = self._proxy_model.get_session_filter_start_ts()
+            scope_end_ts   = self._proxy_model.get_session_filter_end_ts()
+            scope_end_incl = self._proxy_model.get_session_filter_end_inclusive()
+            linked_lid     = self._proxy_model.get_session_linked_lid()
+            if lid:
+                # Use the atomic form so the new proxy's filter is fully
+                # committed before its single invalidateFilter() call — avoids
+                # the extra invalidation that the old two-step path caused.
+                proxy.set_session_filter(
+                    lid,
+                    computer,
+                    scope_start_ts,
+                    scope_end_ts,
+                    scope_end_incl,
+                    linked_lid=linked_lid,
+                    source_file=self._proxy_model.get_session_filter_source(),
+                )
 
     def _close_file_tab(self, filepath: str) -> None:
         """Close a file tab by filepath (works for both real-file tabs and chain tabs)."""
@@ -11442,6 +11475,9 @@ class MainWindow(QMainWindow):
         # Free model resources
         state.proxy.setSourceModel(None)
         state.model.set_events([])
+        # Juggernaut: this closed the model.  Left in the list, the next filter
+        # sent to every tab raised on it: no badge, and an error message.
+        self._jm_file_models = [m for m in getattr(self, "_jm_file_models", None) or [] if m is not state.model]
         del self._file_tabs[filepath]
         self._col_filters.pop(filepath, None)
         self._around_anchor_pending.pop(filepath, None)
@@ -11536,13 +11572,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._refresh_attack_tab)
             QTimer.singleShot(0, self._refresh_chains_tab)      # "This File" chains (GEM4-108)
 
-        # Invalidate the logon-session browser cache when the active tab changes
-        # in normal mode.  Close the existing dialog so it can no longer apply
-        # stale session filters against the newly active dataset.
-        if self._hw_model is None:
-            self._close_logon_sessions_dlg()
-            self._close_ra_dlg()
-            self._close_computer_norm_dlg()
+        # The session tools stay open: they read every loaded log, not the tab
+        # in front (Gemini audit 8-11), and their own filter changes tabs.  They
+        # are closed when the loaded logs change (parse, Clear Results).
 
     def _remove_loaded_file(self, filepath: str) -> None:
         """Remove a file completely — close tab + free memory."""
@@ -17275,6 +17307,8 @@ class MainWindow(QMainWindow):
             _had_bm = (not self._ra_filter_active
                        and getattr(self._proxy_model, "_bookmark_key_filter", None) is not None)
         self._drop_logon_session_filter()
+        # Before the filter: a tab opened here is then filtered with the others.
+        self._show_log_of(f for f, _rid in related_keys)
         if self._hw_model is not None:
             self._hw_model.apply_bookmark_filter(related_keys)
             for _fm in self._global_filter_models():
@@ -17847,7 +17881,7 @@ class MainWindow(QMainWindow):
         dlg.raise_()
         dlg.activateWindow()
 
-    def _apply_computer_norm_filter(self, variants: list[str]) -> None:
+    def _apply_computer_norm_filter(self, variants: list[str], files=()) -> None:
         """Apply an OR-of-variants quick filter on the computer column.
 
         Uses ``set_quick_filters([...])`` directly (rather than repeated
@@ -17865,6 +17899,7 @@ class MainWindow(QMainWindow):
             self._set_status("Selected host has only empty Computer values; "
                              "no filter applied.")
             return
+        self._show_log_of(files, keep_front=True)
         if self._hw_model is not None:
             self._hw_model.set_quick_filters(filters)
             # Also push to per-file JM models so the per-file tab views match.
@@ -18356,10 +18391,13 @@ class MainWindow(QMainWindow):
             # It replaces a remote-access filter on the same layer: that one's
             # Clear then skipped the session browser (GEM5-16).
             self._ra_filter_active = False
+            self._show_log_of((session_info or {}).get("source_files") or ())
             # Apply composite-key filter to merged model and all open per-file JM tabs.
             _hw_model.apply_bookmark_filter(composite_keys, empty_shows_nothing=True)
             for _fm in self._global_filter_models():
                 _fm.apply_bookmark_filter(composite_keys, empty_shows_nothing=True)
+            self._say_events_elsewhere(sum(f == self._active_file_tab for f, _rid in composite_keys),
+                                       len(composite_keys))
             # Remember active keys so tabs opened later can inherit this filter.
             self._active_jm_session_keys = composite_keys
             self._update_session_filter_badge(logon_id, session_info)
@@ -18398,6 +18436,7 @@ class MainWindow(QMainWindow):
             # One session filter at a time: a remote-access filter left under
             # it showed its own event under this session's banner (GEM5-16).
             self._clear_ra_filter_if_active()
+            self._show_log_of((session_info or {}).get("source_files") or ())
         # Extract host + time scope so the filter doesn't match same-LUID
         # sessions from other hosts or later reuse on the same host.
         computer = (session_info or {}).get("computer", "") if logon_id else None
@@ -18439,6 +18478,9 @@ class MainWindow(QMainWindow):
         self._invalidate_col_value_cache()
         self._update_session_filter_badge(logon_id, session_info)
         self._update_count_label()
+        if logon_id and self._active_file_tab in self._file_tabs:
+            self._say_events_elsewhere(self._file_tabs[self._active_file_tab].proxy.rowCount(),
+                                       self._proxy_model.rowCount())
 
     def _clear_session_filter(self) -> None:
         """Clear the session filter from all proxies and hide the badge."""
@@ -20292,27 +20334,7 @@ class MainWindow(QMainWindow):
         # It marks the events already bookmarked (GEM4-77).
         state.model.set_bookmark_highlights(frozenset(self._bookmarked_keys))
 
-        # Propagate any active session filter to this new proxy
-        if self._proxy_model.has_session_filter():
-            lid            = self._proxy_model.get_session_filter()
-            computer       = self._proxy_model.get_session_filter_computer()
-            scope_start_ts = self._proxy_model.get_session_filter_start_ts()
-            scope_end_ts   = self._proxy_model.get_session_filter_end_ts()
-            scope_end_incl = self._proxy_model.get_session_filter_end_inclusive()
-            linked_lid     = self._proxy_model.get_session_linked_lid()
-            if lid:
-                # Use the atomic form so the new proxy's filter is fully
-                # committed before its single invalidateFilter() call — avoids
-                # the extra invalidation that the old two-step path caused.
-                proxy.set_session_filter(
-                    lid,
-                    computer,
-                    scope_start_ts,
-                    scope_end_ts,
-                    scope_end_incl,
-                    linked_lid=linked_lid,
-                    source_file=self._proxy_model.get_session_filter_source(),
-                )
+        self._inherit_session_filter(proxy)
 
         # ── Tab bar: must be visible so user can navigate between tabs ────────
         # In merged mode the bar is collapsed to save space; un-collapse it now.
@@ -23327,6 +23349,46 @@ class MainWindow(QMainWindow):
             self._proxy_model.set_bookmark_filter(key_set)
         self._update_count_label()
         self._set_status(f"Pivot to bookmarked event (record_id={rid})")
+
+    def _show_log_of(self, files, keep_front: bool = False) -> None:
+        """Bring the table holding a tool row's events to the front.
+
+        *files*: the logs those events are in.  The tools' filters go to every
+        tab, and whichever tab was in front stayed there: a logon session
+        filtered with System.evtx in front showed 0 rows, its events being in
+        Security.evtx, maybe with no tab open (user 2026-12-23).
+
+        Separate View: the log itself, opened when it is not; All Events when
+        the events are in several logs.  *keep_front*: a log in front that has
+        some of the events stays there.  Merged View: the events table (an
+        Around or chain tab may be in front).
+        """
+        files = {f for f in files if f}
+        if not files:
+            return
+        if self._view_mode == "separate":
+            if keep_front and self._active_file_tab in files:
+                return
+            if len(files) != 1 or not self._open_log_tab(next(iter(files))):
+                self._open_all_events_tab()
+            return
+        self._show_main_table()
+
+    def _say_events_elsewhere(self, shown: int, total: int) -> None:
+        """A session's log in front holds *shown* of its *total* events: say where the rest are."""
+        if self._active_file_tab is not None and shown < total:
+            self._set_status(f"This log has {shown:,} of the session's events; All Events shows all {total:,}")
+
+    def _open_log_tab(self, filepath: str) -> bool:
+        """Show a loaded log's tab, opening it when it is closed; False when it has none."""
+        if filepath in self._file_tabs:
+            idx = self._events_tab_widget.indexOf(self._file_tabs[filepath].table)
+            self._events_tab_widget.setCurrentIndex(idx)
+        elif self._hw_model is not None and filepath in getattr(self, "_jm_pending", {}):
+            self._open_jm_file_tab(filepath)
+        elif self._hw_model is None and filepath in self._per_file_data:
+            self._create_file_tab(filepath)
+        return filepath in self._file_tabs
 
     def _show_main_table(self) -> None:
         """Bring the All Events table to the front.

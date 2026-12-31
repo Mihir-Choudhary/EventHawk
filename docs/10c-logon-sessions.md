@@ -14,6 +14,8 @@ It is a GUI tool and works in both Normal and Juggernaut mode.
 
 **Tools > View Logon Sessions** after loading events. The **Logon Session Browser** reads every loaded file, not only the current tab. A session built earlier in this EventHawk session opens at once.
 
+Filtering to a session shows its events where they are: in **Separate View** the session's own log comes to the front (its tab is opened when it is closed), or **All Events** when the session's events are in several logs; the status bar says when other logs have more of them. In **Merged View** the events table comes to the front. [Remote Assistance Sessions](10d-inbound-rdp.md) and Computer Normalisation do the same. The tool stays open while you change tabs.
+
 ---
 
 ## Events used
