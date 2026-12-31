@@ -155,6 +155,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    rc = main()
-    sys.stdout.flush()
-    os._exit(rc)                     # Qt teardown after the checks is not what is tested
+    sys.exit(main())
