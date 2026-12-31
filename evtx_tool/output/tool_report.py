@@ -57,6 +57,11 @@ class Report:
     zone: str = "UTC"                               # the zone the times are in
 
 
+def time_columns(zone: str) -> list:
+    """Headings for a time as recorded (UTC) and as shown in *zone*; never the same name twice."""
+    return ["Time (UTC)", f"Time ({zone})" if zone != "UTC" else "Time shown (UTC)"]
+
+
 def _text(v) -> str:
     return "" if v is None else _xml_text(v)
 

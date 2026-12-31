@@ -64,6 +64,20 @@ def main() -> int:
     NX.export(res, [FULL_LINE], c, "csv")
     first = open(c, encoding="utf-8-sig").readline()
     check("Network Provenance CSV: 'Data coverage:' once", "Data coverage: Data coverage:" not in first, first[:80])
+    # Shown in UTC, both time columns were "Time (UTC)": the JSON row kept only the shown one, cut to its precision.
+    import csv
+    from collections import Counter
+    for zone in ("UTC", "Asia/Kolkata"):
+        j, c = os.path.join(tmp, "z.json"), os.path.join(tmp, "z.csv")
+        NX.export(res, [FULL_LINE], j, "json", lambda t: "shown", zone=zone)
+        data = json.load(open(j, encoding="utf-8"))
+        cols, row = data["columns"], data["rows"][0]
+        check(f"Network Provenance JSON, times in {zone}: every column in every row, the recorded time whole",
+              list(row) == cols and row["Time (UTC)"] == res.rows[0].ts and list(row.values())[1] == "shown", cols[:3])
+        export_dossier(me, idx, [FULL_LINE], c, "csv", zone=zone)
+        heads = [r for r in csv.reader(open(c, encoding="utf-8-sig")) if "Time (UTC)" in r]
+        check(f"Process Dossier, times in {zone}: no two columns with one name",
+              heads and all(max(Counter(r).values()) == 1 for r in heads), heads[:1])
     ok = sum(1 for _, c in CHECKS if c)
     print(f"\n{ok}/{len(CHECKS)} checks passed")
     return 0 if ok == len(CHECKS) else 1

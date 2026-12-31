@@ -60,7 +60,8 @@ def export(result, coverage_lines, path: str, fmt: str, fmt_ts=lambda t: t or ""
     head += [f"Time window for the join: {result.window_s} s after each lookup.", NOTE,
              f"Times are shown in {zone}; Time (UTC) gives each row's time in UTC."]
     # The shown time names its zone, and UTC sits beside it (Codex B-08).
-    COLUMNS = ["Time (UTC)", f"Time ({zone})"] + COLUMNS_SHOWN[1:]
+    from evtx_tool.output.tool_report import time_columns
+    COLUMNS = time_columns(zone) + COLUMNS_SHOWN[1:]
     vals = [[r.ts] + row_values(r, fmt_ts) for r in rows]
     if fmt == "csv":
         with export_open(path, "w", encoding="utf-8-sig", newline="", errors="backslashreplace") as fh:

@@ -163,10 +163,11 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
         desc.append(_proc_row(c))
         todo.extend(index.children(c.ref))
     desc_more = bool(todo)
+    from evtx_tool.output.tool_report import Report, Table, time_columns, write
     if fmt == "json":
         with export_open(path, "w", encoding="utf-8", errors="backslashreplace") as fh:
             json.dump({"coverage": lines, "time_zone": zone,
-                       "row_columns": ["time (UTC)", f"time ({zone})", "side", "link", "what"],
+                       "row_columns": [*(c.replace("Time", "time") for c in time_columns(zone)), "side", "link", "what"],
                        "identity": dict(ident),
                        "parent_chain": chain,
                        "descendants": desc,
@@ -177,15 +178,14 @@ def export_dossier(node, index, coverage_lines, path: str, fmt: str = "html", fm
                                     for s, n, rows in secs}},
                       fh, ensure_ascii=False, indent=1)
         return path
-    from evtx_tool.output.tool_report import Report, Table, write
-    pcols = ["Time (UTC)", f"Time ({zone})", "Image", "PID", "Host", "Command line"]
+    pcols = [*time_columns(zone), "Image", "PID", "Host", "Command line"]
     tables = [Table("Parent chain", pcols, [list(r.values()) for r in chain], empty="No parent in the loaded logs."),
               Table("Descendants", pcols, [list(r.values()) for r in desc], empty="No child process in the loaded logs.",
                     note=f"The first {len(desc):,}; more exist." if desc_more else "")]
     for s, n, rows in secs:
         note = " ".join(x for x in (summaries.get(s, ""), f"Data coverage: {notes[s]}" if notes.get(s) else "",
                                     f"First {len(rows):,} of {n:,}, newest first." if n > len(rows) else "") if x)
-        tables.append(Table(SECTION_TITLES.get(s, s), ["Time (UTC)", f"Time ({zone})", "Side", "Link", "What"], rows,
+        tables.append(Table(SECTION_TITLES.get(s, s), [*time_columns(zone), "Side", "Link", "What"], rows,
                             note=note, filters=("Side",), total=n,
                             # A read failure is not an absence of events (Codex B-05).
                             empty="Not read." if s in errors else "None in the loaded logs."))
