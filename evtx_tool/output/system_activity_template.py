@@ -1334,7 +1334,7 @@ function howMeasured(p){
   if (k === "sleep" || k === "hib" || k === "low") return `${b}: Power-Troubleshooter 1 gives the exact sleep and wake times; Kernel-Power 42 marks going to sleep. `
     + `Here it started with ${sb} and ended with ${eb}. Kernel-Power 107 (\u201cresumed\u201d) is written with the clock from before the sleep and is never used as the wake time.`;
   if (p[1] === "Screen") return `Screen sessions come from Kernel-Power 566: each one gives the previous session's type and its length, as Windows measured it. Here ${sb} to ${eb}.`;
-  if (p[1] === "Lock") return `Lock from Security 4800 / 4802 to 4801 / 4803 (or an unlock logon, type 7): here ${sb} to ${eb}.`;
+  if (p[1] === "Lock") return `Lock from Security 4800 / 4802 to 4801 / 4803 (or an unlock logon, type 7), or from Winlogon 811 lock to unlock where Security did not log it: here ${sb} to ${eb}.`;
   return `Started by ${sb}; ended by ${eb}.`;
 }
 function inspect(kind, i, fromTable){
