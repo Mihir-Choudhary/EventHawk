@@ -44,7 +44,7 @@ CSV text starting with `=`, `+`, `-`, `@`, TAB or CR, or with `=`, `+`, `-` or `
 
 ### HTML and PDF
 
-HTML includes its report data for local viewing. Large scopes can make large files and slow browsers; there is no fixed size/render-time guarantee.
+HTML includes its report data for local viewing. It has the look of the [System Activity](10f-system-activity.md) report: it follows your browser's light or dark setting, and **Light / dark** at the top switches it. The case pack's HTML is the same page. Large scopes can make large files and slow browsers; there is no fixed size/render-time guarantee.
 
 PDF includes summaries/analysis and an event-table preview limited to **500 events**. The cover's **Total Events** is the number supplied to the exporter, not a separate full-collection count. **Chains Found** is 0 when correlation ran with no chains, and **n/a** when it was not run for that export scope. **IOCs Found** counts list entries across supplied categories; it is n/a when extraction was not supplied. Current-view/selected-file exports do not reuse full-collection IOC/chain totals. Missing IOC/correlation analysis is not evidence of no IOCs/chains. PDF is not a case-note or annotation system.
 

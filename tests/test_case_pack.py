@@ -130,8 +130,14 @@ def main() -> int:
             # Deliberate changes since, mapped back: the events table's time
             # column now says UTC (Claude audit 4, L6-11).
             _since = lambda t: t.replace(">Timestamp (UTC)<", ">Timestamp<")  # noqa: E731
-            check("byte-identical to the previous version (apart from the generated time and the UTC label)",
-                  _since(norm(out_new)) == norm(out_old))
+            # The look is the System Activity report's (2026-12-24): the style
+            # sheet, the theme script, the title line and every colour are left
+            # out on both sides; all the content and scripts still must match.
+            _look = lambda t: re.sub(r"#[0-9a-f]{6}\b|var\(--[a-z0-9-]+\)", "C", re.sub(  # noqa: E731
+                r"\s*<style>.*?</style>\n?|<script>\n\(function\(\)\{ var r = document.*?</script>\n?|<h1>.*?</h1>\n?", "", t,
+                flags=re.S))
+            check("the same page as the previous version (apart from the look, the generated time and the UTC label)",
+                  _look(_since(norm(out_new))) == _look(norm(out_old)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     ok = sum(1 for _, c in CHECKS if c)
