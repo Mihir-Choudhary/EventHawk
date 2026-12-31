@@ -2878,6 +2878,8 @@ class _LogonSessionDialog(QDialog):
             "Untick to include them.")
         self._chk_hide_system.toggled.connect(self._apply_display_filters)
         search_row.addWidget(self._chk_hide_system)
+        from evtx_tool.gui.tool_help import help_button
+        search_row.addWidget(help_button(self, "logon"))
         root.addLayout(search_row)
 
         # What the row tints mean (they had no legend).
@@ -4438,6 +4440,8 @@ class _WifiHistoryDialog(QDialog):
         self._chk_hide_open.toggled.connect(self._apply_display_filters)
         self._chk_hide_open.setVisible(has_open)
         search_row.addWidget(self._chk_hide_open)
+        from evtx_tool.gui.tool_help import help_button
+        search_row.addWidget(help_button(self, "wifi"))
 
         root.addLayout(search_row)
 
@@ -6274,6 +6278,8 @@ class _RemoteAssistanceDialog(QDialog):
         frow.addWidget(btn_clr)
 
         frow.addStretch()
+        from evtx_tool.gui.tool_help import help_button
+        frow.addWidget(help_button(self, "remote"))
         root.addLayout(frow)
 
         # ── Table ──────────────────────────────────────────────────────────
@@ -7654,6 +7660,8 @@ class _ComputerNormalisationDialog(QDialog):
         frow.addWidget(btn_clear)
 
         frow.addStretch()
+        from evtx_tool.gui.tool_help import help_button
+        frow.addWidget(help_button(self, "computers"))
         root.addLayout(frow)
 
         # ── Table ──────────────────────────────────────────────────────────
@@ -9591,6 +9599,7 @@ class MainWindow(QMainWindow):
 
         # ── Tools ─────────────────────────────────────────────────────────
         tm = mb.addMenu("Tools")
+        tm.setToolTipsVisible(True)       # Qt shows a menu's tooltips only when asked
         a = tm.addAction("View Logon Sessions\u2026")
         a.setToolTip("Browse all logon sessions, view durations and types, filter events to a session")
         a.triggered.connect(self._on_show_logon_sessions)
@@ -9773,6 +9782,8 @@ class MainWindow(QMainWindow):
         a = hm.addAction("Keyboard Shortcuts")
         a.setShortcut(QKeySequence("Ctrl+/"))
         a.triggered.connect(self._show_shortcuts)
+        a = hm.addAction("What Each Tool Does\u2026")
+        a.triggered.connect(self._show_tool_help)
         hm.addSeparator()
         a = hm.addAction("About EventHawk")
         a.triggered.connect(self._on_about)
@@ -11945,6 +11956,10 @@ class MainWindow(QMainWindow):
     def _shortcut_bookmark(self) -> None:
         if self._btn_bookmark_event.isEnabled():
             self._btn_bookmark_event.click()
+
+    def _show_tool_help(self) -> None:
+        from .tool_help import show_help
+        show_help(self)
 
     def _show_shortcuts(self) -> None:
         dlg = QDialog(self)

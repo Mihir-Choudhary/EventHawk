@@ -41,6 +41,8 @@ Profiles are in the left panel: tick them in the profile list, then **Apply**. T
 
 ATT&CK Mapping starts checked. IOC Extraction, Correlation Engine and Hayabusa Rules start unchecked. Their results depend on the loaded collection. In the **Tab per file** view, the Analysis selector offers This File / All Files for the ATT&CK summary; IOC and chain results retain their analysis-run scope. Ordinary grid filters do not automatically recompute those results.
 
+Not sure what a tool is for? Hover it in the **Tools** menu, press **F1** or **What is this?** in its window, or open **Help > What Each Tool Does**. Every tool has the same short page: what it shows, the events it reads, how to use it, and what to keep in mind.
+
 ---
 
 ## Grid and filtering

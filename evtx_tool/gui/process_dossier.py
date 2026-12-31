@@ -955,6 +955,8 @@ class ProcessDossierWindow(QWidget):
             e.setAccessibleName(f"Export this dossier as {fmt.upper()}")
             e.clicked.connect(lambda _c=False, f=fmt: self._on_export(f))
             srow.addWidget(e)
+        from evtx_tool.gui.tool_help import help_button
+        srow.addWidget(help_button(self, "dossier"))
         lay.addLayout(srow)
         self._btn_show_prog = QPushButton("Programs", self)
         self._btn_show_sum = QPushButton("Summary", self)
