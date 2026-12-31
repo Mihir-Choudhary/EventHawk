@@ -172,6 +172,14 @@ def _sheet_name(title: str, used: set) -> str:
     return name
 
 
+def _number(s: str) -> "int | float | None":
+    """*s* as a number when Excel then shows exactly *s*, else None: "1.10" (a network's name) would read 1.1."""
+    if len(s) > 11 or not _NUM.fullmatch(s):        # Excel shows 11 characters of a number, then rounds or uses E+
+        return None
+    n = float(s) if "." in s else int(s)
+    return n if str(n) == s and not ("." in s and s.endswith("0")) else None
+
+
 def _write_xlsx(rep: Report, fh) -> None:
     from openpyxl import Workbook
     from openpyxl.cell import WriteOnlyCell
@@ -189,8 +197,8 @@ def _write_xlsx(rep: Report, fh) -> None:
         s = _scrub_surrogates(_text(v))
         if not style and not number and len(s) <= XLSX_CELL and s[:1] not in ("=", "#"):
             return s                            # plain text needs no cell object: three times faster
-        if number and _NUM.fullmatch(s):
-            c = WriteOnlyCell(ws, value=float(s) if "." in s else int(s))
+        if number and s:
+            c = WriteOnlyCell(ws, value=_number(s))
         else:
             if len(s) > XLSX_CELL:
                 tail = f"… [cut: {len(s):,} characters, Excel holds {XLSX_CELL:,}; the CSV and JSON exports have all]"
@@ -219,7 +227,8 @@ def _write_xlsx(rep: Report, fh) -> None:
         if t.rows:
             ws.auto_filter.ref = f"A1:{get_column_letter(len(t.columns))}{len(t.rows) + 1}"
         ws.append([cell(ws, c, style=True) for c in t.columns])
-        num = [k == "num" for k in d["kinds"]]
+        # A column is numbers only when every value reads the same as one; _kind looked at the first 2,000.
+        num = [k == "num" and all(_number(r[i]) is not None for r in d["rows"] if r[i]) for i, k in enumerate(d["kinds"])]
         for r in d["rows"]:
             ws.append([cell(ws, v, number=n) for v, n in zip(r, num)])
     wb.save(fh)

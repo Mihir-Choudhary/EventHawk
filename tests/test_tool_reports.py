@@ -93,6 +93,18 @@ def writer():
     R.write(R.Report("N", tables=[R.Table("a/b:c" * 9, ["A"], [["1"]]), R.Table("a/b:c" * 9, ["A"], [["1"]])]), p["xlsx"], "xlsx")
     check("Excel: sheet names are legal and different", len({n.lower() for n in load_workbook(p["xlsx"]).sheetnames}) == 3)
 
+    # A column whose values all look like numbers was written as numbers: a Wi-Fi network "1.10" became 1.1.
+    def cells(*v):
+        R.write(R.Report("N", tables=[R.Table("T", ["A"], [[x] for x in v])]), p["xlsx"], "xlsx")
+        return [c.value for c in load_workbook(p["xlsx"])["T"]["A"][1:]]
+    for name, v in (("decimals that end in 0", ["1.10", "3.00", "2.5"]), ("more digits than Excel shows", ["123456789012", "7"]),
+                    ("a long fraction", ["0.12345678901234567890", "1"]), ("minus zero", ["-0", "4"]),
+                    ("one such value after 2,000 plain ones", ["5"] * 2100 + ["1.10"])):
+        got = cells(*v)
+        check(f"Excel: {name}: the whole column keeps its text", got == v, got[-3:])
+    check("Excel: whole and decimal numbers that read the same are still numbers",
+          cells("3", "", "-12", "2.5", "12345678901") == [3, None, -12, 2.5, 12345678901], cells("3", "", "-12", "2.5", "12345678901"))
+
     text = read(p["csv"], "utf-8-sig")
     got = list(csv.reader(text.splitlines()))
     check("CSV: heading row, rows, formula-safe", ["Name", "Count", "Duration", "Always empty", "Risky"] in got

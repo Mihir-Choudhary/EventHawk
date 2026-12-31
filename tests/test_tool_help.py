@@ -49,6 +49,20 @@ def main() -> int:
     for n in sorted(mw._WifiHistoryDialog._RELEVANT_EIDS):
         check(f"WiFi card names {n}", str(n) in H.CARDS["wifi"].reads)
 
+    from evtx_tool.analysis.system_activity import HB
+    for n in (811, *SA.PROVIDER_EIDS[HB]):
+        check(f"System Activity card names {n}, where locks and unlock methods come from", str(n) in H.CARDS["system"].reads)
+    check("System Activity card names the logs to load for locks",
+          all(s in H.CARDS["system"].reads for s in ("Winlogon/Operational", "HelloForBusiness/Operational")))
+    # Every window has one Export button with four formats; a card names no button that is gone.
+    from evtx_tool.gui.tool_export import FORMATS
+    for key, c in H.CARDS.items():
+        said = [s for s in c.steps if "Export" in s]
+        check(f"card {key}: exports are named as the button names them",
+              all("Export…" in s and all(t.split("…")[0].split(" ")[0] in s for _f, t, _tip in FORMATS) for s in said), str(said))
+    check("the WiFi and System Activity cards say how to export",
+          all(any("Export…" in s for s in H.CARDS[k].steps) for k in ("wifi", "system")))
+
     # The window: opens on the tool asked for, lists all, shows the card's text.
     d = H.show_help(w, "wifi")
     T.pump(50)

@@ -45,7 +45,7 @@ CARDS = {
         "(association and security).",
         ("Search for a network name (SSID), an access point (BSSID) or an adapter.",
          "Read the Duration and Notes together: Notes say when the computer slept or restarted in between.",
-         "Export CSV saves the rows shown."),
+         "Export… saves the rows shown as an HTML report, Excel, CSV or JSON."),
         "Load Microsoft-Windows-WLAN-AutoConfig/Operational. Load System.evtx as well, so time the computer was off "
         "or asleep is not counted as connected time."),
     "remote": Card(
@@ -64,13 +64,16 @@ CARDS = {
         "When each computer was on, asleep, hibernating or shut down, when its screen was on, and when it was "
         "locked, with the events that start and end every period.",
         "System log: Kernel-General 12 and 13, Kernel-Power 41, 42, 506, 507 and 566, Power-Troubleshooter 1, "
-        "EventLog 6005, 6006 and 6008, User32 1074. Security 4800 to 4803 for lock and screen saver.",
+        "EventLog 6005, 6006 and 6008, User32 1074. Security 4800 to 4803 for lock and screen saver. "
+        "Winlogon/Operational 811 for locks that Security did not log, and HelloForBusiness/Operational 5001, 5002 and "
+        "7001 for how the computer was unlocked (PIN, fingerprint, face).",
         ("Timeline lists the periods, Moments the single events.",
          "Select a row to read its evidence in full under the table.",
          "Right-click a row to open the events around its start or end.",
-         "Export HTML Report saves the whole analysis as one file."),
+         "Export… saves the whole analysis as an HTML report, or the rows shown as Excel, CSV or JSON."),
         "Security's lock and screen saver events need the policy “Audit Other Logon/Logoff Events”, which is off by "
-        "default. No lock rows does not mean the computer was never locked."),
+        "default. Load the Winlogon log as well, which records locks without it, and the HelloForBusiness log for the "
+        "unlock method. No lock rows does not mean the computer was never locked."),
     "dossier": Card(
         "Process Dossier",
         "Everything the logs say about one program: what started it, what it started, its command line, user and "
